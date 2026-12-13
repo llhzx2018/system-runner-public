@@ -2,6 +2,7 @@
 import base64
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 from scripts import pages_runtime as pages
 
@@ -49,6 +51,11 @@ INTEGRATION_DIFF_ALLOWLIST = {
 }
 INTEGRATION_PROTECTED_PATHS = frozenset({"VERSION", "src/VERSION.txt"})
 INTEGRATION_PROTECTED_PREFIXES = ("docs/authority/",)
+APP01_UPDATE_POINTER_SCHEMA = "vf.shared-publisher.base64-shards-pointer.v1"
+APP01_UPDATE_MANIFEST_SCHEMA = "vf.shared-publisher.base64-shards.v1"
+APP01_UPDATE_LINE_LENGTH = 128
+APP01_UPDATE_LINES_PER_CHUNK = 1000
+APP01_UPDATE_MAX_CHUNKS = 256
 
 
 def need(ok, reason):
@@ -315,7 +322,174 @@ def blob_data(api, repo, row):
     return raw
 
 
-def read_blob(api, repo, tree, a):
+def read_base64_shards(api, repo, inventory, a, q, emit=False):
+    asset_path = "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip"
+    shard_dir = asset_path[:-4] + ".base64"
+    manifest_path = shard_dir + "/manifest.json"
+    need(q.get("project") == "APP01" and a["path"] == asset_path, "UPDATE_SHARD_SCOPE")
+
+    pointer_row = inventory.get(asset_path)
+    need(pointer_row is not None and pointer_row[0] == "blob" and
+         pointer_row[1] == "100644" and pointer_row[3] <= 4096,
+         "UPDATE_SHARD_POINTER")
+    pointer_raw = blob_data(api, repo, {"sha": pointer_row[2], "size": pointer_row[3]})
+    try:
+        pointer = load(pointer_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError):
+        raise ValueError("UPDATE_SHARD_POINTER_FORMAT") from None
+    pointer_fields = {
+        "schema", "project", "version", "asset_path", "manifest",
+        "manifest_blob", "manifest_bytes", "manifest_sha256", "encoding",
+        "line_length", "chunk_count", "original_bytes", "original_sha256",
+        "original_git_blob_sha",
+    }
+    need(isinstance(pointer, dict) and set(pointer) == pointer_fields,
+         "UPDATE_SHARD_POINTER_FIELDS")
+    need(pointer["schema"] == APP01_UPDATE_POINTER_SCHEMA and
+         pointer["project"] == "APP01" and pointer["version"] == q["version"] and
+         pointer["asset_path"] == asset_path and pointer["manifest"] == manifest_path and
+         pointer["encoding"] == "base64" and
+         pointer["line_length"] == APP01_UPDATE_LINE_LENGTH and
+         pointer["original_bytes"] == a["bytes"] and
+         pointer["original_sha256"] == a["sha256"] and
+         pointer["original_git_blob_sha"] == a["blob"] and
+         match(HEX, pointer["manifest_blob"]) and
+         match(DIGEST, pointer["manifest_sha256"]) and
+         type(pointer["manifest_bytes"]) is int and pointer["manifest_bytes"] > 0 and
+         type(pointer["chunk_count"]) is int and
+         1 <= pointer["chunk_count"] <= APP01_UPDATE_MAX_CHUNKS,
+         "UPDATE_SHARD_POINTER_IDENTITY")
+
+    manifest_row = inventory.get(manifest_path)
+    need(manifest_row is not None and manifest_row[0] == "blob" and
+         manifest_row[1] == "100644" and
+         manifest_row[2] == pointer["manifest_blob"] and
+         manifest_row[3] == pointer["manifest_bytes"],
+         "UPDATE_SHARD_MANIFEST_BLOB")
+    manifest_raw = blob_data(api, repo, {"sha": manifest_row[2], "size": manifest_row[3]})
+    need(sha(manifest_raw) == pointer["manifest_sha256"], "UPDATE_SHARD_MANIFEST_SHA256")
+    try:
+        manifest = load(manifest_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError):
+        raise ValueError("UPDATE_SHARD_MANIFEST_FORMAT") from None
+    manifest_fields = {
+        "schema", "project", "version", "asset_path", "encoding",
+        "line_length", "lines_per_chunk", "total_base64_chars", "total_lines",
+        "chunk_count", "original_bytes", "original_sha256",
+        "original_git_blob_sha", "chunks",
+    }
+    need(isinstance(manifest, dict) and set(manifest) == manifest_fields,
+         "UPDATE_SHARD_MANIFEST_FIELDS")
+    need(manifest["schema"] == APP01_UPDATE_MANIFEST_SCHEMA and
+         manifest["project"] == "APP01" and manifest["version"] == q["version"] and
+         manifest["asset_path"] == asset_path and manifest["encoding"] == "base64" and
+         manifest["line_length"] == APP01_UPDATE_LINE_LENGTH and
+         manifest["lines_per_chunk"] == APP01_UPDATE_LINES_PER_CHUNK and
+         manifest["chunk_count"] == pointer["chunk_count"] and
+         manifest["original_bytes"] == a["bytes"] and
+         manifest["original_sha256"] == a["sha256"] and
+         manifest["original_git_blob_sha"] == a["blob"],
+         "UPDATE_SHARD_MANIFEST_IDENTITY")
+
+    total_lines = manifest["total_lines"]
+    total_chars = manifest["total_base64_chars"]
+    chunks = manifest["chunks"]
+    need(type(total_lines) is int and total_lines > 0 and
+         type(total_chars) is int and total_chars > 0 and total_chars % 4 == 0 and
+         isinstance(chunks, list) and len(chunks) == pointer["chunk_count"] and
+         pointer["chunk_count"] == (total_lines + APP01_UPDATE_LINES_PER_CHUNK - 1) // APP01_UPDATE_LINES_PER_CHUNK,
+         "UPDATE_SHARD_TOTALS")
+
+    expected_paths = set()
+    encoded_lines = []
+    seen_lines = 0
+    seen_chars = 0
+    for index, item in enumerate(chunks, 1):
+        need(isinstance(item, dict) and
+             set(item) == {"index", "path", "blob", "bytes", "lines", "chars"},
+             "UPDATE_SHARD_ENTRY_FIELDS")
+        expected_path = shard_dir + "/part-" + str(index).zfill(4) + ".txt"
+        need(type(item["index"]) is int and item["index"] == index and
+             item["path"] == expected_path,
+             "UPDATE_SHARD_ORDER")
+        need(match(HEX, item["blob"]) and
+             type(item["bytes"]) is int and item["bytes"] > 0 and
+             type(item["lines"]) is int and type(item["chars"]) is int,
+             "UPDATE_SHARD_ENTRY_IDENTITY")
+        expected_lines = min(APP01_UPDATE_LINES_PER_CHUNK, total_lines - seen_lines)
+        need(item["lines"] == expected_lines and
+             item["bytes"] == item["chars"] + item["lines"] - 1 and
+             (item["lines"] - 1) * APP01_UPDATE_LINE_LENGTH < item["chars"] <=
+             item["lines"] * APP01_UPDATE_LINE_LENGTH,
+             "UPDATE_SHARD_ENTRY_SIZE")
+        row = inventory.get(expected_path)
+        need(row is not None and row == ("blob", "100644", item["blob"], item["bytes"]),
+             "UPDATE_SHARD_BLOB_IDENTITY")
+        raw_chunk = blob_data(api, repo, {"sha": row[2], "size": row[3]})
+        try:
+            chunk_text = raw_chunk.decode("ascii")
+        except UnicodeDecodeError:
+            raise ValueError("UPDATE_SHARD_ASCII") from None
+        need("\r" not in chunk_text and not chunk_text.endswith("\n") and
+             len(chunk_text) == item["chars"] and len(raw_chunk) == item["bytes"],
+             "UPDATE_SHARD_TEXT_SIZE")
+        lines = chunk_text.split("\n")
+        need(len(lines) == item["lines"], "UPDATE_SHARD_LINE_COUNT")
+        for offset, line in enumerate(lines):
+            global_line = seen_lines + offset
+            if global_line < total_lines - 1:
+                need(len(line) == APP01_UPDATE_LINE_LENGTH and
+                     match(r"[A-Za-z0-9+/]{128}", line),
+                     "UPDATE_SHARD_LINE_FORMAT")
+            else:
+                need(1 <= len(line) <= APP01_UPDATE_LINE_LENGTH and
+                     (match(r"[A-Za-z0-9+/]{1,128}", line) or
+                      match(r"[A-Za-z0-9+/]{1,126}={1,2}", line)),
+                     "UPDATE_SHARD_FINAL_LINE_FORMAT")
+        encoded_lines.extend(lines)
+        seen_lines += len(lines)
+        seen_chars += len(chunk_text)
+        expected_paths.add(expected_path)
+
+    present_paths = {path for path in inventory
+                     if path.startswith(shard_dir + "/") and path != manifest_path}
+    need(present_paths == expected_paths, "UPDATE_SHARD_INVENTORY")
+    need(seen_lines == total_lines and seen_chars == total_chars,
+         "UPDATE_SHARD_TOTALS")
+    encoded = "".join(encoded_lines)
+    need(len(encoded) == total_chars, "UPDATE_SHARD_BASE64_LENGTH")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError("UPDATE_SHARD_BASE64_DECODE") from None
+    need(len(raw) == a["bytes"], "ORIGINAL_BYTES")
+    need(sha(raw) == a["sha256"], "ORIGINAL_SHA256")
+    need(blob(raw) == a["blob"], "ORIGINAL_GIT_BLOB")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            need(archive.testzip() is None, "UPDATE_ZIP_INTEGRITY")
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
+        raise ValueError("UPDATE_ZIP_INTEGRITY") from None
+    if emit:
+        print("SHARED_PUBLISHER_UPDATE_REASSEMBLED=PASS;STORAGE=SEGMENTED_BASE64;CHUNKS=" +
+              str(len(chunks)) + ";BYTES=" + str(len(raw)) + ";SHA256=" + sha(raw) +
+              ";GIT_BLOB=" + blob(raw), flush=True)
+        print("SHARED_PUBLISHER_UPDATE_ZIP_INTEGRITY=PASS", flush=True)
+    return raw
+
+
+def read_blob(api, repo, tree, a, q=None, emit=False):
+    if q is not None and q.get("project") == "APP01" and \
+            a["path"] == "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip":
+        inventory = tree_inventory(api, repo, tree)
+        row = inventory.get(a["path"])
+        need(row is not None and row[0] == "blob" and row[1] == "100644",
+             "ORIGINAL_TREE_ENTRY")
+        if row[2] == a["blob"] and row[3] == a["bytes"]:
+            raw = blob_data(api, repo, {"sha": row[2], "size": row[3]})
+            need(sha(raw) == a["sha256"], "ORIGINAL_SHA256")
+            return raw
+        return read_base64_shards(api, repo, inventory, a, q, emit)
     row = tree_entry(api, repo, tree, a["path"])
     need(row["sha"] == a["blob"] and row["size"] == a["bytes"], "ORIGINAL_TREE_ENTRY")
     raw = blob_data(api, repo, row)
@@ -521,7 +695,8 @@ def stage(api, q, root):
         proof_refs(api, q, repo)
     absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
-        write_private(root / name, read_blob(api, repo, q["hold_tree"], a))
+        raw = read_blob(api, repo, q["hold_tree"], a, q, emit=True)
+        write_private(root / name, raw)
     main_is(api, GOV, q["gov"])
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
