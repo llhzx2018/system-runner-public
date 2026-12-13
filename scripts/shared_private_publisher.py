@@ -397,6 +397,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
     need(type(total_lines) is int and total_lines > 0 and
          type(total_chars) is int and total_chars > 0 and total_chars % 4 == 0 and
          isinstance(chunks, list) and len(chunks) == pointer["chunk_count"] and
+         total_lines == (total_chars + APP01_UPDATE_LINE_LENGTH - 1) // APP01_UPDATE_LINE_LENGTH and
          pointer["chunk_count"] == (total_lines + APP01_UPDATE_LINES_PER_CHUNK - 1) // APP01_UPDATE_LINES_PER_CHUNK,
          "UPDATE_SHARD_TOTALS")
 
@@ -431,10 +432,12 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
         except UnicodeDecodeError:
             raise ValueError("UPDATE_SHARD_ASCII") from None
         need("\r" not in chunk_text and not chunk_text.endswith("\n") and
-             len(chunk_text) == item["chars"] and len(raw_chunk) == item["bytes"],
+             len(chunk_text) == item["bytes"] and len(raw_chunk) == item["bytes"],
              "UPDATE_SHARD_TEXT_SIZE")
         lines = chunk_text.split("\n")
-        need(len(lines) == item["lines"], "UPDATE_SHARD_LINE_COUNT")
+        need(len(lines) == item["lines"] and
+             sum(len(line) for line in lines) == item["chars"],
+             "UPDATE_SHARD_LINE_COUNT")
         for offset, line in enumerate(lines):
             global_line = seen_lines + offset
             if global_line < total_lines - 1:
@@ -448,7 +451,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
                      "UPDATE_SHARD_FINAL_LINE_FORMAT")
         encoded_lines.extend(lines)
         seen_lines += len(lines)
-        seen_chars += len(chunk_text)
+        seen_chars += item["chars"]
         expected_paths.add(expected_path)
 
     present_paths = {path for path in inventory
