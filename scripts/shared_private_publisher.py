@@ -122,6 +122,14 @@ def validate(body):
             profile(project)
         need(len(set(q["projects"])) == len(q["projects"]), "PROBE_DUPLICATE")
         return q
+    if q.get("action") in ("hold-preflight", "preserve"):
+        need(set(q) == {"action", "project", "version", "source", "tree", "gov",
+                       "owning", "control", "run", "job", "stage", "bytes", "sha256"} and
+             q["project"] == "APP07" and q["version"] == "0.1.5" and
+             all(match(HEX, q[k]) for k in ("source", "tree", "gov", "owning", "control", "stage")) and
+             match(DIGEST, q["sha256"]) and all(pos(q[k]) for k in ("run", "job", "bytes")) and
+             q["bytes"] <= 25 * 1024 * 1024, "APP07_HOLD_REQUEST")
+        return q
     fields = {"action", "project", "version", "source", "tree",
               "hold", "hold_tree", "gov", "owning", "control", "assets", "proofs"}
     dual_fields = fields | {"integrated_source", "integrated_tree"}
@@ -778,6 +786,197 @@ def readback(api, q, root):
     print("SHARED_PUBLISHER_FORMAL_RELEASE=PASS;ASSETS=" + str(len(specs)))
 
 
+APP07_WORKFLOW = ".github/workflows/vf-native-heavy.yml"
+APP07_HOLD_REF = "app07-v0.1.5-final-artifact-hold"
+APP07_ARCHIVE_LIMIT = 64 * 1024 * 1024
+
+
+def app07_authority(api, q, write=False):
+    if not write:
+        registry_scope(gov_registry(api, q["gov"]), "APP07")
+    repo = scope(api, "APP07", write=write)
+    main_is(api, repo, q["source"])
+    commit_tree(api, repo, q["source"], q["tree"])
+    need(text_at(api, repo, q["tree"], "VERSION")[0].strip() == "0.1.5" and
+         text_at(api, repo, q["tree"], "docs/authority/CURRENT.md")[1] == q["owning"],
+         "APP07_HOLD_IDENTITY")
+    return repo
+
+
+def app07_run_handoff(api, q, repo):
+    probe = q["action"] == "hold-preflight"
+    if probe:
+        need(q["run"] == 49125269523 and q["job"] == 151115476185, "APP07_HOLD_PROBE_IDENTITY")
+    run_path = "/actions/runs/" + str(q["run"])
+    run = get(api, repo, run_path)
+    need(run.get("id") == q["run"] and run.get("repository", {}).get("id") == profile("APP07")[1]
+         and run.get("head_branch") == "main" and run.get("workflow_id") == 431068394
+         and run.get("status") == "completed" and run.get("run_attempt") == 1
+         and run.get("event") == "issue_comment" and run.get("path", "").split("@")[0] == APP07_WORKFLOW
+         and owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})), "APP07_HOLD_RUN")
+    if probe:
+        need(run.get("conclusion") == "failure"
+             and run.get("head_sha") == "639b83a6a2782daeb959aa497b27e0ba9d56b051",
+             "APP07_HOLD_PROBE_RUN")
+        required = {"Bind private transport preflight to exact main", "Remove synthetic local staging"}
+    else:
+        need(run.get("conclusion") == "success" and run.get("head_sha") == q["source"],
+             "APP07_HOLD_QUALIFICATION")
+        required = {"Hand qualified originals to private SYS03 Git staging", "Always erase only admitted checkout"}
+    jobs = get(api, repo, run_path + "/attempts/1/jobs?per_page=100")
+    need(jobs.get("total_count") == len(jobs.get("jobs", [])) <= 100, "APP07_HOLD_JOBS")
+    job = next((item for item in jobs["jobs"] if item.get("id") == q["job"]), {})
+    need(job.get("run_id") == q["run"] and job.get("runner_name") == "VF-P01-HyperV"
+         and job.get("conclusion") == run.get("conclusion")
+         and required <= {s["name"] for s in job.get("steps", []) if s.get("conclusion") == "success"},
+         "APP07_HOLD_JOB")
+    branch = (("app07-v015-sys03-synthetic-handoff-" if probe else "app07-v015-sys03-stage-") +
+              str(q["run"]))
+    path = "APP07-HANDOFF-PREFLIGHT.bin" if probe else "APP07-ORIGINAL-HANDOFF.zip"
+    head = get(api, repo, "/git/ref/heads/" + branch)
+    need(head.get("ref") == "refs/heads/" + branch and head.get("object", {}).get("sha") == q["stage"],
+         "APP07_HOLD_STAGING_REF")
+    staged = get(api, repo, "/git/commits/" + q["stage"])
+    parent = run["head_sha"]
+    tree = staged.get("tree", {}).get("sha")
+    need(staged.get("sha") == q["stage"] and [p.get("sha") for p in staged.get("parents", [])] == [parent]
+         and match(HEX, tree), "APP07_HOLD_STAGING_COMMIT")
+    diff = get(api, repo, "/compare/" + parent + "..." + q["stage"])
+    need(diff.get("status") == "ahead" and diff.get("merge_base_commit", {}).get("sha") == parent
+         and [(item.get("filename"), item.get("status")) for item in diff.get("files", [])] ==
+         [(path, "added")], "APP07_HOLD_STAGING_DIFF")
+    entry = tree_entry(api, repo, tree, path)
+    need(entry.get("size") == q["bytes"], "APP07_HOLD_STAGING_LENGTH")
+    raw = blob_data(api, repo, entry)
+    need(sha(raw) == q["sha256"], "APP07_HOLD_STAGING_SHA256")
+    return raw
+
+
+def app07_archive_members(raw, expected):
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        files = archive.infolist()
+        need(len(files) == len(expected) and {item.filename for item in files} == expected
+             and all(0 < item.file_size <= APP07_ARCHIVE_LIMIT and
+                     (item.external_attr >> 28) in (0, 8) for item in files)
+             and sum(item.file_size for item in files) <= APP07_ARCHIVE_LIMIT, "APP07_HOLD_ARCHIVE_MEMBERS")
+        return {name: archive.read(name) for name in sorted(expected)}
+
+
+def app07_verify_originals(q, members):
+    packages = {"vf-startnew-full-v0.1.5.zip", "vf-startnew-atomic-v0.1.5.zip"}
+    proof = load(members["RELEASE_PROVENANCE.json"])
+    expected = {
+        "status": "QUALIFIED_ORIGINAL_PREPUBLICATION_NOT_ISSUED", "project": "P01_STARTNEW",
+        "canonical_project": "APP07", "source_sha": q["source"], "tree_sha": q["tree"],
+        "version": "0.1.5", "run": q["run"], "full_install_3db": True,
+        "legacy_transaction_success_and_rollback": True, "permanent_remote_apply": "SEPARATE_REQUIRED",
+        "from_version": "0.1.4", "formal_release": False, "production_authorized": False,
+        "migration_authorized": False,
+    }
+    need(all(type(proof.get(key)) is type(value) and proof[key] == value for key, value in expected.items())
+         and match(HEX, proof.get("from_source_sha"))
+         and proof.get("assets") == {name: {"bytes": len(members[name]), "sha256": sha(members[name])}
+                                     for name in packages}, "APP07_HOLD_PROVENANCE")
+    need(members["SHA256SUMS"] == "".join(sha(members[name]) + "  " + name + "\n"
+                                        for name in sorted(packages)).encode(), "APP07_HOLD_SHA256SUMS")
+    for name in packages:
+        with zipfile.ZipFile(io.BytesIO(members[name])) as archive:
+            need(archive.testzip() is None, "APP07_HOLD_INNER_ARCHIVE")
+
+
+def app07_stage_hold(api, q, root):
+    repo = app07_authority(api, q)
+    raw = app07_run_handoff(api, q, repo)
+    if q["action"] == "hold-preflight":
+        need(len(raw) == 12 * 1024 * 1024, "APP07_HOLD_SYNTHETIC_BYTES")
+        members = {"APP07-HANDOFF-PREFLIGHT.bin": raw}
+    else:
+        members = app07_archive_members(raw, names("APP07", q["version"]))
+        app07_verify_originals(q, members)
+        for name, data in members.items():
+            write_private(root / name, data)
+    write_private(root / "transport.json", json.dumps({
+        "request": q, "handoff_sha256": sha(raw),
+        "members": {name: {"bytes": len(data), "sha256": sha(data), "blob": blob(data)}
+                    for name, data in members.items()},
+    }).encode())
+    print("SHARED_PUBLISHER_APP07_TRANSPORT=PASS;STAGE=" + q["stage"] + ";SHA256=" + sha(raw))
+
+
+def app07_transport(q, root):
+    mark = load(local_file(root, "transport.json"))
+    need(mark.get("request") == q and mark.get("handoff_sha256") == q["sha256"],
+         "APP07_HOLD_TRANSPORT_MARKER")
+    return mark
+
+
+def app07_staged_originals(q, root):
+    mark = app07_transport(q, root)
+    members = {name: local_file(root, name) for name in names("APP07", q["version"])}
+    need(mark.get("members") == {name: {"bytes": len(data), "sha256": sha(data), "blob": blob(data)}
+                                 for name, data in members.items()}, "APP07_HOLD_STAGED_BYTES")
+    app07_verify_originals(q, members)
+    return members
+
+
+def app07_hold_write(api, q, root):
+    members = app07_staged_originals(q, root)
+    repo = app07_authority(api, q, write=True)
+    ref = "/git/ref/heads/" + APP07_HOLD_REF
+    existing = get(api, repo, ref, missing=True)
+    if existing is None:
+        entries = []
+        for name, data in sorted(members.items()):
+            created = get(api, repo, "/git/blobs", method="POST",
+                          data={"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"})
+            need(created.get("sha") == blob(data), "APP07_HOLD_CREATED_BLOB")
+            entries.append({"path": "release-inputs/v0.1.5/" + name, "mode": "100644",
+                            "type": "blob", "sha": blob(data)})
+        tree = get(api, repo, "/git/trees", method="POST", data={"base_tree": q["tree"], "tree": entries})
+        need(match(HEX, tree.get("sha")), "APP07_HOLD_CREATED_TREE")
+        created = get(api, repo, "/git/commits", method="POST", data={
+            "message": "hold: preserve APP07 v0.1.5 exact qualified originals from stage " + q["stage"],
+            "tree": tree["sha"], "parents": [q["source"]],
+        })
+        hold = created.get("sha")
+        need(match(HEX, hold), "APP07_HOLD_CREATED_COMMIT")
+        main_is(api, repo, q["source"])
+        remote = get(api, repo, "/git/refs", method="POST",
+                     data={"ref": "refs/heads/" + APP07_HOLD_REF, "sha": hold})
+        need(remote.get("object", {}).get("sha") == hold, "APP07_HOLD_CREATED_REF")
+    else:
+        hold = existing.get("object", {}).get("sha")
+        need(match(HEX, hold), "APP07_HOLD_EXISTING_REF")
+    write_private(root / "hold.json", json.dumps({"request": q, "hold": hold}).encode())
+
+
+def app07_hold_readback(api, q, root):
+    members = app07_staged_originals(q, root)
+    repo = app07_authority(api, q)
+    marker = load(local_file(root, "hold.json"))
+    need(marker.get("request") == q and match(HEX, marker.get("hold")), "APP07_HOLD_MARKER")
+    hold = marker["hold"]
+    remote = get(api, repo, "/git/ref/heads/" + APP07_HOLD_REF)
+    commit = get(api, repo, "/git/commits/" + hold)
+    tree = commit.get("tree", {}).get("sha")
+    need(remote.get("ref") == "refs/heads/" + APP07_HOLD_REF and
+         remote.get("object", {}).get("sha") == hold and commit.get("sha") == hold and
+         [parent.get("sha") for parent in commit.get("parents", [])] == [q["source"]] and
+         match(HEX, tree), "APP07_HOLD_REMOTE_COMMIT")
+    diff = get(api, repo, "/compare/" + q["source"] + "..." + hold)
+    need(diff.get("status") == "ahead" and diff.get("merge_base_commit", {}).get("sha") == q["source"]
+         and len(diff.get("files", [])) == len(members) and
+         {(item.get("filename"), item.get("status")) for item in diff["files"]} ==
+         {("release-inputs/v0.1.5/" + name, "added") for name in members}, "APP07_HOLD_REMOTE_DIFF")
+    for name, data in sorted(members.items()):
+        spec = {"path": "release-inputs/v0.1.5/" + name, "bytes": len(data),
+                "sha256": sha(data), "blob": blob(data)}
+        need(read_blob(api, repo, tree, spec) == data, "APP07_HOLD_REMOTE_BYTES")
+        print("VF_STABLE_PRIVATE_ASSET=PASS;NAME=" + name + ";BLOB=" + spec["blob"] +
+              ";BYTES=" + str(spec["bytes"]) + ";SHA256=" + spec["sha256"], flush=True)
+    print("VF_STABLE_PRIVATE_HOLD=PASS;COMMIT=" + hold + ";TREE=" + tree, flush=True)
+
+
 def cli(phase):
     os.umask(0o077)
     q, c, number = context(load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()), os.environ)
@@ -811,6 +1010,29 @@ def cli(phase):
                 print("SHARED_PUBLISHER_SCOPE_PROBE=PASS;MUTATIONS=0")
             else:
                 raise ValueError("PROBE_PHASE")
+            return
+        if q["action"] in ("hold-preflight", "preserve"):
+            if phase == "hold-stage":
+                app07_stage_hold(ReadOnly(), q, root)
+            elif phase == "hold-probe" and q["action"] == "hold-preflight":
+                app07_transport(q, root)
+                readonly = ReadOnly()
+                repo = app07_authority(readonly, q, write=True)
+                need(get(readonly, repo, "/git/ref/heads/" + APP07_HOLD_REF, missing=True) is None,
+                     "APP07_HOLD_ALREADY_EXISTS")
+                print("SHARED_PUBLISHER_APP07_HOLD_PREFLIGHT=PASS;MUTATIONS=0")
+            elif phase == "hold-recheck" and q["action"] == "preserve":
+                live_admit(ReadOnly(), q, c, number)
+                app07_staged_originals(q, root)
+                write_private(root / "hold-authorized.json", json.dumps(mark).encode())
+            elif phase == "hold-write" and q["action"] == "preserve":
+                need(load(local_file(root, "hold-authorized.json")) == mark, "APP07_HOLD_FINAL_ADMISSION")
+                app07_hold_write(api, q, root)
+            elif phase == "hold-readback" and q["action"] == "preserve":
+                app07_hold_readback(ReadOnly(), q, root)
+            else:
+                raise ValueError("APP07_HOLD_PHASE")
+            print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
         if phase == "verify":
             stage(api, q, root)
