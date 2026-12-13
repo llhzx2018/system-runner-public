@@ -52,6 +52,31 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
         run: python3 -B -m scripts.shared_private_publisher probe-write-scope
+      - name: Read and verify exact private APP07 Git handoff
+        if: steps.admission.outputs.mode == 'hold-preflight' || steps.admission.outputs.mode == 'preserve'
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.shared_private_publisher hold-stage
+      - name: Verify existing APP07 hold write scope without mutation
+        if: steps.admission.outputs.mode == 'hold-preflight'
+        env:
+          GH_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
+        run: python3 -B -m scripts.shared_private_publisher hold-probe
+      - name: Recheck exact Owner APP07 hold request
+        if: steps.admission.outputs.mode == 'preserve'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.shared_private_publisher hold-recheck
+      - name: Preserve qualified APP07 originals on their private hold branch
+        if: steps.admission.outputs.mode == 'preserve'
+        env:
+          GH_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
+        run: python3 -B -m scripts.shared_private_publisher hold-write
+      - name: Verify APP07 private hold bytes with read-only credentials
+        if: steps.admission.outputs.mode == 'preserve'
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.shared_private_publisher hold-readback
       - name: Read-only verify approved Private originals and owning identity
         if: steps.admission.outputs.mode == 'verify' || steps.admission.outputs.mode == 'issue'
         env:
