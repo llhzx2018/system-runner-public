@@ -447,7 +447,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
             else:
                 need(1 <= len(line) <= APP01_UPDATE_LINE_LENGTH and
                      (match(r"[A-Za-z0-9+/]{1,128}", line) or
-                      match(r"[A-Za-z0-9+/]{1,126}={1,2}", line)),
+                      match(r"[A-Za-z0-9+/]{1,127}={1,2}", line)),
                      "UPDATE_SHARD_FINAL_LINE_FORMAT")
         encoded_lines.extend(lines)
         seen_lines += len(lines)
