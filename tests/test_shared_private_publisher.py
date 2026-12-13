@@ -613,6 +613,15 @@ class SegmentedUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "UPDATE_ZIP_INTEGRITY"):
             p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
 
+    def test_final_128_char_line_with_single_padding_is_accepted_before_zip_check(self):
+        invalid = bytes(range(95))
+        encoded = p.base64.b64encode(invalid).decode("ascii")
+        self.assertEqual(len(encoded), 128)
+        self.assertTrue(encoded.endswith("="))
+        q, a, api, _, _ = segmented_fixture(invalid)
+        with self.assertRaisesRegex(ValueError, "UPDATE_ZIP_INTEGRITY"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
     def test_existing_raw_app01_update_blob_remains_supported(self):
         original = self.valid_zip()
         q, a, api, _, _ = segmented_fixture(original)
