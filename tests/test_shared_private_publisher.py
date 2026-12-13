@@ -505,7 +505,7 @@ def segmented_fixture(expected, encoded_source=None):
         digest = p.blob(raw)
         path = shard_dir + "/part-" + str(index).zfill(4) + ".txt"
         chunks.append(dict(index=index, path=path, blob=digest, bytes=len(raw),
-                           lines=len(part_lines), chars=len(text)))
+                           lines=len(part_lines), chars=sum(len(line) for line in part_lines)))
         inventory[path] = ("blob", "100644", digest, len(raw))
         blobs[digest] = raw
     manifest = dict(
