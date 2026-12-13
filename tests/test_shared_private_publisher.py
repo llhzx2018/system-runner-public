@@ -1,9 +1,11 @@
 import copy
 import datetime as dt
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from scripts import shared_private_publisher as p
@@ -462,6 +464,163 @@ class PublishTests(unittest.TestCase):
         api.steps=[]
         with self.assertRaisesRegex(ValueError,"PROOF_JOB"):
             p.proof_refs(api,q,p.profile("APP101")[0])
+
+
+
+class ShardTree:
+    def __init__(self, inventory, blobs):
+        self.inventory = inventory
+        self.blobs = blobs
+
+    def call(self, path, **kwargs):
+        if "/git/trees/" in path and "?recursive=1" in path:
+            tree = path.split("/git/trees/", 1)[1].split("?", 1)[0]
+            return dict(sha=tree, truncated=False, tree=[
+                dict(path=name, type=row[0], mode=row[1], sha=row[2], size=row[3])
+                for name, row in sorted(self.inventory.items())
+            ])
+        if "/git/blobs/" in path:
+            digest = path.rsplit("/", 1)[1]
+            raw = self.blobs[digest]
+            return dict(sha=digest, size=len(raw), encoding="base64",
+                        content=p.base64.b64encode(raw).decode("ascii"))
+        raise AssertionError(path)
+
+
+def segmented_fixture(expected, encoded_source=None):
+    encoded_source = expected if encoded_source is None else encoded_source
+    q = dict(project="APP01", version="2.47.519")
+    asset_path = "private-hold/VF_Start_V2.47.519_UPDATE.zip"
+    a = dict(path=asset_path, blob=p.blob(expected), bytes=len(expected), sha256=p.sha(expected))
+    shard_dir = asset_path[:-4] + ".base64"
+    manifest_path = shard_dir + "/manifest.json"
+    encoded = p.base64.b64encode(encoded_source).decode("ascii")
+    lines = [encoded[i:i + 128] for i in range(0, len(encoded), 128)]
+    inventory, blobs, chunks = {}, {}, []
+    for offset in range(0, len(lines), 1000):
+        index = offset // 1000 + 1
+        part_lines = lines[offset:offset + 1000]
+        text = "\n".join(part_lines)
+        raw = text.encode("ascii")
+        digest = p.blob(raw)
+        path = shard_dir + "/part-" + str(index).zfill(4) + ".txt"
+        chunks.append(dict(index=index, path=path, blob=digest, bytes=len(raw),
+                           lines=len(part_lines), chars=len(text)))
+        inventory[path] = ("blob", "100644", digest, len(raw))
+        blobs[digest] = raw
+    manifest = dict(
+        schema=p.APP01_UPDATE_MANIFEST_SCHEMA, project="APP01", version=q["version"],
+        asset_path=asset_path, encoding="base64", line_length=128, lines_per_chunk=1000,
+        total_base64_chars=len(encoded), total_lines=len(lines), chunk_count=len(chunks),
+        original_bytes=len(expected), original_sha256=p.sha(expected),
+        original_git_blob_sha=p.blob(expected), chunks=chunks,
+    )
+    manifest_raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    manifest_blob = p.blob(manifest_raw)
+    inventory[manifest_path] = ("blob", "100644", manifest_blob, len(manifest_raw))
+    blobs[manifest_blob] = manifest_raw
+    pointer = dict(
+        schema=p.APP01_UPDATE_POINTER_SCHEMA, project="APP01", version=q["version"],
+        asset_path=asset_path, manifest=manifest_path, manifest_blob=manifest_blob,
+        manifest_bytes=len(manifest_raw), manifest_sha256=p.sha(manifest_raw),
+        encoding="base64", line_length=128, chunk_count=len(chunks),
+        original_bytes=len(expected), original_sha256=p.sha(expected),
+        original_git_blob_sha=p.blob(expected),
+    )
+    pointer_raw = json.dumps(pointer, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    pointer_blob = p.blob(pointer_raw)
+    inventory[asset_path] = ("blob", "100644", pointer_blob, len(pointer_raw))
+    blobs[pointer_blob] = pointer_raw
+    return q, a, ShardTree(inventory, blobs), manifest_path, manifest
+
+
+def rewrite_segment_manifest(api, q, a, manifest_path, manifest):
+    manifest_raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    manifest_blob = p.blob(manifest_raw)
+    api.inventory[manifest_path] = ("blob", "100644", manifest_blob, len(manifest_raw))
+    api.blobs[manifest_blob] = manifest_raw
+    pointer = dict(
+        schema=p.APP01_UPDATE_POINTER_SCHEMA, project="APP01", version=q["version"],
+        asset_path=a["path"], manifest=manifest_path, manifest_blob=manifest_blob,
+        manifest_bytes=len(manifest_raw), manifest_sha256=p.sha(manifest_raw),
+        encoding="base64", line_length=128, chunk_count=manifest["chunk_count"],
+        original_bytes=a["bytes"], original_sha256=a["sha256"],
+        original_git_blob_sha=a["blob"],
+    )
+    pointer_raw = json.dumps(pointer, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    pointer_blob = p.blob(pointer_raw)
+    api.inventory[a["path"]] = ("blob", "100644", pointer_blob, len(pointer_raw))
+    api.blobs[pointer_blob] = pointer_raw
+
+
+class SegmentedUpdateTests(unittest.TestCase):
+    @staticmethod
+    def valid_zip():
+        payload = bytes((i * 31) % 256 for i in range(96000))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("payload.bin", payload)
+        return buf.getvalue()
+
+    def test_reassembles_ordered_original_and_checks_zip(self):
+        original = self.valid_zip()
+        q, a, api, _, manifest = segmented_fixture(original)
+        self.assertGreater(len(manifest["chunks"]), 1)
+        result = p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+        self.assertEqual(result, original)
+
+    def test_missing_shard_is_rejected(self):
+        original = self.valid_zip()
+        q, a, api, _, manifest = segmented_fixture(original)
+        api.inventory.pop(manifest["chunks"][0]["path"])
+        with self.assertRaisesRegex(ValueError, "UPDATE_SHARD_BLOB_IDENTITY"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+    def test_duplicate_chunk_and_wrong_order_are_rejected(self):
+        original = self.valid_zip()
+        q, a, api, manifest_path, manifest = segmented_fixture(original)
+        duplicate = copy.deepcopy(manifest)
+        duplicate["chunks"][1] = copy.deepcopy(duplicate["chunks"][0])
+        rewrite_segment_manifest(api, q, a, manifest_path, duplicate)
+        with self.assertRaisesRegex(ValueError, "UPDATE_SHARD_ORDER"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+        q, a, api, manifest_path, manifest = segmented_fixture(original)
+        reordered = copy.deepcopy(manifest)
+        reordered["chunks"].reverse()
+        rewrite_segment_manifest(api, q, a, manifest_path, reordered)
+        with self.assertRaisesRegex(ValueError, "UPDATE_SHARD_ORDER"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+    def test_changed_shard_bytes_are_rejected(self):
+        original = self.valid_zip()
+        q, a, api, _, manifest = segmented_fixture(original)
+        first = manifest["chunks"][0]
+        api.blobs[first["blob"]] = b"X" + api.blobs[first["blob"]][1:]
+        with self.assertRaisesRegex(ValueError, "GIT_BLOB_BYTES"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+    def test_reassembled_sha256_and_original_git_blob_must_match(self):
+        original = self.valid_zip()
+        altered = original[:-1] + bytes([original[-1] ^ 1])
+        q, a, api, _, _ = segmented_fixture(original, encoded_source=altered)
+        with self.assertRaisesRegex(ValueError, "ORIGINAL_SHA256"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+    def test_invalid_zip_is_rejected_after_byte_identity(self):
+        invalid = b"not-a-zip-archive" * 20
+        q, a, api, _, _ = segmented_fixture(invalid)
+        with self.assertRaisesRegex(ValueError, "UPDATE_ZIP_INTEGRITY"):
+            p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+    def test_existing_raw_app01_update_blob_remains_supported(self):
+        original = self.valid_zip()
+        q, a, api, _, _ = segmented_fixture(original)
+        raw_blob = p.blob(original)
+        api.inventory[a["path"]] = ("blob", "100644", raw_blob, len(original))
+        api.blobs[raw_blob] = original
+        result = p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+        self.assertEqual(result, original)
 
 
 if __name__ == "__main__":
