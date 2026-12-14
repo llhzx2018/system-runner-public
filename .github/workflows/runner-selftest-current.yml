@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - '.github/workflows/runner-selftest-current.yml'
@@ -151,6 +152,7 @@ jobs:
       github.repository_id == '1334918847' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.id == 211045687 &&
+      github.event.pull_request.draft == false &&
       github.actor_id == '211045687' &&
       github.triggering_actor == 'llhzx2018' &&
       github.head_ref == 'temporary/app08-v014-cms-originals-20261214' &&
@@ -167,11 +169,24 @@ jobs:
       P12_V014_ORIGINAL_SOURCE: 'd30b924925156ad1767757c0602d266ea579b86e'
       P12_V014_ORIGINAL_TREE: 'c32f10c4b3960bd5aae24317842dee784211520e'
       P12_V014_PHASE: BUILD
-      P12_V014_CONTROL_SOURCE: ${{ github.workspace }}/.vf-app08-control
-      P12_V014_PRODUCT_SOURCE: ${{ github.workspace }}/.vf-app08-product
-      P12_V013_OFFICIAL_FULL: ${{ runner.temp }}/app08-cms-${{ github.run_id }}/predecessor.zip
-      P12_V014_ARTIFACT_DIR: ${{ runner.temp }}/app08-cms-${{ github.run_id }}/originals
     steps:
+      # Initialize paths only after a runner exists; runner context is not legal
+      # in job-level env. Keep this one-case PR draft until its exact CMS
+      # recipient's private decrypt capability is confirmed in the consumer.
+      - name: Initialize run-owned private paths
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test -n "$RUNNER_TEMP" && test -n "$GITHUB_WORKSPACE"
+          work="$RUNNER_TEMP/app08-cms-$GITHUB_RUN_ID"
+          {
+            printf 'P12_V014_CONTROL_SOURCE=%s\n' "$GITHUB_WORKSPACE/.vf-app08-control"
+            printf 'P12_V014_PRODUCT_SOURCE=%s\n' "$GITHUB_WORKSPACE/.vf-app08-product"
+            printf 'P12_V013_OFFICIAL_FULL=%s\n' "$work/predecessor.zip"
+            printf 'P12_V014_ARTIFACT_DIR=%s\n' "$work/originals"
+          } >> "$GITHUB_ENV"
       - name: Bind live owning exact main and immutable predecessor using existing Private Read
         shell: bash
         env:
