@@ -185,14 +185,20 @@ jobs:
           test ! -e "$work" && test ! -L "$work"
           install -d -m 0700 "$work" "$work/sealed"
           python3 -I -B - <<'PY'
-          import hashlib,json,os,pathlib,urllib.request,zipfile
+          import hashlib,json,os,pathlib,urllib.request,urllib.parse,zipfile
           e=os.environ
           token=e["VF_PRIVATE_READ_TOKEN"]
           assert token
+          class ScopedRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  u=urllib.parse.urlsplit(newurl)
+                  assert u.scheme=="https" and u.hostname in ("release-assets.githubusercontent.com","objects.githubusercontent.com") and u.username is None and u.password is None
+                  return urllib.request.Request(newurl,headers={"Accept":"application/octet-stream","User-Agent":"VF-APP08-CMS"})
+          opener=urllib.request.build_opener(ScopedRedirect())
           def get(path,accept="application/vnd.github+json"):
               req=urllib.request.Request("https://api.github.com/repos/llhzx2018/app-doc"+path,
                  headers={"Authorization":"Bearer "+token,"Accept":accept,"User-Agent":"VF-APP08-CMS"})
-              with urllib.request.urlopen(req,timeout=90) as r: return r.read(16*1024*1024)
+              with opener.open(req,timeout=90) as r: return r.read(16*1024*1024)
           repo=json.loads(get(""))
           assert repo["id"]==1467167002 and repo["private"] is True and repo["default_branch"]=="main"
           head=json.loads(get("/git/ref/heads/main"))
