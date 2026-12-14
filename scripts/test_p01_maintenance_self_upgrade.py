@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import copy
 import io
 import json
 from pathlib import Path
@@ -14,6 +15,11 @@ P=Path(__file__).with_name("p01-maintenance-release.py")
 spec=importlib.util.spec_from_file_location("p01_maintenance",P)
 m=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+sys.path.insert(0,str(P.resolve().parents[1]))
+PROOF=Path(__file__).with_name("p01-reviewed-upgrade-proof.py")
+proof_spec=importlib.util.spec_from_file_location("p01_reviewed_proof",PROOF)
+proof=importlib.util.module_from_spec(proof_spec)
+proof_spec.loader.exec_module(proof)
 H="a"*40
 OLD=b"old"
 NEW=b"new"
@@ -48,6 +54,54 @@ class BuilderSafety(unittest.TestCase):
                 with self.assertRaises(SystemExit):m.reviewed_inputs(f)
             f.write_text('{"schema":"a","schema":"b"}')
             with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+
+    def test_exact_v516_bootstrap_review_profile(self):
+        q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"review.json"
+            f.write_text(json.dumps(q))
+            self.assertEqual(m.reviewed_inputs(f),q)
+            self.assertEqual(len(q["changes"]),9)
+            self.assertNotIn("app/CoreUpdates/GitHubMajorReleaseMethods.php",m.SELF_UPGRADE_PATHS)
+            for field,value in (
+                ("source_version","2.47.515"),
+                ("version","2.47.520"),
+                ("source_tree","0"*40),
+                ("target_sha","1"*40),
+                ("target_tree","2"*40),
+                ("release_id",1),
+                ("full",dict(q["full"],sha256="0"*64)),
+                ("update",dict(q["update"],bytes=1)),
+            ):
+                f.write_text(json.dumps(dict(q,**{field:value})))
+                with self.assertRaises(SystemExit):
+                    m.reviewed_inputs(f)
+            for changes in (
+                dict(q["changes"],**{"app/CoreUpdates/Unexpected.php":H}),
+                {k:v for k,v in q["changes"].items() if k!="app/CoreUpdates/GitHubMajorReleaseMethods.php"},
+                dict(q["changes"],**{"app/CoreUpdates/GitHubMajorReleaseMethods.php":H}),
+            ):
+                f.write_text(json.dumps(dict(q,changes=changes)))
+                with self.assertRaises(SystemExit):
+                    m.reviewed_inputs(f)
+
+    def test_legacy_bootstrap_profile_is_bound_to_exact_draft_candidate(self):
+        q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
+        request={"remote":"legacy-bootstrap","candidate_pr":1988}
+        profile=proof.legacy_bootstrap_profile(request,q)
+        self.assertEqual(profile["target_sha"],q["target_sha"])
+        self.assertEqual(profile["v518"]["asset_id"],840603822)
+        self.assertEqual(profile["active_manifest"]["target_version"],"2.47.516")
+        for bad_request in (
+            {"remote":"permanent","candidate_pr":1988},
+            {"remote":"legacy-bootstrap","candidate_pr":1987},
+        ):
+            with self.assertRaisesRegex(ValueError,"LEGACY_BOOTSTRAP_SCOPE"):
+                proof.legacy_bootstrap_profile(bad_request,q)
+        changed=copy.deepcopy(q)
+        changed["target_tree"]="f"*40
+        with self.assertRaisesRegex(ValueError,"LEGACY_BOOTSTRAP_REVIEW_IDENTITY"):
+            proof.legacy_bootstrap_profile(request,changed)
 
     def test_archive_and_digest(self):
         data=zipped("app/safe.php",b"ok")

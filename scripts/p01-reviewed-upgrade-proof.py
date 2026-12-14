@@ -27,6 +27,83 @@ CONTROL = "llhzx2018/system-runner-public"
 CANDIDATE = ROOT / "p01-reviewed-candidate"
 HEX = r"[0-9a-f]{40}"
 
+# Bounded historical-client profile for APP01 v2.47.516. This reuses the
+# existing reviewed-self-upgrade entry; no caller-supplied command, repository,
+# release, or asset identity is accepted.
+P01_V516_BOOTSTRAP_PROFILE = {
+    "candidate_pr": 1988,
+    "source_version": "2.47.516",
+    "target_version": "2.47.519",
+    "full": {
+        "id": 766156722,
+        "name": "VF-Start-V2.47.516-FULL.zip",
+        "bytes": 1874648,
+        "sha256": "016edb85c7cfa48bf939d69fce1f0925f6f50647fded286a5b6df3789ca580ce",
+    },
+    "update": {
+        "id": 766156724,
+        "name": "VF_Start_V2.47.516_UPDATE.zip",
+        "bytes": 4058614,
+        "sha256": "962a3b084b5bf2294baa092bb1098b6ea8f52b999bf24dcb92a0064ddad325a8",
+    },
+    "source": "ab49e83c4715cc9246c4333679fc5388e554cc98",
+    "source_tree": "20820cabb6c018e7e2f34bfa04dcc7e604835de3",
+    "target_sha": "da7d71e2a02f861e6015da2edad4ba736f9e2a9d",
+    "target_tree": "caca31bb5870a29702882e3b6376ade8431eabda",
+    "bootstrap_script_blob": "81ac7bb17817013cc0029fd8ecfe1edc995fab37",
+    "payload_source": "74d6109d3466755dc823cabba03bde6a843dc400",
+    "payload_tree": "53d23192249f898c5e07eaeb469028c8ac986f2f",
+    "old_blobs": {
+        "app/CoreUpdates/GitHubClient.php": "05b46fc81de2aaea2de5845703c9b44162f3924f",
+        "app/CoreUpdates/GitHubMajorReleaseMethods.php": "578b7e2d06cffd4c3552cc11a8e6af74e32d19a9",
+        "app/CoreUpdates/UpdateCore.php": "95cd243cd750321639272d20865e7552cb6b67f0",
+    },
+    "new_blobs": {
+        "app/CoreUpdates/RepositoryIdentity.php": "07a30f845a70a53c1b1e9b19827f925392b6c542",
+        "app/CoreUpdates/GitHubMajorReleaseMethods.php": "e477c9e94660bfba38e2412994e6275aaf27a061",
+        "app/CoreUpdates/GitHubClient.php": "13c8f43f545561c9f7943d03da89d6e86caa200b",
+    },
+    "manifest_fixture_path": "tests/fixtures/v516/P01-516-518.json",
+    "manifest_fixture_blob": "42148ce264423b235c33a5d69d56a9627844213a",
+    "channel_repo_id": 1334867234,
+    "product_repo_id": 1332761748,
+    "active_manifest": {
+        "current_version": "2.47.515",
+        "target_version": "2.47.516",
+        "from_versions": ["2.47.515"],
+        "release_id": 450865608,
+        "release_tag": "v2.47.516",
+        "asset_name": "VF_Start_V2.47.516_UPDATE.zip",
+        "asset_bytes": 4058614,
+        "asset_sha256": "962a3b084b5bf2294baa092bb1098b6ea8f52b999bf24dcb92a0064ddad325a8",
+        "update_type": "ATOMIC",
+        "backup_required": True,
+        "rollback_supported": True,
+    },
+    "v518": {
+        "current_version": "2.47.516",
+        "target_version": "2.47.518",
+        "from_versions": ["2.47.516"],
+        "release_id": 471118150,
+        "release_tag": "v2.47.518",
+        "asset_id": 840603822,
+        "asset_name": "VF_Start_V2.47.518_UPDATE.zip",
+        "asset_bytes": 4067215,
+        "asset_sha256": "e704f767b855a0d5fd21516cc36329aa9b5eff4870c45f71b82930a43c4bbe14",
+        "update_type": "ATOMIC",
+        "backup_required": True,
+        "rollback_supported": True,
+    },
+}
+
+
+def legacy_bootstrap_profile(request, q):
+    need(request.get("remote") == "legacy-bootstrap" and
+         request.get("candidate_pr") == P01_V516_BOOTSTRAP_PROFILE["candidate_pr"],
+         "LEGACY_BOOTSTRAP_SCOPE")
+    need(q == build.P01_V516_BOOTSTRAP_REVIEW, "LEGACY_BOOTSTRAP_REVIEW_IDENTITY")
+    return P01_V516_BOOTSTRAP_PROFILE
+
 
 def need(ok, code):
     if not ok:
@@ -93,12 +170,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
     q=build.reviewed_inputs(root/"review.json")
-    if q["version"] != q["source_version"]:
+    need((q==build.P01_V516_BOOTSTRAP_REVIEW)==(request["remote"]=="legacy-bootstrap"),
+         "LEGACY_PROFILE_MODE_BINDING")
+    if request["remote"] == "legacy-bootstrap":
+        legacy_bootstrap_profile(request,q)
+        need("recipient_der" not in request,"LEGACY_NO_HANDOFF_RECIPIENT")
+    elif q["version"] != q["source_version"]:
         write_recipient(request.get("recipient_der"),root)
     else:
         need("recipient_der" not in request,"INSPECT_ONLY_NO_HANDOFF")
@@ -121,6 +203,10 @@ def read_inputs():
          ((pr.get("state")=="open" and pr["head"]["sha"]==q["target_sha"]) or
           (pr.get("merged") is True and pr.get("merge_commit_sha")==q["target_sha"])),
          "OWNING_EXACT_PR")
+    if req["remote"] == "legacy-bootstrap":
+        legacy_bootstrap_profile(req,q)
+        need(pr.get("state")=="open" and pr.get("draft") is True and
+             pr["head"]["sha"]==q["target_sha"],"LEGACY_PR_MUST_REMAIN_DRAFT")
     shared.commit_tree(api,repo,q["target_sha"],q["target_tree"])
     need(shared.text_at(api,repo,q["target_tree"],"docs/authority/CURRENT.md")[1]==req["owning"],"OWNING_CURRENT")
     print("P01_LIVE_GOV_AND_OWNING=PASS")
@@ -185,6 +271,10 @@ def prove():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
     q=inspected()
+    if req["remote"]=="legacy-bootstrap":
+        legacy_bootstrap_profile(req,q)
+        legacy_gate("prepare",req,q)
+        return
     if q["version"]==q["source_version"]:
         print("P01_BUILD_DEFERRED=VERSION_NOT_ADVANCED")
         return
@@ -300,15 +390,101 @@ def retain():
     encrypt_originals(root,q["version"],receipt,proof)
 
 
+LOCAL_MARKERS={
+    "P01_V516_FULL_BYTES=PASS","P01_V516_FULL_INSTALL=PASS",
+    "P01_V516_BOOTSTRAP_SELF_TEST=PASS","P01_V516_BOOTSTRAP_APPLY=PASS",
+    "P01_V516_PROTECTED_BACKUP=PASS","P01_V516_BOOTSTRAP_DATA_RETENTION=PASS",
+    "P01_V516_BOOTSTRAP_ROLLBACK=PASS","P01_V516_INTERRUPTED_APPLY=PASS",
+    "P01_V516_INTERRUPTED_RECOVERY=PASS","P01_V516_RECOVERY_DATA_RETENTION=PASS",
+}
+REMOTE_MARKERS={
+    "P01_V516_LIVE_MAIN_MANIFEST=PASS","P01_V516_STAGE2_MANIFEST=PASS",
+    "P01_V516_UPDATECORE_OFFER=PASS","P01_V516_V518_ASSET_IDENTITY=PASS",
+    "P01_V516_V518_ASSET_INTEGRITY=PASS","P01_V516_TAMPERED_ASSET_REJECTED=PASS",
+}
+APPLY_MARKERS={
+    "P01_V516_V518_ATOMIC_ROLLBACK=PASS","P01_V516_V518_ATOMIC_APPLY=PASS",
+    "P01_V516_V518_DATA_RETENTION=PASS","P01_V516_OFFICIAL_ASSET_CLEANUP=PASS",
+    "P01_V516_BOOTSTRAP_ACCEPTANCE=PASS",
+}
+
+
+def require_legacy_markers(result,required):
+    output=result.stdout.decode(errors="replace").splitlines()+result.stderr.decode(errors="replace").splitlines()
+    markers={line for line in output if re.fullmatch(r"P01_V516_[A-Z0-9_]+=PASS",line)}
+    for line in sorted(markers):
+        print(line,flush=True)
+    for line in output:
+        if re.fullmatch(r"P01_V516_(?:STOP|FAIL_PHASE|REMOTE_STOP)=[A-Z0-9_:-]{1,100}",line) or re.fullmatch(r"P01_V516_REPOSITORY_ID_BOOTSTRAP=BLOCKED:[A-Z0-9_]{1,100}",line):
+            print(line,flush=True)
+    need(result.returncode==0 and required<=markers,"P01_V516_BOOTSTRAP_MACHINE_GATE")
+
+
+def legacy_gate(phase,req,q):
+    root=stage()
+    profile=legacy_bootstrap_profile(req,q)
+    profile_file=root/"legacy-bootstrap-profile.json"
+    if phase=="prepare":
+        shared.write_private(profile_file,json.dumps(profile,sort_keys=True).encode())
+    else:
+        need(phase=="apply" and shared.load((root/"legacy-remote.json").read_bytes())==q and
+             shared.load(profile_file.read_bytes())==profile,"LEGACY_REMOTE_PROOF_REQUIRED")
+    env=clean_env()
+    env.update(VF_TEST_PROFILE_FILE=str(profile_file),VF_TEST_CANDIDATE=str(CANDIDATE),
+               VF_TEST_REL=str(root/"originals"),VF_TEST_SOURCE_VERSION=q["source_version"],
+               VF_TEST_STAGE=str(root))
+    result=subprocess.run(["bash",str(ROOT/"scripts/p01-v516-bootstrap-gate.sh"),phase],
+                          env=env,cwd=ROOT,capture_output=True,timeout=600)
+    require_legacy_markers(result,LOCAL_MARKERS if phase=="prepare" else APPLY_MARKERS)
+    need(local_git(CANDIDATE,"rev-parse","HEAD")==q["target_sha"] and
+         local_git(CANDIDATE,"rev-parse","HEAD^{tree}")==q["target_tree"] and
+         not local_git(CANDIDATE,"status","--porcelain"),"PRODUCT_SOURCE_CHANGED")
+    if phase=="prepare":
+        shared.write_private(root/"legacy-prepared.json",json.dumps(q).encode())
+    else:
+        print("P01_V516_BOOTSTRAP_MACHINE_GATE=PASS",flush=True)
+
+
+def legacy_apply():
+    root=stage()
+    req=shared.load((root/"request.json").read_bytes())
+    legacy_gate("apply",req,inspected())
+
+
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
     q=inspected()
-    need(req["remote"] in ("legacy","permanent"),"REMOTE_MODE")
+    need(req["remote"] in ("legacy","permanent","legacy-bootstrap"),"REMOTE_MODE")
     env=clean_env()
-    ch=shared.get(shared.ReadOnly(),"llhzx2018/system-updates")
-    need(ch.get("id")==1334867234 and ch.get("private") is True and ch.get("default_branch")=="main","SYS02_READ_SCOPE")
+    api=shared.ReadOnly()
+    ch=shared.get(api,"llhzx2018/system-updates")
+    need(ch.get("id")==1334867234 and ch.get("private") is True and
+         ch.get("default_branch")=="main","SYS02_READ_SCOPE")
+    product=shared.get(api,PRODUCT)
+    need(product.get("id")==1332761748 and product.get("private") is True and
+         product.get("default_branch")=="main","APP01_READ_SCOPE")
     print("P01_SYS02_REGISTERED_READ_SCOPE=PASS")
+    print("P01_APP01_REGISTERED_READ_SCOPE=PASS")
+    if req["remote"]=="legacy-bootstrap":
+        profile=legacy_bootstrap_profile(req,q)
+        need(shared.load((root/"legacy-prepared.json").read_bytes())==q,"LEGACY_LOCAL_PREPARE_REQUIRED")
+        site=root/"legacy-gate"/"success-site"
+        # Only the already-installed reviewed transport receives the existing
+        # read credential. Installation, bootstrap, recovery and repair never do.
+        for relative, blob in {**profile["new_blobs"],
+                                "app/CoreUpdates/UpdateCore.php":profile["old_blobs"]["app/CoreUpdates/UpdateCore.php"]}.items():
+            p=site/relative
+            need(p.is_file() and not p.is_symlink() and
+                 build.git_blob(p.read_bytes())==blob,"LEGACY_INSTALLED_TRANSPORT_DRIFT")
+        env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
+        env["VF_TEST_STAGE"]=str(root)
+        result=subprocess.run(["php",str(ROOT/"scripts/p01-v516-legacy-client-read.php"),
+                               str(site),str(CANDIDATE),str(root/"legacy-bootstrap-profile.json")],
+                              env=env,cwd=ROOT,capture_output=True,timeout=300)
+        require_legacy_markers(result,REMOTE_MARKERS)
+        shared.write_private(root/"legacy-remote.json",json.dumps(q).encode())
+        return
     env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
     env["VF_TEST_STAGE"]=str(root)
     env["VF_TEST_MODE"]=req["remote"]
@@ -349,7 +525,7 @@ exit(1);
 if __name__=="__main__":
     os.umask(0o077)
     try:
-        {"admit":admit,"read-inputs":read_inputs,"inspect":inspect,"prove":prove,"retain":retain,"remote":remote}[sys.argv[1]]()
+        {"admit":admit,"read-inputs":read_inputs,"inspect":inspect,"prove":prove,"retain":retain,"remote":remote,"legacy-apply":legacy_apply}[sys.argv[1]]()
     except (Exception,SystemExit) as exc:
         code=str(exc)
         print("P01_REVIEWED_STOP="+(code if re.fullmatch(r"[A-Z0-9_]{1,100}",code) else "CONTROL_FAILURE"))

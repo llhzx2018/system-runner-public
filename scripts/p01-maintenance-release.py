@@ -149,6 +149,40 @@ SELF_UPGRADE_PATHS = frozenset({
     "app/CoreUpdates/PermanentGitHubTransport.php",
     "app/CoreUpdates/RepositoryIdentity.php", "app/CoreUpdates/UpdateAdapter.php",
 })
+# One narrowly reviewed historical-client bootstrap profile. The extra legacy
+# transport trait is NOT added to the ordinary self-upgrade allowlist; only this
+# exact v516 source, candidate, and original package identity may use it.
+P01_V516_BOOTSTRAP_REVIEW = {
+    "schema": "p01-reviewed-updater-self-upgrade/v1",
+    "source_version": "2.47.516",
+    "version": "2.47.519",
+    "source": "ab49e83c4715cc9246c4333679fc5388e554cc98",
+    "source_tree": "20820cabb6c018e7e2f34bfa04dcc7e604835de3",
+    "target_sha": "da7d71e2a02f861e6015da2edad4ba736f9e2a9d",
+    "target_tree": "caca31bb5870a29702882e3b6376ade8431eabda",
+    "release_id": 450865608,
+    "full": {
+        "id": 766156722,
+        "bytes": 1874648,
+        "sha256": "016edb85c7cfa48bf939d69fce1f0925f6f50647fded286a5b6df3789ca580ce",
+    },
+    "update": {
+        "id": 766156724,
+        "bytes": 4058614,
+        "sha256": "962a3b084b5bf2294baa092bb1098b6ea8f52b999bf24dcb92a0064ddad325a8",
+    },
+    "changes": {
+        "app/CoreUpdates/GitHubClient.php": "13c8f43f545561c9f7943d03da89d6e86caa200b",
+        "app/CoreUpdates/GitHubMajorReleaseMethods.php": "e477c9e94660bfba38e2412994e6275aaf27a061",
+        "app/CoreUpdates/PermanentGitHubClient.php": "b7f4450dfd00eeb519b9691fd77a400e5fa3524d",
+        "app/CoreUpdates/PermanentGitHubTransport.php": "cb5664e51e8a6cdadcf9803572b98b086556de2f",
+        "app/CoreUpdates/RepositoryIdentity.php": "07a30f845a70a53c1b1e9b19827f925392b6c542",
+        "app/CoreUpdates/UpdateAdapter.php": "94b97a018d4266bf568e3963c8cc412b1d37d1ac",
+        "app/CoreUpdates/UpdateCore.php": "0225bc8ca6b0869c49f859641e3265eb1d553cd7",
+        "app/PermanentUpdateMethods.php": "f1e63f05b9d035140d725b70d5d570ea93bab7c0",
+        "app/UpdateManager.php": "5dbf57502af0ee4fc49c46e186921aea25b32090",
+    },
+}
 VERSION_PATHS = frozenset({"VERSION.txt", "app/bootstrap.php"})
 SHA1 = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -195,7 +229,13 @@ def reviewed_inputs(path: Path) -> dict:
     if q["full"]["id"] == q["update"]["id"]:
         die("duplicate predecessor asset id")
     changes = q["changes"]
-    if not isinstance(changes, dict) or not changes or not set(changes) <= SELF_UPGRADE_PATHS:
+    if not isinstance(changes, dict) or not changes:
+        die("reviewed updater path outside safety boundary")
+    if (q["target_sha"] == P01_V516_BOOTSTRAP_REVIEW["target_sha"] or
+            "app/CoreUpdates/GitHubMajorReleaseMethods.php" in changes):
+        if q != P01_V516_BOOTSTRAP_REVIEW:
+            die("reviewed legacy v516 bootstrap profile mismatch")
+    elif not set(changes) <= SELF_UPGRADE_PATHS:
         die("reviewed updater path outside safety boundary")
     if not all(isinstance(v, str) and SHA1.fullmatch(v) for v in changes.values()):
         die("invalid reviewed updater blob")
