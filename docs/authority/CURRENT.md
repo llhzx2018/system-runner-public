@@ -94,7 +94,8 @@ For the existing APP01 v516 legacy-bootstrap reviewed lane, the historical
 assets, runtime delta, payload, staged Manifest and reviewed anchor remain
 fixed. A subsequent script-only correction can be admitted without another
 SYS03 source PR: the product window reviews the actual full delta, records the
-exact Source/Tree/Bootstrap Blob in its private owning Draft PR review record,
+exact Source/Tree/Bootstrap Blob in its private owning Draft PR review record
+(one affirmative exact line `VF-APP01-LEGACY-BOOTSTRAP-REVIEW-V1 SOURCE=<sha> TREE=<tree> BLOB=<blob>`),
 and submits the existing fresh Owner request with `review.target_sha`,
 `review.target_tree`, `review.bootstrap_script_blob` and the top-level
 `review_comment` ID. Live same-repository Owner PR/review identity, anchor
