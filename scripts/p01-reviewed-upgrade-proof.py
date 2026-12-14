@@ -643,12 +643,14 @@ V519_PERMANENT_TRANSPORT = {
 }
 
 V520_HTTP = {**V520_CHANNEL, "schema":"p01-v520-native-http/v1"}
+V520_HISTORY_FPM = {**V520_CHANNEL, "schema":"p01-v520-history-fpm/v1"}
+V518_UPDATE = {"id":840603822,"bytes":4067215,"sha256":"e704f767b855a0d5fd21516cc36329aa9b5eff4870c45f71b82930a43c4bbe14"}
 V520_CHANNEL_MERGED = "c2672a032d3cb42bb10f08720fa801e430c01349"
 
 def v520_request(req):
     need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
          and req["remote"]=="app01-v520-channel" and req["candidate_pr"]==1989
-         and req["review"] in (V520_CHANNEL,V520_HTTP),"V520_EXACT_PROFILE")
+         and req["review"] in (V520_CHANNEL,V520_HTTP,V520_HISTORY_FPM),"V520_EXACT_PROFILE")
     return req["review"]
 
 def v520_channel_inputs(api, req):
@@ -669,7 +671,7 @@ def v520_channel_inputs(api, req):
     need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
          and c.get("default_branch")=="main","V520_CHANNEL_SCOPE")
     pr=shared.get(api,ch,"/pulls/1014")
-    if q==V520_HTTP:
+    if q in (V520_HTTP,V520_HISTORY_FPM):
         shared.main_is(api,ch,V520_CHANNEL_MERGED)
         merged=shared.commit_tree(api,ch,V520_CHANNEL_MERGED,q["channel_tree"])
         need(pr.get("merged") is True and pr.get("merge_commit_sha")==V520_CHANNEL_MERGED
@@ -723,6 +725,20 @@ def v520_read(root,req):
         shared.asset_receipt(rows[0],name,spec,spec["id"])
         if version=="2.47.519":
             shared.write_private(root/"source-full.zip",shared.remote_bytes(api,PRODUCT,spec["id"],spec))
+    if v520_request(req)==V520_HISTORY_FPM:
+        for version,source,tree,rid,name,spec,dest in (
+            ("2.47.516",P01_V516_BOOTSTRAP_PROFILE["source"],P01_V516_BOOTSTRAP_PROFILE["source_tree"],450865608,"VF-Start-V2.47.516-FULL.zip",P01_V516_BOOTSTRAP_PROFILE["full"],"history-full.zip"),
+            ("2.47.518",ISSUED_518["source"],ISSUED_518["tree"],471118150,"VF_Start_V2.47.518_UPDATE.zip",V518_UPDATE,"history-518.zip"),
+            ("2.47.519",ISSUED_519["source"],ISSUED_519["tree"],481429158,"VF_Start_V2.47.519_UPDATE.zip",ISSUED_519["asset"],"history-519.zip")):
+            shared.tag_identity(api,PRODUCT,"v"+version,source)
+            shared.commit_tree(api,PRODUCT,source,tree)
+            rel=shared.get(api,PRODUCT,"/releases/tags/v"+version)
+            need(rel.get("id")==rid and rel.get("tag_name")=="v"+version and rel.get("draft") is False and rel.get("prerelease") is False,"V520_HISTORY_RELEASE")
+            rows=[r for r in rel.get("assets",[]) if r.get("name")==name]
+            need(len(rows)==1,"V520_HISTORY_ASSET")
+            shared.asset_receipt(rows[0],name,spec,spec["id"])
+            shared.write_private(root/dest,shared.remote_bytes(api,PRODUCT,spec["id"],spec))
+        print("P01_V520_HISTORICAL_ORIGINALS=PASS")
     print("P01_V520_EXACT_CHANNEL_AND_RELEASE_INPUTS=PASS;WRITES=0")
 
 def v520_inspect(root,req):
@@ -772,11 +788,13 @@ def v520_http_failure(message):
 def v520_http_case(root,req,inject=False):
     import http.cookiejar,urllib.request,urllib.parse,urllib.error,time,sqlite3,contextlib,stat
     q=v520_request(req)
-    need(q==V520_HTTP,"V520_HTTP_SCOPE")
-    suffix="rollback" if inject else "normal"
+    need(q in (V520_HTTP,V520_HISTORY_FPM),"V520_HTTP_SCOPE")
+    historical=q==V520_HISTORY_FPM
+    need(not historical or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
+    suffix="history-fpm" if historical else ("rollback" if inject else "normal")
     site=root/("http-"+suffix)
     site.mkdir(mode=0o700)
-    original=build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
+    original=build.archive_files(build.checked_archive(root/"history-full.zip",P01_V516_BOOTSTRAP_PROFILE["full"])) if historical else build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
     for name,raw in original.items():
         path=site/name
         path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -847,8 +865,72 @@ def v520_http_case(root,req,inject=False):
                     proc.terminate()
                     try:proc.wait(timeout=8)
                     except subprocess.TimeoutExpired:proc.kill();proc.wait()
+    @contextlib.contextmanager
+    def fpm_server(auth=False):
+        import shutil
+        need(os.geteuid()!=0,"V520_FPM_NONROOT")
+        php_ver=command(["php","-r","echo PHP_MAJOR_VERSION,'.',PHP_MINOR_VERSION;"]).decode()
+        need(re.fullmatch(r"[0-9]+\.[0-9]+",php_ver),"V520_FPM_VERSION")
+        fpm=shutil.which("php-fpm"+php_ver) or "/usr/sbin/php-fpm"+php_ver
+        nginx=shutil.which("nginx") or "/usr/sbin/nginx"
+        need(Path(fpm).is_file() and Path(nginx).is_file(),"V520_FPM_RUNTIME")
+        work=root/"fpm"
+        work.mkdir(mode=0o700,exist_ok=True)
+        sock=work/"php.sock"
+        if sock.exists():sock.unlink()
+        for p in ("client-body","fastcgi-temp"):
+            (work/p).mkdir(mode=0o700,exist_ok=True)
+        fc=work/"php-fpm.conf"
+        nc=work/"nginx.conf"
+        # Non-root, disposable loopback-only workers. Only exact original
+        # product execution receives Private Read; the web server never does.
+        fc.write_text("[global]\ndaemonize = no\nerror_log = "+str(work/"php-fpm.log")+
+          "\npid = "+str(work/"php-fpm.pid")+"\n[isolated]\nlisten = "+str(sock)+
+          "\nlisten.mode = 0600\npm = static\npm.max_children = 2\nclear_env = yes\n"+
+          "security.limit_extensions = .php\nrequest_terminate_timeout = 480s\n"+
+          "php_admin_flag[display_errors] = off\nphp_admin_flag[log_errors] = on\n"+
+          "php_admin_value[session.save_path] = "+str(sessions)+"\n"+
+          ("env[VF_PRIVATE_READ_TOKEN] = $VF_PRIVATE_READ_TOKEN\n" if auth else ""))
+        nc.write_text("worker_processes 1;\npid "+str(work/"nginx.pid")+";\n"+
+          "error_log "+str(work/"nginx.log")+";\nevents { worker_connections 32; }\n"+
+          "http { access_log off; client_body_temp_path "+str(work/"client-body")+"; fastcgi_temp_path "+str(work/"fastcgi-temp")+";"+
+          " server { listen 127.0.0.1:18512; server_name 127.0.0.1; root "+str(site)+";"+
+          " location = / { return 302 /index.php; }"+
+          " location ~ ^/(setup|api|index)\\.php$ { include /etc/nginx/fastcgi_params;"+
+          " fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;"+
+          " fastcgi_pass unix:"+str(sock)+"; fastcgi_read_timeout 480s; }"+
+          " location / { return 404; } } }\n")
+        fc.chmod(0o600);nc.chmod(0o600)
+        env=clean_env()
+        if auth:env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
+        with (work/"process.log").open("ab") as log:
+            procs=[]
+            try:
+                procs.append(subprocess.Popen([fpm,"-F","-y",str(fc)],env=env,cwd=site,stdout=log,stderr=log))
+                for _ in range(60):
+                    need(procs[0].poll() is None,"V520_FPM_EXIT")
+                    if sock.exists():break
+                    time.sleep(.25)
+                else:raise ValueError("V520_FPM_SOCKET")
+                procs.append(subprocess.Popen([nginx,"-c",str(nc),"-p",str(work),"-g","daemon off;"],env=clean_env(),cwd=site,stdout=log,stderr=log))
+                for _ in range(60):
+                    need(all(p.poll() is None for p in procs),"V520_FPM_WEB_EXIT")
+                    try:
+                        code,_=request("/setup.php" if not auth else "/api.php?action=health")
+                        if code==200:break
+                    except OSError:pass
+                    time.sleep(.25)
+                else:raise ValueError("V520_FPM_WEB_START")
+                yield
+            finally:
+                for p in reversed(procs):
+                    if p.poll() is None:p.terminate()
+                    try:p.wait(timeout=10)
+                    except subprocess.TimeoutExpired:p.kill();p.wait()
+
     pw="ReleaseGate!18512"
-    with server():
+    run_server=fpm_server if historical else server
+    with run_server():
         code,html=request("/setup.php")
         token=re.search(rb'name="setup_csrf"\s+value="([^"]+)"',html)
         need(code==200 and token is not None,"V520_HTTP_SETUP_CSRF")
@@ -868,6 +950,25 @@ if((int)$l["id"]<1||!file_put_contents($argv[2],(string)$l["id"],LOCK_EX))throw 
 echo "P01_V520_HTTP_SENTINEL=PASS\n";
 }catch(Throwable $e){echo "P01_ISSUED_STOP=V520_HTTP_SENTINEL\n";exit(1);}
 ''',[site,root/("sentinel-"+suffix)],"P01_V520_HTTP_SENTINEL=PASS")
+    if historical:
+        # Recreate the actual predecessor's earlier offline history only as
+        # fixture preparation; the v519->v520 acceptance is exclusively HTTP.
+        for ver,spec,archive in (("2.47.518",V518_UPDATE,"history-518.zip"),("2.47.519",ISSUED_519["asset"],"history-519.zip")):
+            files=build.archive_files(build.checked_archive(root/archive,spec))
+            name="repair-v"+ver+".php"
+            need(set(files)=={name},"V520_HISTORY_UPDATE_INVENTORY")
+            repair=site/name
+            shared.write_private(repair,files[name])
+            try:
+                before=shared.load(command(["php",str(repair),"--verify-source="+str(site)],cwd=site,timeout=120))
+                need(before.get("ok") is True,"V520_HISTORY_SOURCE")
+                receipt=shared.load(command(["php",str(repair),"--run="+str(site)],cwd=site,timeout=240))
+                need(receipt.get("ok") is True and (site/"VERSION.txt").read_text().strip()==ver,"V520_HISTORY_PREDECESSOR")
+                after=shared.load(command(["php",str(repair),"--verify-target="+str(site)],cwd=site,timeout=120))
+                need(after.get("ok") is True,"V520_HISTORY_TARGET")
+            finally:repair.unlink(missing_ok=True)
+        need(b"VERIFY_PASS=YES" in command(["php",str(site/"cli/verify.php")],cwd=site,timeout=90).splitlines(),"V520_HISTORY_FINAL_VERIFY")
+        print("P01_V520_ACTUAL_HISTORICAL_PREDECESSOR=PASS;SOURCE=V516_TO_V518_TO_V519",flush=True)
     data_dirs=list(site.glob(".vfnav-data-*"))
     need(len(data_dirs)==1 and data_dirs[0].is_dir() and not data_dirs[0].is_symlink(),"V520_HTTP_DATA_SCOPE")
     private=data_dirs[0]
@@ -883,10 +984,15 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
     need(business(),"V520_HTTP_INITIAL_DATA")
     cfg_before=cfgs[0].read_bytes()
     # Real, separate HTTP requests, identical to the native one-click JS chain.
-    with server(auth=True):
+    with run_server(auth=True):
         login=require_api("login",{"password":pw})
         csrf=login.get("csrf")
         need(isinstance(csrf,str) and csrf!="","V520_HTTP_LOGIN_CSRF")
+        if historical:
+            baseline=require_api("system_baseline_report")
+            env_rows=baseline.get("environment",{}).get("rows",[])
+            need(any(x.get("name")=="PHP SAPI" and x.get("value")=="fpm-fcgi" for x in env_rows),"V520_FPM_SAPI")
+            print("P01_V520_ACTUAL_FPM=PASS",flush=True)
         require_api("update_check",{},csrf)
         before=require_api("update_status")["status"]
         need(before["current_version"]=="2.47.519" and before["latest_version"]=="2.47.520"
@@ -959,19 +1065,20 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
              and current["notification_pending"] is False and current["credential_configured"] is True
              and current["install_recovery"]["required"] is False and len(rows)==1
              and rows[0].get("result")=="success","V520_HTTP_POST_UPDATE_HISTORY")
-    print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI=CLI_SERVER",flush=True)
+    print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI="+("FPM_FCGI" if historical else "CLI_SERVER"),flush=True)
 
 def v520_http(root,req):
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_HTTP_INSPECT_REQUIRED")
     need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
          "V520_HTTP_CHANNEL_DRIFT")
     v520_http_case(root,req)
-    v520_http_case(root,req,inject=True)
+    if v520_request(req)!=V520_HISTORY_FPM:
+        v520_http_case(root,req,inject=True)
     print("P01_V520_HTTP_NATIVE_COMPLETE=PASS;CHANNEL_WRITES=0;PRODUCTION_WRITES=0",flush=True)
 
 
 def v520_remote(root,req):
-    if v520_request(req)==V520_HTTP:
+    if v520_request(req) in (V520_HTTP,V520_HISTORY_FPM):
         return v520_http(root,req)
     v520_request(req)
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_INSPECT_REQUIRED")
@@ -1091,6 +1198,7 @@ def admit():
         shared.write_private(root/"request.json",json.dumps(request).encode())
         with open(os.environ["GITHUB_OUTPUT"],"a") as f:
             f.write("source="+q["integrated_source"]+"\nremote=app01-v520-channel\n")
+            if q==V520_HISTORY_FPM:f.write("history_fpm=yes\n")
         print("P01_V520_REVIEWED_REQUEST=PASS")
         return
     if request["remote"]=="app02-issued-channel":
