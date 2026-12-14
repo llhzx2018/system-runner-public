@@ -140,6 +140,44 @@ class BuilderSafety(unittest.TestCase):
         with self.assertRaises(SystemExit):m.validate_runtime_delta(q,src,dict(dst,**{UP:b"tampered"}),before,after)
         with self.assertRaises(SystemExit):m.validate_runtime_delta(q,dict(src,**{UP:b"tampered"}),dst,before,after)
 
+    def test_exact_legacy_inspect_projection_preserves_issued_absence_only(self):
+        from unittest import mock
+        import contextlib
+        q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
+        pinned="d8774e60847bd87da77a6444a39353081ad5d8a4"
+        names=[f"f{i:03d}" for i in range(494)]
+        rel=names[74]
+        before={k:H for k in names}
+        before[rel]=pinned
+        after=dict(before)
+        original={"f001":OLD}
+        candidate={"f001":OLD,rel:b"fixture-pinned","f002":NEW}
+        real=m.git_blob
+        with mock.patch.object(m,"git_blob",side_effect=lambda raw:pinned if raw==b"fixture-pinned" else real(raw)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                out=m.legacy_inspect_projection(q,True,original,original,candidate,before,after)
+            self.assertEqual(out,{"f001":OLD,"f002":NEW})
+            self.assertIn(rel,candidate)
+            self.assertNotIn(rel,original)
+            self.assertIs(m.legacy_inspect_projection(q,False,original,original,candidate,before,after),candidate)
+            other=dict(q,target_sha=H)
+            self.assertIs(m.legacy_inspect_projection(other,True,original,original,candidate,before,after),candidate)
+            for base,src,dst,old,new in (
+                (dict(original,**{rel:OLD}),original,candidate,before,after),
+                (original,dict(original,**{rel:OLD}),candidate,before,after),
+                (original,original,dict(candidate,**{rel:b"tampered"}),before,after),
+                (original,original,{k:v for k,v in candidate.items() if k!=rel},before,after),
+                (original,original,candidate,dict(before,**{rel:H}),after),
+                (original,original,candidate,before,dict(after,**{rel:H})),
+                (original,original,candidate,dict(before,extra=H),after),
+            ):
+                with self.assertRaises(SystemExit):
+                    m.legacy_inspect_projection(q,True,base,src,dst,old,new)
+            # The unreviewed second difference remains present and the
+            # original installed-delta gate still rejects it.
+            with contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(SystemExit,"reviewed installed runtime delta mismatch"):
+                m.validate_runtime_delta(q,original,out,before,after)
+
     def test_legacy_installed_delta_receipt_preserves_failure_and_privacy(self):
         import contextlib
         q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
