@@ -161,8 +161,9 @@ class BuilderSafety(unittest.TestCase):
         p=proof.shared
         comment=dict(id=17,user=dict(id=p.OID,login=p.OWNER),author_association="OWNER",
                      issue_url="https://api.github.com/repos/"+repo+"/issues/1988",
-                     created_at="stamp",updated_at="stamp",body=" ".join(q[k] for k in
-                         ("target_sha","target_tree","bootstrap_script_blob")))
+                     created_at="stamp",updated_at="stamp",
+                     body=("VF-APP01-LEGACY-BOOTSTRAP-REVIEW-V1 SOURCE="+q["target_sha"]+
+                           " TREE="+q["target_tree"]+" BLOB="+q["bootstrap_script_blob"]))
         path=m.LEGACY_BOOTSTRAP_PATH
         before={path:("blob","100644",m.LEGACY_BOOTSTRAP_ANCHOR_BLOB,3)}
         after={path:("blob","100644",q["bootstrap_script_blob"],3)}
@@ -172,7 +173,10 @@ class BuilderSafety(unittest.TestCase):
                 proof.verify_legacy_owning_review(None,repo,req,q)
         check(comment,[before,after])
         for bad in (dict(comment,updated_at="edited"),dict(comment,author_association="MEMBER"),
-                    dict(comment,body=q["target_sha"]),dict(comment,issue_url=comment["issue_url"]+"1")):
+                    dict(comment,body=q["target_sha"]),
+                    dict(comment,body="not approved "+comment["body"]),
+                    dict(comment,body=comment["body"]+"\n"+comment["body"]),
+                    dict(comment,issue_url=comment["issue_url"]+"1")):
             with self.assertRaisesRegex(ValueError,"OWNING_REVIEW_IDENTITY"):
                 check(bad,[before,after])
         for bad in (dict(after,VERSION=("blob","100644",H,1)),
