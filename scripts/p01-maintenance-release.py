@@ -358,6 +358,43 @@ def reviewed_source(args, q: dict, candidate: Path, candidate_all: dict[str, byt
     return before, after
 
 
+def reviewed_manifest_identity(q, inspect_only, manifest, old_schema, old_target, root):
+    common = (manifest.get("source_commit") == q["source"]
+              and manifest.get("runtime_data_included") is False
+              and str(manifest.get("schema_version", "")) == old_schema)
+    if common and manifest.get("source_tree") == q["source_tree"]:
+        return
+    # The issued v516 bridge builder copied the v515 manifest and updated
+    # source_commit but did not replace source_tree. The v515 official tag and
+    # tree are independently bound below, as is the current v516 Git source
+    # by reviewed_source + download_reviewed_predecessor. Do not treat the
+    # inherited field as the v516 tree or allow any arbitrary tree mismatch.
+    prior_source = "ddd9d5dd0325772e2741d7a9e498b043e964c310"
+    prior_tree = "e61ab637c067a8d061d166371af94c46f4424b6b"
+    bridge = manifest.get("bridge")
+    if (inspect_only and q == P01_V516_BOOTSTRAP_REVIEW and common
+            and manifest.get("source_tree") == prior_tree
+            and manifest.get("source_version") == "2.47.515"
+            and manifest.get("version") == "2.47.516"
+            and manifest.get("release_type") == "P01_PHP_MAJOR_BRIDGE"
+            and manifest.get("stage") == "OFFICIAL_ARTIFACT_CONTENT"
+            and manifest.get("deployable") is True
+            and manifest.get("schema_change") is False
+            and manifest.get("schema_migrations") == []
+            and isinstance(bridge, dict)
+            and bridge.get("from_version") == "2.47.515"
+            and bridge.get("bridge_version") == "2.47.516"
+            and bridge.get("production_authorized") is False
+            and manifest.get("runtime_files") == old_target
+            and manifest.get("runtime_hashed_file_count") == len(old_target)
+            and git(root, "rev-parse", "refs/tags/v2.47.515^{commit}").decode().strip() == prior_source
+            and git(root, "rev-parse", prior_source + "^{tree}").decode().strip() == prior_tree
+            and git(root, "merge-base", prior_source, q["source"]).decode().strip() == prior_source):
+        print("P01_V516_HISTORICAL_MANIFEST_LINEAGE=PASS", flush=True)
+        return
+    die("reviewed predecessor release manifest identity mismatch")
+
+
 def legacy_inspect_projection(q, inspect_only, baseline_all, source_files,
                               target_files, before, after):
     # Actual original-byte evidence: SYS03 Run 49238171037 / Job 151477969658.
@@ -588,11 +625,8 @@ def main() -> None:
     if baseline_schema and baseline_schema != old_schema:
         die("baseline release manifest schema mismatch")
     if q:
-        if (baseline_manifest.get("source_commit") != q["source"]
-                or baseline_manifest.get("source_tree") != q["source_tree"]
-                or baseline_manifest.get("runtime_data_included") is not False
-                or baseline_schema != old_schema):
-            die("reviewed predecessor release manifest identity mismatch")
+        reviewed_manifest_identity(q, args.inspect_only, baseline_manifest,
+                                   old_schema, old_target, candidate.parent)
         print("P01_REVIEWED_UPDATER_INPUTS=PASS;MACHINE_ACCEPTANCE=NOT_RUN")
         if args.inspect_only:
             return

@@ -140,6 +140,49 @@ class BuilderSafety(unittest.TestCase):
         with self.assertRaises(SystemExit):m.validate_runtime_delta(q,src,dict(dst,**{UP:b"tampered"}),before,after)
         with self.assertRaises(SystemExit):m.validate_runtime_delta(q,dict(src,**{UP:b"tampered"}),dst,before,after)
 
+    def test_historical_manifest_lineage_requires_all_exact_evidence(self):
+        from unittest import mock
+        import contextlib
+        q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
+        prior="ddd9d5dd0325772e2741d7a9e498b043e964c310"
+        tree="e61ab637c067a8d061d166371af94c46f4424b6b"
+        ledger={"app/fixture.php":"f"*64}
+        manifest=dict(source_commit=q["source"],source_tree=tree,
+                      runtime_data_included=False,schema_version="schema",
+                      source_version="2.47.515",version="2.47.516",
+                      release_type="P01_PHP_MAJOR_BRIDGE",stage="OFFICIAL_ARTIFACT_CONTENT",
+                      deployable=True,schema_change=False,schema_migrations=[],
+                      bridge={"from_version":"2.47.515","bridge_version":"2.47.516",
+                              "production_authorized":False},
+                      runtime_files=ledger,runtime_hashed_file_count=1)
+        replies=[prior.encode(),tree.encode(),prior.encode()]
+        with mock.patch.object(m,"git",side_effect=replies) as git,contextlib.redirect_stdout(io.StringIO()) as out:
+            m.reviewed_manifest_identity(q,True,manifest,"schema",ledger,Path("."))
+            self.assertEqual(git.call_count,3)
+            self.assertIn("P01_V516_HISTORICAL_MANIFEST_LINEAGE=PASS",out.getvalue())
+        for key,value in (
+            ("source_commit",H),("source_tree",H),("schema_version","wrong"),
+            ("runtime_data_included",True),("source_version","2.47.514"),
+            ("version","2.47.517"),("stage","unpublished"),("release_type","wrong"),
+            ("deployable",False),("schema_change",True),("schema_migrations",["x"]),
+            ("bridge",dict(manifest["bridge"],production_authorized=True)),
+            ("runtime_files",{}),("runtime_hashed_file_count",2),
+        ):
+            with self.subTest(key=key),self.assertRaises(SystemExit):
+                m.reviewed_manifest_identity(q,True,dict(manifest,**{key:value}),"schema",ledger,Path("."))
+        with self.assertRaises(SystemExit):
+            m.reviewed_manifest_identity(q,False,manifest,"schema",ledger,Path("."))
+        with self.assertRaises(SystemExit):
+            m.reviewed_manifest_identity(dict(q,target_sha=H),True,manifest,"schema",ledger,Path("."))
+        for bad in ([H.encode()], [prior.encode(),H.encode()], [prior.encode(),tree.encode(),H.encode()]):
+            with mock.patch.object(m,"git",side_effect=bad),self.assertRaises(SystemExit):
+                m.reviewed_manifest_identity(q,True,manifest,"schema",ledger,Path("."))
+        # Exact current-source tree path still requires the original identity.
+        current=dict(manifest,source_tree=q["source_tree"])
+        m.reviewed_manifest_identity(q,False,current,"schema",ledger,Path("."))
+        with self.assertRaises(SystemExit):
+            m.reviewed_manifest_identity(q,False,dict(current,source_commit=H),"schema",ledger,Path("."))
+
     def test_exact_legacy_inspect_projection_preserves_issued_absence_only(self):
         from unittest import mock
         import contextlib

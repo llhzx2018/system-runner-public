@@ -278,6 +278,11 @@ def run_build(q, candidate, out, inspect=False):
             print("P01_BUILDER_STOP="+last,flush=True)
         raise ValueError("P01_REVIEWED_BUILDER_FAILED")
     need(b"P01_REVIEWED_UPDATER_INPUTS=PASS;MACHINE_ACCEPTANCE=NOT_RUN" in result.stdout,"BUILDER_RECEIPT")
+    if inspect and q == build.P01_V516_BOOTSTRAP_REVIEW:
+        for marker in ("P01_V516_EXACT_HISTORICAL_OMISSION=PASS",
+                       "P01_V516_HISTORICAL_MANIFEST_LINEAGE=PASS"):
+            if marker.encode() in result.stdout.splitlines():
+                print(marker, flush=True)
     print("P01_REVIEWED_UPDATER_INPUTS=PASS;MACHINE_ACCEPTANCE=NOT_RUN",flush=True)
 
 
