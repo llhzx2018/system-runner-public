@@ -117,13 +117,16 @@ def verify_legacy_owning_review(api, repo, request, q):
     if "bootstrap_script_blob" not in q:
         return
     comment = shared.get(api, repo, "/issues/comments/" + str(request["review_comment"]))
+    reviewed = ("VF-APP01-LEGACY-BOOTSTRAP-REVIEW-V1 SOURCE=" + q["target_sha"] +
+                " TREE=" + q["target_tree"] + " BLOB=" + q["bootstrap_script_blob"])
     need(shared.owner(comment.get("user", {})) and comment.get("author_association") == "OWNER" and
          comment.get("id") == request["review_comment"] and
          comment.get("issue_url") == "https://api.github.com/repos/" + repo + "/issues/" + str(request["candidate_pr"]) and
          isinstance(comment.get("created_at"), str) and comment["created_at"] == comment.get("updated_at") and
          isinstance(comment.get("body"), str) and len(comment["body"]) <= 30000 and
-         all(re.search(r"(?<![0-9a-f])" + q[k] + r"(?![0-9a-f])", comment["body"])
-             for k in ("target_sha", "target_tree", "bootstrap_script_blob")),
+         comment["body"].splitlines().count(reviewed) == 1 and
+         sum(line.startswith("VF-APP01-LEGACY-BOOTSTRAP-REVIEW-V1")
+             for line in comment["body"].splitlines()) == 1,
          "LEGACY_OWNING_REVIEW_IDENTITY")
     anchor = build.P01_V516_BOOTSTRAP_REVIEW
     shared.commit_tree(api, repo, anchor["target_sha"], anchor["target_tree"])
