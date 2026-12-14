@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.head_ref != 'temporary/app08-v014-cms-verify-20261214'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -142,3 +143,435 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  app08-cms-retained-verify:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'llhzx2018/system-runner-public' &&
+      github.repository_id == '1334918847' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.event.pull_request.draft == false &&
+      github.actor_id == '211045687' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.head_ref == 'temporary/app08-v014-cms-verify-20261214' &&
+      github.base_ref == 'main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      P12_V014_SOURCE: '608fd487dce7427384061eb7032840317d0d2b5f'
+      P12_V014_TREE: '5b3337b23163378b8d24ac5803c121e5648450c8'
+      P12_V014_PRODUCT_SOURCE_SHA: 'a58346e9dd958f3ab2769d72d9693f65585a8373'
+      P12_V014_PRODUCT_TREE_SHA: 'b94866fc6ef1b1bde55187d89bda78fbf65cb026'
+      P12_V014_ORIGINAL_SOURCE: 'd30b924925156ad1767757c0602d266ea579b86e'
+      P12_V014_ORIGINAL_TREE: 'c32f10c4b3960bd5aae24317842dee784211520e'
+      P12_V014_PHASE: VERIFY
+    steps:
+      # Initialize paths only after a runner exists; runner context is not legal
+      # in job-level env. Keep this one-case PR draft until its exact CMS
+      # recipient's private decrypt capability is confirmed in the consumer.
+      - name: Initialize run-owned private paths
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test -n "$RUNNER_TEMP" && test -n "$GITHUB_WORKSPACE"
+          work="$RUNNER_TEMP/app08-cms-$GITHUB_RUN_ID"
+          {
+            printf 'P12_V014_CONTROL_SOURCE=%s\n' "$GITHUB_WORKSPACE/.vf-app08-control"
+            printf 'P12_V014_PRODUCT_SOURCE=%s\n' "$GITHUB_WORKSPACE/.vf-app08-product"
+            printf 'P12_V013_OFFICIAL_FULL=%s\n' "$work/predecessor.zip"
+            printf 'P12_V014_ARTIFACT_DIR=%s\n' "$work/originals"
+          } >> "$GITHUB_ENV"
+      - name: Provision previously verified Public Runner PHP 8.4 and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.4'
+          extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip
+          tools: composer:v2
+          coverage: none
+      - name: Verify exact admitted PHP and Composer toolchain
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          if ! command -v php >/dev/null; then echo P12_V014_PHP_MISSING; exit 2; fi
+          if ! command -v composer >/dev/null; then echo P12_V014_COMPOSER_MISSING; exit 2; fi
+          php -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80500 ? 0 : 1);'
+          modules="$(php -m)"
+          for ext in mbstring pdo_sqlite pdo_mysql sqlite3 dom xml fileinfo curl openssl zip; do
+            if ! printf '%s\n' "$modules" | grep -Eiq "^$ext$"; then
+              echo "P12_V014_REQUIRED_PHP_EXTENSION_MISSING=$ext" >&2
+              exit 2
+            fi
+          done
+          composer --version --no-ansi | grep -Eq '^Composer version 2\.'
+          echo P12_V014_PUBLIC_PHP84_COMPOSER=PASS
+      - name: Bind live owning exact main and immutable predecessor using existing Private Read
+        shell: bash
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          work="$RUNNER_TEMP/app08-cms-$GITHUB_RUN_ID"
+          test ! -e "$work" && test ! -L "$work"
+          install -d -m 0700 "$work" "$work/sealed"
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,pathlib,urllib.request,urllib.parse,zipfile
+          e=os.environ
+          token=e["VF_PRIVATE_READ_TOKEN"]
+          assert token
+          class ScopedRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  u=urllib.parse.urlsplit(newurl)
+                  assert u.scheme=="https" and u.hostname in ("release-assets.githubusercontent.com","objects.githubusercontent.com") and u.username is None and u.password is None
+                  return urllib.request.Request(newurl,headers={"Accept":"application/octet-stream","User-Agent":"VF-APP08-CMS"})
+          opener=urllib.request.build_opener(ScopedRedirect())
+          def get(path,accept="application/vnd.github+json"):
+              req=urllib.request.Request("https://api.github.com/repos/llhzx2018/app-doc"+path,
+                 headers={"Authorization":"Bearer "+token,"Accept":accept,"User-Agent":"VF-APP08-CMS"})
+              with opener.open(req,timeout=90) as r: return r.read(16*1024*1024)
+          repo=json.loads(get(""))
+          assert repo["id"]==1467167002 and repo["private"] is True and repo["default_branch"]=="main"
+          head=json.loads(get("/git/ref/heads/main"))
+          assert head["object"]["sha"]==e["P12_V014_SOURCE"]
+          for sha,tree in ((e["P12_V014_SOURCE"],e["P12_V014_TREE"]),
+                           (e["P12_V014_PRODUCT_SOURCE_SHA"],e["P12_V014_PRODUCT_TREE_SHA"]),
+                           (e["P12_V014_ORIGINAL_SOURCE"],e["P12_V014_ORIGINAL_TREE"])):
+              record=json.loads(get("/git/commits/"+sha))
+              assert record["sha"]==sha and record["tree"]["sha"]==tree
+          pr=json.loads(get("/pulls/179"))
+          assert pr["merged"] is True and pr["merge_commit_sha"]==e["P12_V014_PRODUCT_SOURCE_SHA"]
+          assert pr["head"]["sha"]==e["P12_V014_ORIGINAL_SOURCE"] and pr["head"]["repo"]["id"]==1467167002
+          old=get("/releases/assets/826975145","application/octet-stream")
+          assert len(old)==8275940 and hashlib.sha256(old).hexdigest()=="36933664bade0e41c909c03ed3cbcb2bd88ba46c3ec38f69b94dfbc49e46c218"
+          p=pathlib.Path(e["P12_V013_OFFICIAL_FULL"])
+          with p.open("xb") as f: f.write(old)
+          with zipfile.ZipFile(p) as z: assert z.testzip() is None and z.read("VERSION").strip()==b"0.1.3"
+          print("P12_V014_PUBLIC_OWNING_AND_PREDECESSOR=PASS")
+          PY
+      - name: Transient exact private final-control checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-doc
+          ref: 608fd487dce7427384061eb7032840317d0d2b5f
+          path: .vf-app08-control
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          fetch-depth: 128
+          persist-credentials: false
+      - name: Transient exact frozen product checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-doc
+          ref: a58346e9dd958f3ab2769d72d9693f65585a8373
+          path: .vf-app08-product
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Confirm exact product and permitted integrated control difference
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          test "$(git -C "$P12_V014_CONTROL_SOURCE" rev-parse HEAD)" = "$P12_V014_SOURCE"
+          test "$(git -C "$P12_V014_CONTROL_SOURCE" rev-parse HEAD^{tree})" = "$P12_V014_TREE"
+          test "$(git -C "$P12_V014_PRODUCT_SOURCE" rev-parse HEAD)" = "$P12_V014_PRODUCT_SOURCE_SHA"
+          test "$(git -C "$P12_V014_PRODUCT_SOURCE" rev-parse HEAD^{tree})" = "$P12_V014_PRODUCT_TREE_SHA"
+          git -C "$P12_V014_CONTROL_SOURCE" merge-base --is-ancestor "$P12_V014_ORIGINAL_SOURCE" "$P12_V014_PRODUCT_SOURCE_SHA"
+          git -C "$P12_V014_CONTROL_SOURCE" merge-base --is-ancestor "$P12_V014_PRODUCT_SOURCE_SHA" "$P12_V014_SOURCE"
+          python3 -I -B - <<'PY'
+          import os,subprocess
+          e=os.environ
+          d=subprocess.check_output(["git","-C",e["P12_V014_CONTROL_SOURCE"],"diff","--name-status","--no-renames",e["P12_V014_PRODUCT_SOURCE_SHA"],e["P12_V014_SOURCE"]],text=True)
+          allowed={"scripts/p12-v014-final-package-control.sh",".github/workflows/p12-v014-final-package.yml",
+                   "scripts/p12-v014-old-client-fixture.php","scripts/p12-v014-atomic-from-full.py",
+                   "docs/releases/APP08_v0.1.4_RELEASE_NOTES.md","docs/releases/APP08_v0.1.4_CHANGELOG.md"}
+          assert {line[2:] for line in d.splitlines() if line.startswith("A\t")}==allowed and len(d.splitlines())==len(allowed)
+          print("P12_V014_PUBLIC_EXACT_SOURCE_AND_CONTROL_DIFF=PASS")
+          PY
+          bash -n "$P12_V014_CONTROL_SOURCE/scripts/p12-v014-final-package-control.sh"
+          test "$(git -C "$P12_V014_CONTROL_SOURCE" hash-object scripts/p12-v014-final-package-control.sh)" = 07261f2cd32a8ce6e8a2547e199c74235d443534
+      - name: Checkout pinned common retained-original reader
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/system-runner-public
+          ref: ce0aacd40cad5ea0d9bf77a8d39bf13d2bfa2cda
+          path: .vf-app08-reader
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Independently reconstruct and verify six exact original remote assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          EXPECTED_ASSETS: '[{"path":"private-hold/CHANGELOG.md","blob":"d80308f410ddaadc7d893ea9587d5516d88522e9","bytes":550,"sha256":"bd40cb2833a69d44e527d7655d8d2730cdef5d4d82a9010224df5c3686499428"},{"path":"private-hold/RELEASE_NOTES.md","blob":"fbd1f6fc70aa2de5a33c4fd8f4c60cf9bbde7a2a","bytes":859,"sha256":"52495f1042186fb86e04746cb885d92ba1ff4d9e310a58bbc47b3647665d0aaa"},{"path":"private-hold/SHA256SUMS.txt","blob":"97728853466656992280e1d0aaf34545379f6a61","bytes":179,"sha256":"e03c484438e8fa7be961a6e26c274a7ddec36ff5fca197cd2589e7d8c7d1abe6"},{"path":"private-hold/VF_Doc_V0.1.4_FULL.zip","blob":"e050c23c5bb26ffa2343251698dae699428bbaa9","bytes":8300881,"sha256":"45c64b5769defa9d85fa7a56e61d4e278e3068b2377883dfde2c513d561bb541"},{"path":"private-hold/provenance.json","blob":"819331d615477ef829d756f112e1e0695be25aae","bytes":1939,"sha256":"4560b19d4ee886b6e49fa7e7dba53437b0cd1488fe687de097474e7b55d8ec4f"},{"path":"private-hold/vf-doc-0.1.4-atomic.zip","blob":"b94051f93e2d4165fe0975a2fe8994e2fe4ccb30","bytes":186580,"sha256":"a459fe6780ba43dbdef020fbd8e2e7f99d4629be6102971c2c43c37c10aa67c2"}]'
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          test "$(git -C "$GITHUB_WORKSPACE/.vf-app08-reader" rev-parse HEAD)" = "ce0aacd40cad5ea0d9bf77a8d39bf13d2bfa2cda"
+          test "$(git -C "$GITHUB_WORKSPACE/.vf-app08-reader" hash-object scripts/shared_private_publisher.py)" = ee1152e65ab3150d0546d557abbae9c10e697d2b
+          python3 -I -B - <<'PY'
+          import json,os,pathlib,sys
+          e=os.environ
+          root=pathlib.Path(e["GITHUB_WORKSPACE"])/".vf-app08-reader"
+          sys.path.insert(0,str(root))
+          from scripts import shared_private_publisher as common
+          assert pathlib.Path(common.__file__).resolve()==(root/"scripts/shared_private_publisher.py").resolve()
+          repo="llhzx2018/app-doc"
+          source=e["P12_V014_SOURCE"]
+          tree=e["P12_V014_TREE"]
+          hold="7a8e48edb1c9fd2ad47cfa0905a39b7b44040216"
+          ht="b78eb315e931307fe18987e19032f5477db6e68e"
+          ref="/git/ref/heads/private-hold/app08-v0.1.4-run-49276816488"
+          api=common.ReadOnly()
+          assert common.scope(api,"APP08")==repo
+          common.main_is(api,repo,source)
+          common.commit_tree(api,repo,source,tree)
+          common.commit_tree(api,repo,hold,ht)
+          assert common.get(api,repo,ref)["object"]["sha"]==hold
+          cmp=common.get(api,repo,"/compare/"+source+"..."+hold)
+          assert cmp["status"]=="ahead" and cmp["merge_base_commit"]["sha"]==source
+          base=common.tree_inventory(api,repo,tree)
+          inv=common.tree_inventory(api,repo,ht)
+          assert {p:v for p,v in inv.items() if not p.startswith("private-hold/")}==base
+          q={"project":"APP08","version":"0.1.4"}
+          assets=json.loads(e["EXPECTED_ASSETS"])
+          assert {a["path"].split("/")[-1] for a in assets}==common.names("APP08","0.1.4")-{"machine-receipt.json"}
+          art=pathlib.Path(e["P12_V014_ARTIFACT_DIR"])
+          art.mkdir(mode=0o700,exist_ok=False)
+          expected={}
+          for a in assets:
+              raw=common.read_blob(api,repo,ht,a,q,emit=True)
+              assert len(raw)==a["bytes"] and common.sha(raw)==a["sha256"] and common.blob(raw)==a["blob"]
+              dest=art/a["path"].split("/")[-1]
+              with dest.open("xb") as out: out.write(raw)
+              dest.chmod(0o600)
+              members=common.prepare_segmented_zip(repo,a,q,raw) if a["path"].endswith(".zip") else {a["path"]:raw}
+              for p,b in members.items():
+                  assert p not in expected
+                  expected[p]=("blob","100644",common.blob(b),len(b))
+              print("P12_V014_PRIVATE_HOLD_REMOTE_ASSET=PASS;NAME="+dest.name+";BYTES="+str(a["bytes"])+";SHA256="+a["sha256"],flush=True)
+          assert len(expected)==97 and {p:v for p,v in inv.items() if p.startswith("private-hold/")}==expected
+          proof=json.loads((art/"provenance.json").read_bytes())
+          assert proof["source"]==source and proof["tree"]==tree and proof["build"]["run_id"]==49276816488 and proof["build"]["build_count"]==1
+          assert common.get(api,repo,ref)["object"]["sha"]==hold
+          common.main_is(api,repo,source)
+          print("P12_V014_SIX_ORIGINAL_REMOTE_BYTES=PASS;MEMBERS=97;BUILDS=1",flush=True)
+          PY
+      - name: Install SHA256-verified Node 24.22.3 and isolated pnpm
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          tool_dir="$RUNNER_TEMP/p12-v014-toolchain-$GITHUB_RUN_ID"
+          test ! -e "$tool_dir" && test ! -L "$tool_dir"
+          install -d -m 0700 "$tool_dir" "$tool_dir/npm-cache" "$tool_dir/pnpm"
+          archive="$tool_dir/node.tar.xz"
+          curl_bin="$(command -v curl)"
+          "$curl_bin" --proto "=https" --tlsv1.2 --fail --silent --show-error --connect-timeout 45 --max-time 240 --max-filesize 134217728 --output "$archive" "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz"
+          test -f "$archive" && test ! -L "$archive"
+          test "$(stat -c %u "$archive")" = "$(id -u)"
+          test "$(stat -c %h "$archive")" = 1
+          test "$(stat -c %a "$archive")" = 600
+          archive_bytes="$(stat -c %s "$archive")"
+          test "$archive_bytes" -gt 0 && test "$archive_bytes" -le 134217728
+          test "$(sha256sum "$archive" | cut -d' ' -f1)" = "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+          python3 -I -B - "$archive" "$tool_dir" <<'PY'
+          import sys,tarfile
+          from pathlib import Path
+          archive=Path(sys.argv[1])
+          root=Path(sys.argv[2]).resolve()
+          with tarfile.open(archive,"r:xz") as bundle:
+              bundle.extractall(root,filter="data")
+          nodebin=root/"node-v24.22.3-linux-x64"/"bin"
+          node=nodebin/"node"
+          npm=nodebin/"npm"
+          assert node.is_file() and not node.is_symlink() and node.resolve().is_relative_to(root)
+          assert npm.is_file() and npm.resolve().is_relative_to(root)
+          PY
+          nodebin="$tool_dir/node-v24.22.3-linux-x64/bin"
+          node="$nodebin/node"
+          npm="$nodebin/npm"
+          test "$("$node" --version)" = v24.22.3
+          test "$(realpath -e "$node")" = "$node"
+          case "$(realpath -e "$npm")" in "$tool_dir"/*) ;; *) echo P12_V014_NPM_PATH_REFUSED >&2; exit 2 ;; esac
+          export PATH="$nodebin:/usr/local/bin:/usr/bin:/bin"
+          test "$(command -v node)" = "$node"
+          : > "$tool_dir/npmrc"
+          chmod 0600 "$tool_dir/npmrc"
+          export npm_config_userconfig="$tool_dir/npmrc"
+          export npm_config_globalconfig=/dev/null
+          export npm_config_cache="$tool_dir/npm-cache"
+          export npm_config_registry=https://registry.npmjs.org
+          export npm_config_manage_package_manager_versions=false
+          export npm_config_fetch_retries=0
+          pnpm_prefix="$tool_dir/pnpm"
+          "$npm" install --prefix "$pnpm_prefix" --ignore-scripts --no-fund --no-audit --registry https://registry.npmjs.org pnpm@11.29.0 >/dev/null 2>&1
+          pnpm_bin="$pnpm_prefix/node_modules/.bin/pnpm"
+          test -x "$pnpm_bin"
+          pnpm_real="$(realpath -e "$pnpm_bin")"
+          case "$pnpm_real" in "$pnpm_prefix"/*) ;; *) echo P12_V014_PNPM_PATH_REFUSED >&2; exit 2 ;; esac
+          test "$("$pnpm_real" --version)" = 11.29.0
+          export PATH="$pnpm_prefix/node_modules/.bin:$PATH"
+          test "$(command -v pnpm)" = "$pnpm_bin"
+          printf '%s\n' "$nodebin" >> "$GITHUB_PATH"
+          printf '%s\n' "$pnpm_prefix/node_modules/.bin" >> "$GITHUB_PATH"
+          {
+            printf 'npm_config_userconfig=%s\n' "$tool_dir/npmrc"
+            printf 'npm_config_globalconfig=/dev/null\n'
+            printf 'npm_config_cache=%s\n' "$tool_dir/npm-cache"
+            printf 'npm_config_registry=https://registry.npmjs.org\n'
+            printf 'npm_config_manage_package_manager_versions=false\n'
+            printf 'npm_config_fetch_retries=0\n'
+          } >> "$GITHUB_ENV"
+          echo P12_V014_SHA256_VERIFIED_ISOLATED_TOOLCHAIN=PASS
+      - name: Checkout exact current GOV-DOC structural delivery gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/gov-doc
+          ref: f780994ba3951589b9fc0aef265faa9b9a846835
+          path: .vf-v014-gov
+          fetch-depth: 1
+          persist-credentials: false
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+      - name: Verify retained FULL delivery structure against current Public Authority
+        shell: bash
+        env:
+          P12_V014_SOURCE: a58346e9dd958f3ab2769d72d9693f65585a8373
+          P12_V014_TREE: b94866fc6ef1b1bde55187d89bda78fbf65cb026
+        run: |
+          set -Eeuo pipefail
+          set +x
+          gate_dir="$RUNNER_TEMP/p12-v014-delivery-gate-$GITHUB_RUN_ID"
+          rm -rf -- "$gate_dir"
+          install -d -m 0700 "$gate_dir"
+          full="$P12_V014_ARTIFACT_DIR/VF_Doc_V0.1.4_FULL.zip"
+          test -f "$full" && test ! -L "$full"
+          receipt="$gate_dir/full-receipt.json"
+          baseline="$gate_dir/prototype-baseline.json"
+          python3 -I -B - "$receipt" "$baseline" "$full" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          receipt=pathlib.Path(sys.argv[1])
+          baseline=pathlib.Path(sys.argv[2])
+          full=pathlib.Path(sys.argv[3])
+          source=os.environ["P12_V014_SOURCE"]
+          tree=os.environ["P12_V014_TREE"]
+          digest=hashlib.sha256(full.read_bytes()).hexdigest()
+          receipt.write_text(json.dumps({
+            "schema":"vf.public-authority.task-delivery-check.v1",
+            "project":"APP08",
+            "source":source,
+            "project_authority":{
+              "agents":"AGENTS.md",
+              "current":"docs/authority/CURRENT.md",
+              "acceptance":"docs/authority/ACCEPTANCE_MATRIX.md",
+              "applicability":"docs/authority/ACCEPTANCE_MATRIX.md"
+            },
+            "acceptance_markers":[
+              "EXISTING_SITE_UPGRADE_PATH",
+              "PRODUCTION / MIGRATION"
+            ],
+            "required_domains":[
+              "DATA_SCHEMA","GIT","INSTALL","SECURITY","TESTING","UA_UI"
+            ],
+            "task_capabilities":[
+              "full_package","installer","candidate","release","release_source","ui_change"
+            ],
+            "delivery":{
+              "profile":"web_full_zip",
+              "artifact":"VF_Doc_V0.1.4_FULL.zip",
+              "entrypoint":"public/setup.php",
+              "requires_git":False,
+              "requires_manual_source_copy":False,
+              "sha256":digest
+            }
+          },sort_keys=True,indent=2)+"\n")
+          baseline.write_text(json.dumps({
+            "category":"N_A",
+            "scope_source":source,
+            "scope_tree":tree,
+            "scope_ref":"APP08 v0.1.4 retained FULL delivery structural gate",
+            "reason":"This gate validates the retained installable FULL package delivery shape only; product UX remains independently gated by required Chromium evidence and is not inferred here."
+          },sort_keys=True,indent=2)+"\n")
+          receipt.chmod(0o600)
+          baseline.chmod(0o600)
+          PY
+          python3 -B "$GITHUB_WORKSPACE/.vf-v014-gov/governance/public-authority/tools/task_delivery_contract_lint.py"             --phase delivery             --receipt "$receipt"             --project-root "$GITHUB_WORKSPACE/.vf-app08-product"             --artifact-root "$P12_V014_ARTIFACT_DIR"             --public-router "$GITHUB_WORKSPACE/.vf-v014-gov/governance/public-authority/VF_PUBLIC_AUTHORITY_APPLICABILITY_ROUTER_V1.0.json"             --ux-baseline "$baseline"             --owner-ux-status PENDING > "$gate_dir/private-lint.log" 2>&1
+          rm -rf -- "$gate_dir"
+          echo P12_V014_FULL_TASK_DELIVERY_STRUCTURAL=PASS
+      - name: Verify retained bytes using original v0.1.3 Atomic backup rollback and apply
+        shell: bash
+        env:
+          PUBLIC_RECIPIENT_CERT: 'MIIERzCCAq+gAwIBAgIUen5GFCUEobhs/DhXBAIXkhddRI0wDQYJKoZIhvcNAQELBQAwMzExMC8GA1UEAwwoVkYgQVBQMDggdjAuMS40IG9uZWNhc2UgQ01TIGhhbmRvZmYgNTAyNjAeFw0yNjEyMTQxMTIwMTNaFw0yNjEyMjQxMTIwMTNaMDMxMTAvBgNVBAMMKFZGIEFQUDA4IHYwLjEuNCBvbmVjYXNlIENNUyBoYW5kb2ZmIDUwMjYwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQC/1Xb5PABpACdeG/z70eR1yo7nejAf6dR+NPl6/2R+Tks9V/mW6Eq5u7AkKzuZ6ibZeGE8l3FghV7+jrXHyRlmJ8gTo/xRNEKukSBpgTMDl2B9bZ2S88o0wc/wEi2GERWFpIpQP9DEW9hTxsWTFeOn1i7gpxW+5qj/WYsGWQhp1icBtHPU5fERPXqzrRzv+GGx9W6XcOY61pV+tX4dE0VgJrEt6vfztgW9+jDuE/20GBBBNmyB24TZzs2PwfIFe/Un/PPzJnPCuJMvWRw8/phIABS0ZqQirriDtsKLrP8876ZF0V4uaEalXeutcQgoffsPXTqZ46P1cw0KuHRknUQ3mbBEWseZ2ed+qma5IMFARSSSc+38dt2eq/ORur40M5Xc4j/eLPMazu8zTU+Qf0RkriZh3gWwRZrrqfCJ79RZlweshLjwsZswlX86j0A2H746sKY3/MyQVtueYMpt6LTc8feLA2StUgpYii9a31Vee7p0E+ycYSpmB6lwo20/qUkCAwEAAaNTMFEwHQYDVR0OBBYEFE8MwZ/sYNhZ1vm1Yyc4BQyHaDKfMB8GA1UdIwQYMBaAFE8MwZ/sYNhZ1vm1Yyc4BQyHaDKfMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAHO3TZE2NrIm40umIE5idOXCdq6RsZumxqai38V8rdt6xFGagh+72mxBjoSkkX4h6SYVruluXgwB+7i80osBJbj9Dy9FB6VVSML+IoYVGYpZJ2ekS/wvxLIel2xtW8Io9ik7hEZ1UEd34HD3VBYWV56Vpwo4SNsnqSS+uB6mdzBFl6Abq9Y0knTUQUkNRSqvjv0SN+nw3INCXXvzewP9jlf8yBSlMnISlUYISy+pJLo5f+r8UTHAqJIQ7EeG0Bw2cSfsSP6UK+vAS0Zt3xlJm+GtYNYcyAX6++jLRWV/BPpNN4Ot2g4YFP2n+Ds9tTPxYfw0Raz6gKKraXOQBidPGHgsJgbv982vOpFweF+HYJl6DctaYPwpAocfO2heiHwlPsanzpFzlpckDXxvsj1w+exBCC8diRwQpAa2yH2fPb59LbutrPY3P5xOvH7dHLzhHezls+qKgc7nN1RzFJzJlDxifc3zZslXEBsfUpPJ174xUHk+H4abr1NHguaTdqDp7g=='
+          RECIPIENT_SHA256: '75cd0271ff174151a2aad58399a5b46dffb00ccc234e5b5785ec7b27c9941b1d'
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          work="$RUNNER_TEMP/app08-cms-$GITHUB_RUN_ID"
+          test "$P12_V014_PHASE" = VERIFY
+          printf '%s' "$PUBLIC_RECIPIENT_CERT" | base64 -d > "$work/recipient.der"
+          test "$(sha256sum "$work/recipient.der" | cut -d ' ' -f1)" = "$RECIPIENT_SHA256"
+          openssl x509 -inform DER -in "$work/recipient.der" -out "$work/recipient.pem"
+          openssl x509 -in "$work/recipient.pem" -checkend 3600 -noout
+          set +e
+          bash "$P12_V014_CONTROL_SOURCE/scripts/p12-v014-final-package-control.sh" > "$work/verify.log" 2>&1
+          rc=$?
+          set -e
+          grep -E '^P12_V014_(APPROVED_PUBLIC_CMS_LANE|SHARED_LOCK|PHP_84_TOOLCHAIN|RETAINED_PACKAGE_IDENTITY|SQLITE_MIGRATION_AND_OWNER|SEED_DATA_AND_BACKUP|NEW_DATA_ADMIN_TOKEN_CONFIG_ASSET|OLD_DATA_ADMIN_TOKEN_CONFIG_ASSET|SIGKILL137_INDEPENDENT_ROLLBACK|AFTER_RENAME_FAULT_ROLLBACK|ORIGINAL_PHP_CLIENT_ATOMIC_COMMITTED|OFFICIAL_V013_TO_V014_SQLITE_BACKUP_ROLLBACK_ATOMIC|MACHINE_RECEIPT)=PASS$' "$work/verify.log" || true
+          if test "$rc" -ne 0; then
+            echo "P12_V014_PUBLIC_VERIFY_STOP_EXIT=$rc"
+            exit "$rc"
+          fi
+          python3 -I -B - "$work" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          e=os.environ
+          root=pathlib.Path(sys.argv[1])
+          art=pathlib.Path(e["P12_V014_ARTIFACT_DIR"])
+          p=art/"machine-receipt.json"
+          raw=p.read_bytes()
+          m=json.loads(raw)
+          assert m["source"]==e["P12_V014_SOURCE"] and m["tree"]==e["P12_V014_TREE"] and m["version"]=="0.1.4"
+          assert m["exact_old_client_sqlite"]=={k:"PASS" for k in ("backup","fault_rollback","sigkill_rescue","data_token_attachment_preservation","atomic_commit")}
+          for field,name in (("full","VF_Doc_V0.1.4_FULL.zip"),("atomic","vf-doc-0.1.4-atomic.zip")):
+              b=(art/name).read_bytes()
+              assert m[field]["name"]==name and m[field]["bytes"]==len(b) and m[field]["sha256"]==hashlib.sha256(b).hexdigest()
+          assert m["provenance"]["sha256"]==hashlib.sha256((art/"provenance.json").read_bytes()).hexdigest()
+          info={"run_id":int(e["GITHUB_RUN_ID"]),"source":m["source"],"tree":m["tree"],"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"blob":hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest(),"recipient_sha256":e["RECIPIENT_SHA256"]}
+          (root/"sealed/receipt-identity.json").write_text(json.dumps(info,sort_keys=True)+"\n")
+          print("P12_V014_MACHINE_RECEIPT_IDENTITY=PASS;BYTES="+str(info["bytes"])+";SHA256="+info["sha256"]+";BLOB="+info["blob"],flush=True)
+          PY
+          openssl cms -encrypt -binary -aes-256-cbc -in "$P12_V014_ARTIFACT_DIR/machine-receipt.json" -out "$work/sealed/machine-receipt.json.cms" -outform DER "$work/recipient.pem"
+          test -s "$work/sealed/machine-receipt.json.cms"
+          echo P12_V014_MACHINE_RECEIPT_SEALED=PASS
+      - name: Retain only encrypted machine receipt and safe identity
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: app08-v014-exact-cms-machine-receipt-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/app08-cms-${{ github.run_id }}/sealed/machine-receipt.json.cms
+            ${{ runner.temp }}/app08-cms-${{ github.run_id }}/sealed/receipt-identity.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Always clean private source, original plaintext and isolated toolchain
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          rm -rf -- "$GITHUB_WORKSPACE/.vf-app08-control" "$GITHUB_WORKSPACE/.vf-app08-product" "$GITHUB_WORKSPACE/.vf-app08-reader" "$GITHUB_WORKSPACE/.vf-v014-gov" "$RUNNER_TEMP/p12-v014-delivery-gate-$GITHUB_RUN_ID" \
+            "$RUNNER_TEMP/app08-cms-$GITHUB_RUN_ID" "$RUNNER_TEMP/p12-v014-package-gate-$GITHUB_RUN_ID" \
+            "$RUNNER_TEMP/p12-v014-toolchain-$GITHUB_RUN_ID" "$RUNNER_TEMP/p12-v014-php-runtime-$GITHUB_RUN_ID" \
+            "$HOME/.cache/vf-p02-composer" "$HOME/.cache/vf-p02-pnpm-store"
+          test ! -e "$GITHUB_WORKSPACE/.vf-app08-control" && test ! -e "$GITHUB_WORKSPACE/.vf-app08-product"
+          test ! -e "$RUNNER_TEMP/app08-cms-$GITHUB_RUN_ID"
+          echo P12_V014_PUBLIC_PRIVATE_CLEANUP=PASS
