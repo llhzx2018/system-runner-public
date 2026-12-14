@@ -15,6 +15,7 @@ P=Path(__file__).with_name("p01-maintenance-release.py")
 spec=importlib.util.spec_from_file_location("p01_maintenance",P)
 m=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+sys.path.insert(0,str(P.resolve().parents[1]))
 PROOF=Path(__file__).with_name("p01-reviewed-upgrade-proof.py")
 proof_spec=importlib.util.spec_from_file_location("p01_reviewed_proof",PROOF)
 proof=importlib.util.module_from_spec(proof_spec)
@@ -86,14 +87,14 @@ class BuilderSafety(unittest.TestCase):
 
     def test_legacy_bootstrap_profile_is_bound_to_exact_draft_candidate(self):
         q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
-        request={"remote":"legacy","candidate_pr":1988}
+        request={"remote":"legacy-bootstrap","candidate_pr":1988}
         profile=proof.legacy_bootstrap_profile(request,q)
         self.assertEqual(profile["target_sha"],q["target_sha"])
         self.assertEqual(profile["v518"]["asset_id"],840603822)
         self.assertEqual(profile["active_manifest"]["target_version"],"2.47.516")
         for bad_request in (
             {"remote":"permanent","candidate_pr":1988},
-            {"remote":"legacy","candidate_pr":1987},
+            {"remote":"legacy-bootstrap","candidate_pr":1987},
         ):
             with self.assertRaisesRegex(ValueError,"LEGACY_BOOTSTRAP_SCOPE"):
                 proof.legacy_bootstrap_profile(bad_request,q)
