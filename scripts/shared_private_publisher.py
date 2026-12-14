@@ -337,11 +337,23 @@ def blob_data(api, repo, row):
     return raw
 
 
+def segmented_zip_scope(repo, a, q):
+    # Existing approved release assets only. No arbitrary repository, name,
+    # directory, executable, or new product permission is introduced.
+    if q is None or q.get("project") not in PROFILES:
+        return False
+    path = a["path"]
+    parent, sep, name = path.rpartition("/")
+    return (repo == profile(q["project"])[0] and bool(sep) and
+            parent in ("private-hold", "release-inputs/v" + q["version"]) and
+            name.endswith(".zip") and name in names(q["project"], q["version"]))
+
+
 def read_base64_shards(api, repo, inventory, a, q, emit=False):
-    asset_path = "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip"
+    need(segmented_zip_scope(repo, a, q), "UPDATE_SHARD_SCOPE")
+    asset_path = a["path"]
     shard_dir = asset_path[:-4] + ".base64"
     manifest_path = shard_dir + "/manifest.json"
-    need(q.get("project") == "APP01" and a["path"] == asset_path, "UPDATE_SHARD_SCOPE")
 
     pointer_row = inventory.get(asset_path)
     need(pointer_row is not None and pointer_row[0] == "blob" and
@@ -361,7 +373,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
     need(isinstance(pointer, dict) and set(pointer) == pointer_fields,
          "UPDATE_SHARD_POINTER_FIELDS")
     need(pointer["schema"] == APP01_UPDATE_POINTER_SCHEMA and
-         pointer["project"] == "APP01" and pointer["version"] == q["version"] and
+         pointer["project"] == q["project"] and pointer["version"] == q["version"] and
          pointer["asset_path"] == asset_path and pointer["manifest"] == manifest_path and
          pointer["encoding"] == "base64" and
          pointer["line_length"] == APP01_UPDATE_LINE_LENGTH and
@@ -370,7 +382,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
          pointer["original_git_blob_sha"] == a["blob"] and
          match(HEX, pointer["manifest_blob"]) and
          match(DIGEST, pointer["manifest_sha256"]) and
-         type(pointer["manifest_bytes"]) is int and pointer["manifest_bytes"] > 0 and
+         type(pointer["manifest_bytes"]) is int and 0 < pointer["manifest_bytes"] <= 256 * 1024 and
          type(pointer["chunk_count"]) is int and
          1 <= pointer["chunk_count"] <= APP01_UPDATE_MAX_CHUNKS,
          "UPDATE_SHARD_POINTER_IDENTITY")
@@ -396,7 +408,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
     need(isinstance(manifest, dict) and set(manifest) == manifest_fields,
          "UPDATE_SHARD_MANIFEST_FIELDS")
     need(manifest["schema"] == APP01_UPDATE_MANIFEST_SCHEMA and
-         manifest["project"] == "APP01" and manifest["version"] == q["version"] and
+         manifest["project"] == q["project"] and manifest["version"] == q["version"] and
          manifest["asset_path"] == asset_path and manifest["encoding"] == "base64" and
          manifest["line_length"] == APP01_UPDATE_LINE_LENGTH and
          manifest["lines_per_chunk"] == APP01_UPDATE_LINES_PER_CHUNK and
@@ -410,7 +422,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
     total_chars = manifest["total_base64_chars"]
     chunks = manifest["chunks"]
     need(type(total_lines) is int and total_lines > 0 and
-         type(total_chars) is int and total_chars > 0 and total_chars % 4 == 0 and
+         type(total_chars) is int and total_chars == 4 * ((a["bytes"] + 2) // 3) and
          isinstance(chunks, list) and len(chunks) == pointer["chunk_count"] and
          total_lines == (total_chars + APP01_UPDATE_LINE_LENGTH - 1) // APP01_UPDATE_LINE_LENGTH and
          pointer["chunk_count"] == (total_lines + APP01_UPDATE_LINES_PER_CHUNK - 1) // APP01_UPDATE_LINES_PER_CHUNK,
@@ -489,26 +501,29 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
     except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
         raise ValueError("UPDATE_ZIP_INTEGRITY") from None
     if emit:
-        print("SHARED_PUBLISHER_UPDATE_REASSEMBLED=PASS;STORAGE=SEGMENTED_BASE64;CHUNKS=" +
+        # Keep the original APP01 evidence labels for the existing consumer.
+        legacy = q["project"] == "APP01" and asset_path == "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip"
+        label = "UPDATE" if legacy else "ASSET"
+        print("SHARED_PUBLISHER_" + label + "_REASSEMBLED=PASS;STORAGE=SEGMENTED_BASE64;CHUNKS=" +
               str(len(chunks)) + ";BYTES=" + str(len(raw)) + ";SHA256=" + sha(raw) +
               ";GIT_BLOB=" + blob(raw), flush=True)
-        print("SHARED_PUBLISHER_UPDATE_ZIP_INTEGRITY=PASS", flush=True)
+        print("SHARED_PUBLISHER_" + label + "_ZIP_INTEGRITY=PASS", flush=True)
     return raw
 
 
 def read_blob(api, repo, tree, a, q=None, emit=False):
-    if q is not None and q.get("project") == "APP01" and \
-            a["path"] == "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip":
-        inventory = tree_inventory(api, repo, tree)
-        row = inventory.get(a["path"])
-        need(row is not None and row[0] == "blob" and row[1] == "100644",
-             "ORIGINAL_TREE_ENTRY")
-        if row[2] == a["blob"] and row[3] == a["bytes"]:
-            raw = blob_data(api, repo, {"sha": row[2], "size": row[3]})
-            need(sha(raw) == a["sha256"], "ORIGINAL_SHA256")
-            return raw
-        return read_base64_shards(api, repo, inventory, a, q, emit)
+    # Direct Git blobs retain their established path and verification behavior.
+    # Fetch the complete tree only when a supported ZIP uses the shard pointer.
     row = tree_entry(api, repo, tree, a["path"])
+    legacy = (q is not None and q.get("project") == "APP01" and
+              a["path"] == "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip")
+    if legacy:
+        need(row["mode"] == "100644", "ORIGINAL_TREE_ENTRY")
+    if (row["sha"] != a["blob"] or row["size"] != a["bytes"]) and segmented_zip_scope(repo, a, q):
+        inventory = tree_inventory(api, repo, tree)
+        need(inventory.get(a["path"]) == ("blob", row["mode"], row["sha"], row["size"]),
+             "ORIGINAL_TREE_ENTRY")
+        return read_base64_shards(api, repo, inventory, a, q, emit)
     need(row["sha"] == a["blob"] and row["size"] == a["bytes"], "ORIGINAL_TREE_ENTRY")
     raw = blob_data(api, repo, row)
     need(sha(raw) == a["sha256"], "ORIGINAL_SHA256")
