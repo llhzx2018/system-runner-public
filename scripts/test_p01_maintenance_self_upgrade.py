@@ -401,4 +401,24 @@ class BuilderSafety(unittest.TestCase):
                 self.assertEqual(z.extractfile(receipt["update_name"]).read(),b"fixture-atomic")
 
 
+class IssuedChannelScope(unittest.TestCase):
+    def test_exact_profile(self):
+        q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":1988,
+           "remote":"issued-channel","review":copy.deepcopy(proof.ISSUED_CHANNEL)}
+        self.assertEqual(proof.issued_request(q),proof.ISSUED_CHANNEL)
+        for k in q["review"]:
+            bad=copy.deepcopy(q);bad["review"][k]="tampered"
+            with self.assertRaises(Exception):proof.issued_request(bad)
+        for bad in (dict(q,candidate_pr=1984),dict(q,remote="legacy"),
+                    dict(q,recipient_der="bad"),dict(q,review_comment=1)):
+            with self.assertRaises(Exception):proof.issued_request(bad)
+
+    def test_manifest_blob_rejection(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/"legacy.json").write_text("{}")
+            (root/"permanent.json").write_text("{}")
+            with self.assertRaises(Exception):proof.issued_manifests(root)
+
+
 if __name__=="__main__":unittest.main()

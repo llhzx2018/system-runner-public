@@ -109,6 +109,8 @@ to use their existing reviewed native test entry and common execution engine;
 this lane is not a generic authorization for arbitrary product code.
 
 
+The existing reviewed-self-upgrade entry also admits the exact APP01 already-issued `issued-channel` profile: merged #1988, original v518 FULL/v519 UPDATE and frozen SYS02 #1001 plus dependent stage3. Only digest-pinned issued v518 transport receives existing Private Read; the actual installed client's verified original download and exact unactivated staged Manifest response are replayed into the same disposable site's native check/prepare/install and fresh v519 permanent same-version check. The live main channel is not changed, no caller-supplied arbitrary executable/ref, no build or issuance. Existing v516 proof remains separate and unchanged.
+
 Identity is exact-main by default: original Source/Tree must equal current
 main HEAD/Tree. The separately approved integrated-original mode binds
 Original Source/Tree and Integrated Main Source/Tree independently. Original
