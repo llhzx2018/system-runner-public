@@ -758,6 +758,15 @@ class SegmentedUpdateTests(unittest.TestCase):
                         original, project=project, version=version, asset_path=path)
                     repo = p.profile(project)[0]
                     with self.subTest(project=project, name=name, parent=parent):
+                        # Encoder produces the identical reviewed format, with
+                        # no remote API call, credential, or implicit proof.
+                        prepared = p.prepare_segmented_zip(repo, a, q, original)
+                        self.assertEqual(prepared, {path: api.blobs[row[2]]
+                                                    for path, row in api.inventory.items()})
+                        with self.assertRaisesRegex(ValueError, "SEGMENT_ORIGINAL_IDENTITY"):
+                            p.prepare_segmented_zip(repo, a, q, original+b"x")
+                        with self.assertRaisesRegex(ValueError, "UPDATE_SHARD_SCOPE"):
+                            p.prepare_segmented_zip("llhzx2018/other", a, q, original)
                         # The normal per-directory Git lookup returns the
                         # pointer entry; the full inventory is fetched only
                         # for segmented reconstruction.
