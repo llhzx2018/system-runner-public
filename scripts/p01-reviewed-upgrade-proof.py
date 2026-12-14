@@ -175,6 +175,8 @@ def admit():
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
     q=build.reviewed_inputs(root/"review.json")
+    need((q==build.P01_V516_BOOTSTRAP_REVIEW)==(request["remote"]=="legacy-bootstrap"),
+         "LEGACY_PROFILE_MODE_BINDING")
     if request["remote"] == "legacy-bootstrap":
         legacy_bootstrap_profile(request,q)
         need("recipient_der" not in request,"LEGACY_NO_HANDOFF_RECIPIENT")
