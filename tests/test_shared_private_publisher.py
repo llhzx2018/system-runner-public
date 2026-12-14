@@ -296,6 +296,8 @@ class Fake:
         self.mutations=[]
         self.payload={}
         self.fail_upload=False
+        self.empty_release_inventory_reads=0
+        self.release_id=q.get("resume_release_id",42)
 
     def call(self,path,method="GET",data=None,missing=False,binary=False):
         repo=p.profile(self.q["project"])[0]
@@ -337,15 +339,20 @@ class Fake:
             self.tag=dict(object=dict(type="commit",sha=data["sha"]))
             return self.tag
         if part.startswith("/releases?"):
+            if self.empty_release_inventory_reads:
+                self.empty_release_inventory_reads -= 1
+                return []
             return [copy.deepcopy(self.rel)] if self.rel else []
         if part=="/releases" and method=="POST":
-            self.rel=dict(id=42,tag_name=data["tag_name"],target_commitish=data["target_commitish"],
-                          body=data.get("body",""),draft=True,prerelease=False,assets=[])
+            self.rel=dict(id=self.release_id,tag_name=data["tag_name"],target_commitish=data["target_commitish"],
+                          name=data.get("name",""),body=data.get("body",""),draft=True,
+                          prerelease=False,assets=[])
+            self.empty_release_inventory_reads=1
             return copy.deepcopy(self.rel)
-        if part=="/releases/42" and method=="PATCH":
+        if part=="/releases/"+str(self.release_id) and method=="PATCH":
             self.rel["draft"]=False
             return copy.deepcopy(self.rel)
-        if part=="/releases/42" or part.startswith("/releases/tags/"):
+        if part=="/releases/"+str(self.release_id) or part.startswith("/releases/tags/"):
             return copy.deepcopy(self.rel)
         if part.startswith("/releases/assets/"):
             return self.payload[int(part.rsplit("/",1)[1])]
@@ -449,6 +456,96 @@ class PublishTests(unittest.TestCase):
         with patch.object(api,"call",return_value=dict(id=1,private=True)):
             with self.assertRaisesRegex(ValueError,"PRIVATE_REPOSITORY_IDENTITY"):
                 p.scope(api,q["project"],write=True)
+
+    def setup_resume_draft(self,api,q,existing=(),published=False,tag=False):
+        api.rel=dict(id=q["resume_release_id"],tag_name="v"+q["version"],
+                     target_commitish=q["source"],name=q["project"]+" v"+q["version"],
+                     body=p.release_notes(q),draft=not published,prerelease=False,assets=[])
+        for index,name in enumerate(existing,100):
+            spec=p.assets(q)[name]
+            api.payload[index]=DATA
+            api.rel["assets"].append(dict(id=index,name=name,state="uploaded",
+                size=spec["bytes"],digest="sha256:"+spec["sha256"]))
+        if tag:
+            api.tag=dict(object=dict(type="commit",sha=q["source"]))
+
+    def resume_request(self):
+        q=req("APP07","0.1.5")
+        q["action"]="resume"
+        q["resume_release_id"]=480987570
+        return q
+
+    def test_resume_request_is_narrowly_bound_to_approved_draft(self):
+        q=self.resume_request()
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q)),q)
+        for key,value in (("resume_release_id",480987571),("project","APP101"),
+                          ("version","0.1.4")):
+            bad=dict(q);bad[key]=value
+            with self.assertRaises(ValueError):
+                p.validate(p.PREFIX+json.dumps(bad))
+        bad=dict(q);bad.pop("resume_release_id")
+        with self.assertRaises(ValueError):
+            p.validate(p.PREFIX+json.dumps(bad))
+
+    def test_resume_existing_empty_draft_without_creating_second_release(self):
+        q=self.resume_request()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            marker=p.resume_marker(api,q,root)
+            p.write_private(root/"resume.json",json.dumps(marker,sort_keys=True).encode())
+            p.resume_publish(api,q,root)
+            self.assertEqual(sum(x==("POST","/releases") for x in api.mutations),0)
+            self.assertEqual(sum(x==("POST","/git/refs") for x in api.mutations),1)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),4)
+            self.assertEqual(api.rel["id"],480987570)
+            self.assertFalse(api.rel["draft"])
+            p.readback(api,q,root)
+
+    def test_resume_partial_draft_keeps_verified_assets_and_uploads_only_missing(self):
+        q=self.resume_request()
+        first=sorted(p.assets(q))[0]
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q,existing=(first,),tag=True)
+            marker=p.resume_marker(api,q,root)
+            p.write_private(root/"resume.json",json.dumps(marker,sort_keys=True).encode())
+            p.resume_publish(api,q,root)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),3)
+            self.assertEqual([x["name"] for x in api.rel["assets"]].count(first),1)
+            self.assertFalse(api.rel["draft"])
+            p.readback(api,q,root)
+
+    def test_resume_already_published_release_is_read_only(self):
+        q=self.resume_request()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q,existing=sorted(p.assets(q)),published=True,tag=True)
+            marker=p.resume_marker(api,q,root)
+            p.write_private(root/"resume.json",json.dumps(marker,sort_keys=True).encode())
+            p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.readback(api,q,root)
+            self.assertEqual(api.mutations,[])
+
+    def test_resume_rejects_wrong_release_identity_or_tampered_existing_asset(self):
+        q=self.resume_request()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            api.rel["target_commitish"]="f"*40
+            with self.assertRaisesRegex(ValueError,"RELEASE_IDENTITY"):
+                p.resume_marker(api,q,root)
+            self.assertEqual(api.mutations,[])
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            first=sorted(p.assets(q))[0]
+            self.setup_resume_draft(api,q,existing=(first,),tag=True)
+            aid=api.rel["assets"][0]["id"]
+            api.payload[aid]=b"tampered"
+            with self.assertRaisesRegex(ValueError,"ASSET_BYTES"):
+                p.resume_marker(api,q,root)
+            self.assertEqual(api.mutations,[])
 
     def test_proof_job_is_not_zero_steps_or_wrong_run(self):
         q=req()
