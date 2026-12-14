@@ -358,6 +358,34 @@ def reviewed_source(args, q: dict, candidate: Path, candidate_all: dict[str, byt
     return before, after
 
 
+def legacy_inspect_projection(q, inspect_only, baseline_all, source_files,
+                              target_files, before, after):
+    # Actual original-byte evidence: SYS03 Run 49238171037 / Job 151477969658.
+    # One unchanged tracked path (ordinal 74 of 494) is absent from the
+    # issued v516 FULL and Atomic target ledger. Retain that historical
+    # absence ONLY in the exact legacy-bootstrap inspection. No packaging,
+    # ordinary reviewed upgrade, or other source is admitted by this rule.
+    if not inspect_only or q != P01_V516_BOOTSTRAP_REVIEW:
+        return target_files
+    names = sorted(set(before) | set(after))
+    if len(names) != 494:
+        die("reviewed legacy tracked inventory mismatch")
+    rel = names[74]
+    pinned = "d8774e60847bd87da77a6444a39353081ad5d8a4"
+    if (before.get(rel) != pinned or after.get(rel) != pinned
+            or rel in baseline_all or rel in source_files
+            or rel in q["changes"] or rel in VERSION_PATHS
+            or protected_path(rel) or rel not in target_files
+            or git_blob(target_files[rel]) != pinned):
+        die("reviewed legacy historical omission mismatch")
+    projected = dict(target_files)
+    del projected[rel]
+    # The existing full runtime delta and blob checks must still pass on this
+    # projection. This never changes source, archives or any installed file.
+    print("P01_V516_EXACT_HISTORICAL_OMISSION=PASS", flush=True)
+    return projected
+
+
 def installed_delta_receipt(q, source_files, target_files, before, after):
     """Public-safe diagnostic: identify tracked paths by exact Git-tree ordinal.
     No private names, contents, or file hashes leave the temporary workspace.
@@ -529,6 +557,10 @@ def main() -> None:
     source_files = {k: baseline_all[k] for k in sorted(old_target)}
     package_only = set(baseline_all) - set(old_target)
     target_files = {k: v for k, v in candidate_all.items() if k not in package_only}
+    if q:
+        target_files = legacy_inspect_projection(
+            q, args.inspect_only, baseline_all, source_files,
+            target_files, before, after)
 
     # Maintenance path deliberately rejects Schema/Migration and updater-mechanism changes.
     if subset(source_files, "migrations/") != subset(target_files, "migrations/"):
