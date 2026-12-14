@@ -231,7 +231,8 @@ def reviewed_inputs(path: Path) -> dict:
     changes = q["changes"]
     if not isinstance(changes, dict) or not changes:
         die("reviewed updater path outside safety boundary")
-    if "app/CoreUpdates/GitHubMajorReleaseMethods.php" in changes:
+    if (q["target_sha"] == P01_V516_BOOTSTRAP_REVIEW["target_sha"] or
+            "app/CoreUpdates/GitHubMajorReleaseMethods.php" in changes):
         if q != P01_V516_BOOTSTRAP_REVIEW:
             die("reviewed legacy v516 bootstrap profile mismatch")
     elif not set(changes) <= SELF_UPGRADE_PATHS:
