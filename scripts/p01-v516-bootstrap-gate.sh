@@ -4,7 +4,10 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK="/tmp/p01-maintenance-gate"
+WORK="${VF_TEST_STAGE:?}/legacy-gate"
+ACTION="${1:?}"
+[[ "$ACTION" == prepare || "$ACTION" == apply ]]
+[[ -z "${GH_TOKEN:-}" && -z "${VF_PRIVATE_READ_TOKEN:-}" ]]
 REL="${VF_TEST_REL:?}"
 CANDIDATE="${VF_TEST_CANDIDATE:?}"
 PROFILE="${VF_TEST_PROFILE_FILE:?}"
@@ -14,7 +17,11 @@ BOOTSTRAP="$CANDIDATE/scripts/p01_v516_repository_id_bootstrap.php"
 FULL="$REL/VF-Start-V2.47.516-FULL.zip"
 UPDATE="$REL/VF_Start_V2.47.516_UPDATE.zip"
 PHASE=INPUT
-mkdir -p "$WORK"
+if [[ "$ACTION" == prepare ]]; then
+  mkdir -m 700 "$WORK"
+else
+  test -d "$WORK" && test ! -L "$WORK"
+fi
 
 fail() {
   printf 'P01_V516_STOP=%s\n' "$1"
@@ -27,7 +34,7 @@ test "$SOURCE_VERSION" = "2.47.516"
 test -d "$REL" && test ! -L "$REL"
 test -d "$CANDIDATE" && test ! -L "$CANDIDATE"
 test -f "$PROFILE" && test ! -L "$PROFILE"
-test -n "${VF_PRIVATE_READ_TOKEN:-}"
+test -d "$STAGE" && test ! -L "$STAGE"
 test "$(git -C "$CANDIDATE" rev-parse HEAD)" = "da7d71e2a02f861e6015da2edad4ba736f9e2a9d"
 test "$(git -C "$CANDIDATE" rev-parse 'HEAD^{tree}')" = "caca31bb5870a29702882e3b6376ade8431eabda"
 test "$(git -C "$CANDIDATE" rev-parse HEAD:scripts/p01_v516_repository_id_bootstrap.php)" = "81ac7bb17817013cc0029fd8ecfe1edc995fab37"
@@ -54,15 +61,6 @@ assert p["update"]["sha256"]=="962a3b084b5bf2294baa092bb1098b6ea8f52b999bf24dcb9
 assert p["v518"]["release_id"]==471118150 and p["v518"]["asset_id"]==840603822
 assert p["manifest_fixture_blob"]=="42148ce264423b235c33a5d69d56a9627844213a"
 PY
-
-PHASE=BOOTSTRAP_SELF_TEST
-php -l "$BOOTSTRAP" >/dev/null
-php "$BOOTSTRAP" --self-test >"$WORK/bootstrap-self-test.log" 2>&1 || {
-  grep -E '^P01_V516_REPOSITORY_ID_BOOTSTRAP=BLOCKED:[A-Z0-9_]+' "$WORK/bootstrap-self-test.log" || true
-  fail BOOTSTRAP_SELF_TEST
-}
-grep -Fxq "P01_V516_REPOSITORY_ID_BOOTSTRAP_SELF_TEST_PASS" "$WORK/bootstrap-self-test.log"
-echo P01_V516_BOOTSTRAP_SELF_TEST=PASS
 
 install_full() {
   local zip="$1" root="$2" port="$3" title="$4"
@@ -169,6 +167,16 @@ verify_original_payload() {
   test "$(tr -d '\r\n ' < "$site/VERSION.txt")" = "2.47.516"
 }
 
+if [[ "$ACTION" == prepare ]]; then
+PHASE=BOOTSTRAP_SELF_TEST
+php -l "$BOOTSTRAP" >/dev/null
+php "$BOOTSTRAP" --self-test >"$WORK/bootstrap-self-test.log" 2>&1 || {
+  grep -E '^P01_V516_REPOSITORY_ID_BOOTSTRAP=BLOCKED:[A-Z0-9_]+' "$WORK/bootstrap-self-test.log" || true
+  fail BOOTSTRAP_SELF_TEST
+}
+grep -Fxq "P01_V516_REPOSITORY_ID_BOOTSTRAP_SELF_TEST_PASS" "$WORK/bootstrap-self-test.log"
+echo P01_V516_BOOTSTRAP_SELF_TEST=PASS
+
 PHASE=SUCCESS_SITE_INSTALL
 SUCCESS_SITE="$WORK/success-site"
 SUCCESS_ID="$WORK/success-sentinel-id.txt"
@@ -198,28 +206,27 @@ echo P01_V516_BOOTSTRAP_APPLY=PASS
 echo P01_V516_PROTECTED_BACKUP=PASS
 echo P01_V516_BOOTSTRAP_DATA_RETENTION=PASS
 
-PHASE=LEGACY_CLIENT_REMOTE_READ
-php "$ROOT/scripts/p01-v516-legacy-client-read.php" "$SUCCESS_SITE" "$CANDIDATE" "$PROFILE" >"$WORK/legacy-client-read.log" 2>&1 || {
-  grep -E '^P01_V516_REMOTE_STOP=[A-Z0-9_:-]+' "$WORK/legacy-client-read.log" || true
-  fail LEGACY_CLIENT_REMOTE_READ
-}
-grep -E '^P01_V516_[A-Z0-9_]+=PASS$' "$WORK/legacy-client-read.log"
-test ! -e "$STAGE/p01-v518-legacy-compatibility.zip"
-echo P01_V516_OFFICIAL_V518_ASSET_READ=PASS
-
+PHASE=BOOTSTRAP_ROLLBACK_SITE
+ROLLBACK_SITE="$WORK/rollback-site"
+ROLLBACK_ID="$WORK/rollback-sentinel-id.txt"
+install_full "$FULL" "$ROLLBACK_SITE" 18511 "P01 v2.47.516 Bootstrap Rollback"
+create_sentinel "$ROLLBACK_SITE" "$ROLLBACK_ID" "P01 v516 Rollback Sentinel"
+snapshot_db "$ROLLBACK_SITE" "$WORK/rollback-before.json"
+php "$BOOTSTRAP" apply --site="$ROLLBACK_SITE" --confirm=I_APPROVE_P01_V516_REPOSITORY_ID_BOOTSTRAP >"$WORK/rollback-apply.log" 2>&1 || fail ROLLBACK_SITE_BOOTSTRAP_APPLY
+verify_new_payload "$ROLLBACK_SITE"
 PHASE=SUCCESS_BOOTSTRAP_ROLLBACK
-php "$BOOTSTRAP" rollback --site="$SUCCESS_SITE" --confirm=I_APPROVE_P01_V516_REPOSITORY_ID_BOOTSTRAP_ROLLBACK >"$WORK/success-rollback.log" 2>&1 || {
+php "$BOOTSTRAP" rollback --site="$ROLLBACK_SITE" --confirm=I_APPROVE_P01_V516_REPOSITORY_ID_BOOTSTRAP_ROLLBACK >"$WORK/success-rollback.log" 2>&1 || {
   grep -E '^P01_V516_REPOSITORY_ID_BOOTSTRAP=BLOCKED:[A-Z0-9_]+' "$WORK/success-rollback.log" || true
   fail BOOTSTRAP_ROLLBACK
 }
 grep -Fxq "P01_V516_REPOSITORY_ID_BOOTSTRAP=ROLLED_BACK" "$WORK/success-rollback.log"
-php "$BOOTSTRAP" inspect --site="$SUCCESS_SITE" >"$WORK/success-inspect-rolled-back.log" 2>&1
+php "$BOOTSTRAP" inspect --site="$ROLLBACK_SITE" >"$WORK/success-inspect-rolled-back.log" 2>&1
 grep -Fxq "P01_V516_REPOSITORY_ID_BOOTSTRAP=ROLLED_BACK" "$WORK/success-inspect-rolled-back.log"
-verify_original_payload "$SUCCESS_SITE"
-snapshot_db "$SUCCESS_SITE" "$WORK/success-after-rollback.json"
-compare_snapshots "$WORK/success-before.json" "$WORK/success-after-rollback.json"
-verify_sentinel "$SUCCESS_SITE" "$SUCCESS_ID" "P01 v516 Bootstrap Sentinel"
-verify_cli "$SUCCESS_SITE"
+verify_original_payload "$ROLLBACK_SITE"
+snapshot_db "$ROLLBACK_SITE" "$WORK/success-after-rollback.json"
+compare_snapshots "$WORK/rollback-before.json" "$WORK/success-after-rollback.json"
+verify_sentinel "$ROLLBACK_SITE" "$ROLLBACK_ID" "P01 v516 Rollback Sentinel"
+verify_cli "$ROLLBACK_SITE"
 echo P01_V516_BOOTSTRAP_ROLLBACK=PASS
 
 PHASE=INTERRUPTED_SITE_INSTALL
@@ -232,7 +239,7 @@ snapshot_db "$INTERRUPTED_SITE" "$WORK/interrupted-before.json"
 
 PHASE=INTERRUPTED_BOOTSTRAP_APPLY
 set +e
-php - "$INTERRUPTED_SITE" "$CANDIDATE" >"$WORK/interrupted-apply.log" 2>&1 <<'PHP'
+php /dev/stdin "$INTERRUPTED_SITE" "$CANDIDATE" >"$WORK/interrupted-apply.log" 2>&1 <<'PHP'
 <?php
 declare(strict_types=1);
 $site=realpath($argv[1] ?? '');
@@ -280,4 +287,52 @@ verify_sentinel "$INTERRUPTED_SITE" "$INTERRUPTED_ID" "P01 v516 Recovery Sentine
 verify_cli "$INTERRUPTED_SITE"
 echo P01_V516_INTERRUPTED_RECOVERY=PASS
 echo P01_V516_RECOVERY_DATA_RETENTION=PASS
+exit 0
+fi
+
+# Same installed v516 site; consume exactly the locally retained bytes that
+# its installed client verified. Never repair or rewrite the official ZIP.
+PHASE=V518_OFFICIAL_INPUT
+SUCCESS_SITE="$WORK/success-site"
+SUCCESS_ID="$WORK/success-sentinel-id.txt"
+ZIP="$STAGE/p01-v518-legacy-compatibility.zip"
+test -f "$ZIP" && test ! -L "$ZIP"
+test "$(stat -c %s "$ZIP")" = "4067215"
+test "$(sha256sum "$ZIP" | cut -d' ' -f1)" = "e704f767b855a0d5fd21516cc36329aa9b5eff4870c45f71b82930a43c4bbe14"
+test "$(unzip -Z1 "$ZIP")" = "repair-v2.47.518.php"
+mkdir -m 700 "$WORK/official"
+unzip -q "$ZIP" -d "$WORK/official"
+REPAIR="$WORK/official/repair-v2.47.518.php"
+php -l "$REPAIR" >/dev/null
+verify_new_payload "$SUCCESS_SITE"
+php "$REPAIR" --verify-source="$SUCCESS_SITE" >"$WORK/official-source.log" 2>&1 || fail V518_SOURCE_PREFLIGHT
+grep -Fq '"ok":true' "$WORK/official-source.log" || fail V518_SOURCE_PREFLIGHT
+PHASE=V518_ATOMIC_ROLLBACK
+cp "$REPAIR" "$SUCCESS_SITE/repair-v2.47.518.php"
+set +e
+VF_ATOMIC_TEST_FAIL_AFTER_APPLY=1 php "$SUCCESS_SITE/repair-v2.47.518.php" --run="$SUCCESS_SITE" >"$WORK/official-failed-apply.log" 2>&1
+rc=$?
+set -e
+test "$rc" -ne 0 || fail V518_FAILURE_NOT_TRIGGERED
+test "$(tr -d '\r\n ' < "$SUCCESS_SITE/VERSION.txt")" = "2.47.516"
+verify_new_payload "$SUCCESS_SITE"
+verify_sentinel "$SUCCESS_SITE" "$SUCCESS_ID" "P01 v516 Bootstrap Sentinel"
+snapshot_db "$SUCCESS_SITE" "$WORK/official-after-rollback.json"
+compare_snapshots "$WORK/success-before.json" "$WORK/official-after-rollback.json"
+verify_cli "$SUCCESS_SITE"
+echo P01_V516_V518_ATOMIC_ROLLBACK=PASS
+PHASE=V518_ATOMIC_APPLY
+cp "$REPAIR" "$SUCCESS_SITE/repair-v2.47.518.php"
+php "$SUCCESS_SITE/repair-v2.47.518.php" --run="$SUCCESS_SITE" >"$WORK/official-apply.log" 2>&1 || fail V518_OFFICIAL_APPLY
+grep -Fq '"ok":true' "$WORK/official-apply.log"
+test "$(tr -d '\r\n ' < "$SUCCESS_SITE/VERSION.txt")" = "2.47.518"
+verify_cli "$SUCCESS_SITE"
+verify_sentinel "$SUCCESS_SITE" "$SUCCESS_ID" "P01 v516 Bootstrap Sentinel"
+snapshot_db "$SUCCESS_SITE" "$WORK/official-after-apply.json"
+compare_snapshots "$WORK/success-before.json" "$WORK/official-after-apply.json"
+echo P01_V516_V518_ATOMIC_APPLY=PASS
+echo P01_V516_V518_DATA_RETENTION=PASS
+rm -- "$ZIP"
+test ! -e "$ZIP"
+echo P01_V516_OFFICIAL_ASSET_CLEANUP=PASS
 echo P01_V516_BOOTSTRAP_ACCEPTANCE=PASS
