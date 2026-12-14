@@ -349,6 +349,54 @@ def segmented_zip_scope(repo, a, q):
             name.endswith(".zip") and name in names(q["project"], q["version"]))
 
 
+def prepare_segmented_zip(repo, a, q, raw):
+    """Pure transport encoder for an already-tested original, never a writer.
+
+    Product native jobs can reuse this exact format in their own private hold.
+    The caller's original receipt and owning acceptance remain mandatory;
+    this helper neither grants write access nor declares a product PASS.
+    """
+    need(segmented_zip_scope(repo, a, q), "UPDATE_SHARD_SCOPE")
+    need(isinstance(raw, bytes) and pos(a["bytes"]) and a["bytes"] <= MAX_FILE
+         and len(raw) == a["bytes"] and sha(raw) == a["sha256"] and blob(raw) == a["blob"],
+         "SEGMENT_ORIGINAL_IDENTITY")
+    encoded_length = 4 * ((len(raw) + 2) // 3)
+    total_lines = (encoded_length + APP01_UPDATE_LINE_LENGTH - 1) // APP01_UPDATE_LINE_LENGTH
+    count = (total_lines + APP01_UPDATE_LINES_PER_CHUNK - 1) // APP01_UPDATE_LINES_PER_CHUNK
+    need(1 <= count <= APP01_UPDATE_MAX_CHUNKS, "UPDATE_SHARD_CHUNK_LIMIT")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            need(archive.testzip() is None, "UPDATE_ZIP_INTEGRITY")
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
+        raise ValueError("UPDATE_ZIP_INTEGRITY") from None
+    path = a["path"]
+    directory = path[:-4] + ".base64"
+    manifest_path = directory + "/manifest.json"
+    encoded = base64.b64encode(raw).decode("ascii")
+    lines = [encoded[i:i + APP01_UPDATE_LINE_LENGTH]
+             for i in range(0, len(encoded), APP01_UPDATE_LINE_LENGTH)]
+    members, chunks = {}, []
+    for index in range(count):
+        part = lines[index * APP01_UPDATE_LINES_PER_CHUNK:(index + 1) * APP01_UPDATE_LINES_PER_CHUNK]
+        body = "\n".join(part).encode("ascii")
+        name = directory + "/part-" + str(index + 1).zfill(4) + ".txt"
+        members[name] = body
+        chunks.append(dict(index=index + 1, path=name, blob=blob(body), bytes=len(body),
+                           lines=len(part), chars=sum(map(len, part))))
+    identity = dict(project=q["project"], version=q["version"], asset_path=path,
+                    encoding="base64", line_length=APP01_UPDATE_LINE_LENGTH, chunk_count=count,
+                    original_bytes=a["bytes"], original_sha256=a["sha256"], original_git_blob_sha=a["blob"])
+    manifest = dict(identity, schema=APP01_UPDATE_MANIFEST_SCHEMA, lines_per_chunk=APP01_UPDATE_LINES_PER_CHUNK,
+                    total_base64_chars=encoded_length, total_lines=total_lines, chunks=chunks)
+    body = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    need(len(body) <= 256 * 1024, "UPDATE_SHARD_MANIFEST_LIMIT")
+    members[manifest_path] = body
+    pointer = dict(identity, schema=APP01_UPDATE_POINTER_SCHEMA, manifest=manifest_path,
+                   manifest_blob=blob(body), manifest_bytes=len(body), manifest_sha256=sha(body))
+    members[path] = json.dumps(pointer, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return members
+
+
 def read_base64_shards(api, repo, inventory, a, q, emit=False):
     need(segmented_zip_scope(repo, a, q), "UPDATE_SHARD_SCOPE")
     asset_path = a["path"]
