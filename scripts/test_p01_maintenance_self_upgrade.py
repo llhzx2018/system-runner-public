@@ -140,6 +140,38 @@ class BuilderSafety(unittest.TestCase):
         with self.assertRaises(SystemExit):m.validate_runtime_delta(q,src,dict(dst,**{UP:b"tampered"}),before,after)
         with self.assertRaises(SystemExit):m.validate_runtime_delta(q,dict(src,**{UP:b"tampered"}),dst,before,after)
 
+    def test_legacy_installed_delta_receipt_preserves_failure_and_privacy(self):
+        import contextlib
+        q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
+        source={"app/PrivateFixtureName.php":b"historical","FULL-PACKAGE-NOTES.txt":b"old"}
+        target={"app/PrivateFixtureName.php":b"git","FULL-PACKAGE-NOTES.txt":b"new"}
+        before={k:m.git_blob(v) for k,v in target.items()}
+        after=dict(before)
+        receipt=m.installed_delta_receipt(q,source,target,before,after)
+        self.assertEqual(receipt["actual"],2)
+        self.assertEqual(receipt["expected"],11)
+        self.assertEqual(len(receipt["unexpected"]),2)
+        self.assertEqual(len(receipt["missing"]),11)
+        self.assertEqual(receipt["unexpected"][0]["path"],"FULL-PACKAGE-NOTES.txt")
+        self.assertEqual(receipt["unexpected"][1]["path"],"")
+        self.assertEqual(receipt["unexpected"][1]["old_relation"],"differs_git")
+        self.assertFalse(receipt["unexpected"][1]["git_changed"])
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out),self.assertRaisesRegex(SystemExit,"reviewed installed runtime delta mismatch"):
+            m.validate_runtime_delta(q,source,target,before,after)
+        self.assertNotIn("PrivateFixtureName",out.getvalue())
+        filtered=io.StringIO()
+        with contextlib.redirect_stdout(filtered):
+            proof.print_installed_delta_receipt(out.getvalue().encode(),q)
+        self.assertIn("P01_REVIEWED_INSTALLED_DELTA=",filtered.getvalue())
+        self.assertNotIn("PrivateFixtureName",filtered.getvalue())
+        bad=copy.deepcopy(receipt)
+        bad["unexpected"][1]["path"]="app/PrivateFixtureName.php"
+        filtered=io.StringIO()
+        with contextlib.redirect_stdout(filtered):
+            proof.print_installed_delta_receipt(("P01_REVIEWED_INSTALLED_DELTA="+json.dumps(bad)).encode(),q)
+        self.assertEqual(filtered.getvalue(),"")
+
     def test_exact_git_source_and_same_version_denial(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

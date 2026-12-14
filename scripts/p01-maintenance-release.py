@@ -358,6 +358,43 @@ def reviewed_source(args, q: dict, candidate: Path, candidate_all: dict[str, byt
     return before, after
 
 
+def installed_delta_receipt(q, source_files, target_files, before, after):
+    """Public-safe diagnostic: identify tracked paths by exact Git-tree ordinal.
+    No private names, contents, or file hashes leave the temporary workspace.
+    Known public metadata names already used by this builder are safe labels.
+    """
+    expected = set(q["changes"])
+    if q["version"] != q["source_version"]:
+        expected |= set(VERSION_PATHS)
+    delta = {k for k in set(source_files) | set(target_files)
+             if source_files.get(k) != target_files.get(k)} - {"release-manifest.json"}
+    tracked = {name: i for i, name in enumerate(sorted(set(before) | set(after)))}
+    installed = {name: i for i, name in enumerate(sorted(source_files))}
+    safe_names = set(q["changes"]) | set(VERSION_PATHS) | {
+        "release-manifest.json", "FULL-PACKAGE-NOTES.txt"
+    }
+    def row(k, kind):
+        old = source_files.get(k)
+        relation = ("missing" if old is None else
+                    "untracked" if k not in before else
+                    "matches_git" if git_blob(old) == before[k] else "differs_git")
+        return {
+            "kind": kind,
+            "tracked_index": tracked.get(k, -1),
+            "installed_index": installed.get(k, -1),
+            "path": k if k in safe_names else "",
+            "old_relation": relation,
+            "target_present": k in target_files,
+            "git_changed": before.get(k) != after.get(k),
+        }
+    return {
+        "expected": len(expected), "actual": len(delta),
+        "tracked_count": len(tracked), "installed_count": len(installed),
+        "unexpected": [row(k, "extra") for k in sorted(delta - expected)],
+        "missing": [row(k, "missing") for k in sorted(expected - delta)],
+    }
+
+
 def validate_runtime_delta(q, source_files, target_files, before, after):
     # The predecessor repair's actual target manifest is the installed-file
     # authority. Generated release-manifest.json is rebuilt below, never used
@@ -368,6 +405,10 @@ def validate_runtime_delta(q, source_files, target_files, before, after):
     if q["version"] != q["source_version"]:
         expected |= set(VERSION_PATHS)
     if delta != expected:
+        if q == P01_V516_BOOTSTRAP_REVIEW:
+            print("P01_REVIEWED_INSTALLED_DELTA=" + json.dumps(
+                installed_delta_receipt(q, source_files, target_files, before, after),
+                separators=(",", ":")), flush=True)
         die("reviewed installed runtime delta mismatch")
     for k in expected:
         old = source_files.get(k)
