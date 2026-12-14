@@ -1,0 +1,161 @@
+<?php
+declare(strict_types=1);
+
+/*
+ * Real installed-client proof for the reviewed v516 bootstrap lane.
+ * Load the client and UpdateCore from the isolated v516 installation, never
+ * from the candidate checkout. The candidate contributes only the pinned
+ * staged Manifest fixture; the active SYS02 main Manifest remains read-only.
+ */
+
+ini_set('display_errors', '0');
+ini_set('log_errors', '0');
+error_reporting(E_ALL);
+
+function p01v516_stop(string $code): never
+{
+    throw new RuntimeException($code);
+}
+
+function p01v516_same(array $actual, array $expected): bool
+{
+    foreach ($expected as $key => $value) {
+        if (!array_key_exists($key, $actual) || $actual[$key] !== $value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+$destination = '';
+try {
+    if (PHP_SAPI !== 'cli' || $argc !== 4) {
+        p01v516_stop('CLI_ARGUMENTS_REQUIRED');
+    }
+    $site = realpath($argv[1]);
+    $candidate = realpath($argv[2]);
+    $profilePath = realpath($argv[3]);
+    $stage = getenv('VF_TEST_STAGE');
+    $token = getenv('VF_PRIVATE_READ_TOKEN');
+    if (!is_string($site) || !is_dir($site) || is_link($argv[1])
+        || !is_string($candidate) || !is_dir($candidate) || is_link($argv[2])
+        || !is_string($profilePath) || !is_file($profilePath) || is_link($argv[3])
+        || !is_string($stage) || $stage === '' || is_link($stage)
+        || !is_string($token) || trim($token) === '') {
+        p01v516_stop('INPUT_SCOPE_INVALID');
+    }
+    $stageRoot = realpath($stage);
+    if (!is_string($stageRoot) || !is_dir($stageRoot) || is_link($stage)) {
+        p01v516_stop('STAGE_ROOT_INVALID');
+    }
+    $profileRaw = file_get_contents($profilePath);
+    $profile = is_string($profileRaw) ? json_decode($profileRaw, true, 512, JSON_THROW_ON_ERROR) : null;
+    if (!is_array($profile)
+        || ($profile['source_version'] ?? null) !== '2.47.516'
+        || ($profile['target_sha'] ?? null) !== 'da7d71e2a02f861e6015da2edad4ba736f9e2a9d'
+        || ($profile['target_tree'] ?? null) !== 'caca31bb5870a29702882e3b6376ade8431eabda') {
+        p01v516_stop('PROFILE_IDENTITY_INVALID');
+    }
+
+    require_once $site . '/app/bootstrap.php';
+    require_once $site . '/app/CoreUpdates/GitHubClient.php';
+    require_once $site . '/app/CoreUpdates/UpdateCore.php';
+    if (!class_exists('CoreUpdates\\GitHubClient')
+        || !class_exists('CoreUpdates\\UpdateCore')
+        || !class_exists('CoreUpdates\\RepositoryIdentity')) {
+        p01v516_stop('INSTALLED_LEGACY_CLIENT_NOT_LOADED');
+    }
+
+    $client = new \\CoreUpdates\\GitHubClient($token);
+    $core = new \\CoreUpdates\\UpdateCore('P01', 'APP');
+
+    // The active channel must remain the original 515 -> 516 transition.
+    $liveManifest = $client->fetchProjectManifest(
+        'llhzx2018/core-updates', 'P01.json', 'main'
+    );
+    $core->validateManifest($liveManifest);
+    if (!p01v516_same($liveManifest, $profile['active_manifest'])
+        || \\CoreUpdates\\RepositoryIdentity::isPermanentOffer($liveManifest)) {
+        p01v516_stop('LIVE_MAIN_MANIFEST_NOT_EXPECTED_515_TO_516');
+    }
+    echo "P01_V516_LIVE_MAIN_MANIFEST=PASS\\n";
+
+    // PR #1001's 516 -> 518 Manifest is a local, byte-pinned test fixture,
+    // never fetched from a non-main ref or activated as the live channel.
+    $fixturePath = $candidate . '/' . $profile['manifest_fixture_path'];
+    if (is_link($fixturePath) || !is_file($fixturePath)) {
+        p01v516_stop('STAGE2_FIXTURE_MISSING');
+    }
+    $fixture = file_get_contents($fixturePath);
+    if (!is_string($fixture)
+        || sha1('blob ' . strlen($fixture) . "\\0" . $fixture) !== $profile['manifest_fixture_blob']) {
+        p01v516_stop('STAGE2_FIXTURE_BLOB_MISMATCH');
+    }
+    $manifest = json_decode($fixture, true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($manifest)) {
+        p01v516_stop('STAGE2_FIXTURE_JSON_INVALID');
+    }
+    $core->validateManifest($manifest);
+    $expectedManifest = $profile['v518'];
+    unset($expectedManifest['asset_id']);
+    if (!p01v516_same($manifest, $expectedManifest)
+        || \\CoreUpdates\\RepositoryIdentity::isPermanentOffer($manifest)) {
+        p01v516_stop('STAGE2_MANIFEST_POLICY_MISMATCH');
+    }
+    echo "P01_V516_STAGE2_MANIFEST=PASS\\n";
+
+    $offer = $core->check('2.47.516', '2026102201', $manifest);
+    if (($offer['status'] ?? null) !== 'AVAILABLE') {
+        p01v516_stop('UPDATECORE_REJECTED_516_TO_518');
+    }
+    echo "P01_V516_UPDATECORE_OFFER=PASS\\n";
+
+    $assetProfile = $profile['v518'];
+    $destination = $stageRoot . '/p01-v518-legacy-compatibility.zip';
+    if (file_exists($destination) || is_link($destination)) {
+        p01v516_stop('DESTINATION_ALREADY_EXISTS');
+    }
+    // Use the installed, bootstrapped v516 client and the legacy repository
+    // slug; RepositoryIdentity must resolve it to the pinned APP01 Repository ID.
+    $asset = $client->downloadReleaseAsset(
+        'llhzx2018/vf-start',
+        $assetProfile['release_tag'],
+        $assetProfile['asset_name'],
+        $destination
+    );
+    if (($asset['id'] ?? null) !== $assetProfile['asset_id']
+        || ($asset['name'] ?? null) !== $assetProfile['asset_name']
+        || ($asset['state'] ?? null) !== 'uploaded'
+        || ($asset['size'] ?? null) !== $assetProfile['asset_bytes']
+        || (isset($asset['digest']) && $asset['digest'] !== 'sha256:' . $assetProfile['asset_sha256'])) {
+        p01v516_stop('OFFICIAL_V518_ASSET_IDENTITY_MISMATCH');
+    }
+    echo "P01_V516_V518_ASSET_IDENTITY=PASS\\n";
+
+    $verified = $core->verifyPackage($destination, $manifest);
+    $bytes = filesize($destination);
+    $sha256 = hash_file('sha256', $destination);
+    if (($verified['status'] ?? null) !== 'VERIFIED'
+        || $bytes !== $assetProfile['asset_bytes']
+        || !is_string($sha256) || !hash_equals($assetProfile['asset_sha256'], $sha256)) {
+        p01v516_stop('OFFICIAL_V518_ASSET_INTEGRITY_MISMATCH');
+    }
+    echo "P01_V516_V518_ASSET_INTEGRITY=PASS\\n";
+    if (!unlink($destination)) {
+        p01v516_stop('DOWNLOADED_ASSET_CLEANUP_FAILED');
+    }
+    $destination = '';
+    echo "P01_V516_OFFICIAL_ASSET_CLEANUP=PASS\\n";
+} catch (Throwable $error) {
+    $message = $error->getMessage();
+    $safe = preg_match('/^[A-Z0-9_:-]{3,100}$/D', $message) === 1
+        ? $message
+        : (preg_match('/\\bHTTP[ =:]*(401|403|404|429|5[0-9]{2})\\b/i', $message, $match)
+            ? 'HTTP_' . $match[1] : 'P01_V516_REMOTE_UNCLASSIFIED');
+    fwrite(STDERR, "P01_V516_REMOTE_STOP=" . $safe . "\\n");
+    exit(1);
+} finally {
+    if ($destination !== '' && is_file($destination) && !is_link($destination)) {
+        @unlink($destination);
+    }
+}
