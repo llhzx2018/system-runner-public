@@ -133,8 +133,15 @@ def validate(body):
     fields = {"action", "project", "version", "source", "tree",
               "hold", "hold_tree", "gov", "owning", "control", "assets", "proofs"}
     dual_fields = fields | {"integrated_source", "integrated_tree"}
-    need(set(q) in (fields, dual_fields), "REQUEST_FIELDS")
-    need(q["action"] in ("issue", "verify"), "ACTION")
+    resume_fields = fields | {"resume_release_id"}
+    need(set(q) in (fields, dual_fields, resume_fields), "REQUEST_FIELDS")
+    if set(q) == resume_fields:
+        need(q["action"] == "resume" and q["project"] == "APP07" and
+             q["version"] == "0.1.5" and type(q["resume_release_id"]) is int and
+             q["resume_release_id"] == 480987570, "RESUME_SCOPE")
+    else:
+        need(q["action"] != "resume", "RESUME_ID_REQUIRED")
+    need(q["action"] in ("issue", "verify", "resume"), "ACTION")
     if set(q) == dual_fields:
         need(all(match(HEX, q[k]) for k in ("integrated_source", "integrated_tree")) and
              (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]),
@@ -156,7 +163,7 @@ def validate(body):
         seen.add(name)
         total += a["bytes"]
     need(seen == names(q["project"], q["version"]) and total <= MAX_TOTAL, "COMPLETE_ASSETS")
-    minimum_proofs = 1 if q["action"] == "issue" else 0
+    minimum_proofs = 1 if q["action"] in ("issue", "resume") else 0
     need(isinstance(q["proofs"], list) and minimum_proofs <= len(q["proofs"]) <= 12, "PROOF_COUNT")
     seen = set()
     for p in q["proofs"]:
@@ -647,8 +654,13 @@ def absent(api, repo, tag):
     need(not release_inventory(api, repo, tag), "EXISTING_RELEASE_OR_DRAFT")
 
 
-def sole_draft(api, repo, tag, rid):
+def sole_draft(api, repo, tag, rid, source):
+    direct = get(api, repo, "/releases/" + str(rid))
+    release_identity(direct, tag, source, True, rid)
     matches = release_inventory(api, repo, tag)
+    if not matches:
+        # GitHub's release list can lag the just-created Draft; re-read once only.
+        matches = release_inventory(api, repo, tag)
     need(len(matches) == 1 and matches[0].get("id") == rid and
          matches[0].get("draft") is True, "DRAFT_UNIQUENESS")
 
@@ -700,17 +712,125 @@ def local_file(root, name):
     return p.read_bytes()
 
 
+def release_notes(q):
+    tag = "v" + q["version"]
+    integrated_source = q.get("integrated_source", q["source"])
+    integrated_tree = q.get("integrated_tree", q["tree"])
+    specs = assets(q)
+    return (q["project"] + " " + tag + "\n\nSource: " + q["source"] + "\nTree: " + q["tree"] +
+            "\nIntegrated Main Source: " + integrated_source + "\nIntegrated Main Tree: " + integrated_tree +
+            "\nPrivate Hold: " + q["hold"] + "\n\n" +
+            "\n".join(n + "  " + str(a["bytes"]) + " bytes  " + a["sha256"] for n,a in sorted(specs.items())) +
+            "\n\nReviewed originals. Distribution and Production remain separate.")
+
+
+def resume_marker(api, q, root):
+    """Validate only the exact Owner-authorized pre-existing APP07 draft."""
+    staged(q, root)
+    repo = scope(api, q["project"])
+    main_identity(api, repo, q)
+    commit_tree(api, repo, q["source"], q["tree"])
+    tag = "v" + q["version"]
+    rid = q["resume_release_id"]
+    matches = release_inventory(api, repo, tag)
+    if not matches:
+        matches = release_inventory(api, repo, tag)
+    need(len(matches) == 1 and matches[0].get("id") == rid, "RESUME_RELEASE_UNIQUENESS")
+    rel = get(api, repo, "/releases/" + str(rid))
+    draft = rel.get("draft")
+    need(type(draft) is bool, "RESUME_RELEASE_STATE")
+    release_identity(rel, tag, q["source"], draft, rid)
+    need(rel.get("name") == q["project"] + " " + tag and
+         rel.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
+    specs = assets(q)
+    rows = rel.get("assets", [])
+    need(isinstance(rows, list) and len(rows) <= len(specs), "RESUME_ASSET_COUNT")
+    ids = {}
+    for row in rows:
+        name = row.get("name")
+        need(name in specs and name not in ids, "RESUME_ASSET_INVENTORY")
+        aid = asset_receipt(row, name, specs[name])
+        need(aid not in ids.values(), "RESUME_ASSET_ID")
+        raw = remote_bytes(api, repo, aid, specs[name])
+        need(raw == local_file(root, name), "RESUME_EXISTING_ASSET_BYTES")
+        ids[name] = aid
+    tag_ref = get(api, repo, "/git/ref/tags/" + tag, missing=True)
+    if tag_ref is not None:
+        tag_identity(api, repo, tag, q["source"])
+    if draft:
+        need(tag_ref is not None or not ids, "RESUME_TAG_REQUIRED_FOR_ASSETS")
+    else:
+        need(set(ids) == set(specs) and tag_ref is not None, "RESUME_PUBLISHED_INCOMPLETE")
+    return {"request": q, "release_id": rid, "draft": draft,
+            "tag_present": tag_ref is not None, "assets": ids}
+
+
+def resume_publish(api, q, root):
+    staged(q, root)
+    saved = load(local_file(root, "resume.json"))
+    repo = scope(api, q["project"], write=True)
+    main_identity(api, repo, q)
+    current = resume_marker(api, q, root)
+    need(saved == current, "RESUME_PREFLIGHT_DRIFT")
+    tag = "v" + q["version"]
+    rid = q["resume_release_id"]
+    specs = assets(q)
+    if not current["draft"]:
+        write_private(root / "issued.json", json.dumps(
+            {"release": rid, "assets": current["assets"]}, sort_keys=True).encode())
+        print("SHARED_PUBLISHER_RESUME=ALREADY_PUBLISHED;RELEASE=" + str(rid), flush=True)
+        return
+    tag_ref = get(api, repo, "/git/ref/tags/" + tag, missing=True)
+    if tag_ref is None:
+        created = get(api, repo, "/git/refs", method="POST",
+                      data={"ref": "refs/tags/" + tag, "sha": q["source"]})
+        need(created.get("object", {}).get("type") == "commit" and
+             created.get("object", {}).get("sha") == q["source"], "RESUME_TAG_CREATE")
+    else:
+        tag_identity(api, repo, tag, q["source"])
+    tag_identity(api, repo, tag, q["source"])
+    ids = dict(current["assets"])
+    for name, spec in sorted(specs.items()):
+        if name in ids:
+            print("SHARED_PUBLISHER_RESUME_ASSET=RETAINED;NAME=" + name +
+                  ";ASSET=" + str(ids[name]), flush=True)
+            continue
+        raw = local_file(root, name)
+        check_bytes(raw, spec)
+        ids[name] = asset_receipt(api.upload(repo, rid, name, raw), name, spec)
+        print("SHARED_PUBLISHER_UPLOADED_ASSET_ID=" + str(ids[name]), flush=True)
+    draft = get(api, repo, "/releases/" + str(rid))
+    release_identity(draft, tag, q["source"], True, rid)
+    need(draft.get("name") == q["project"] + " " + tag and
+         draft.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
+    exact_assets(draft, specs, ids)
+    tag_identity(api, repo, tag, q["source"])
+    main_identity(api, repo, q)
+    sole_draft(api, repo, tag, rid, q["source"])
+    final = get(api, repo, "/releases/" + str(rid), method="PATCH",
+                data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
+    release_identity(final, tag, q["source"], False, rid)
+    exact_assets(final, specs, ids)
+    write_private(root / "issued.json", json.dumps(
+        {"release": rid, "assets": ids}, sort_keys=True).encode())
+    print("SHARED_PUBLISHER_RELEASE=" + str(rid), flush=True)
+
+
 def stage(api, q, root):
     repo = gov_owning(api, q)
     if q["proofs"]:
         proof_refs(api, q, repo)
-    absent(api, repo, "v" + q["version"])
+    if q["action"] != "resume":
+        absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
         raw = read_blob(api, repo, q["hold_tree"], a, q, emit=True)
         write_private(root / name, raw)
     main_is(api, GOV, q["gov"])
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
+    if q["action"] == "resume":
+        write_private(root / "resume.json",
+                      json.dumps(resume_marker(api, q, root), sort_keys=True).encode())
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
 
 
@@ -730,19 +850,13 @@ def publish(api, q, root):
     tag = "v" + q["version"]
     absent(api, repo, tag)
     specs = assets(q)
-    integrated_source = q.get("integrated_source", q["source"])
-    integrated_tree = q.get("integrated_tree", q["tree"])
-    notes = (q["project"] + " " + tag + "\n\nSource: " + q["source"] + "\nTree: " + q["tree"] +
-             "\nIntegrated Main Source: " + integrated_source + "\nIntegrated Main Tree: " + integrated_tree +
-             "\nPrivate Hold: " + q["hold"] + "\n\n" +
-             "\n".join(n + "  " + str(a["bytes"]) + " bytes  " + a["sha256"] for n,a in sorted(specs.items())) +
-             "\n\nReviewed originals. Distribution and Production remain separate.")
+    notes = release_notes(q)
     rel = get(api, repo, "/releases", method="POST", data={"tag_name": tag, "target_commitish": q["source"],
           "name": q["project"] + " " + tag, "body": notes, "draft": True, "prerelease": False, "make_latest": "true"})
     release_identity(rel, tag, q["source"], True)
     rid = rel["id"]
     print("SHARED_PUBLISHER_DRAFT=" + str(rid), flush=True)
-    sole_draft(api, repo, tag, rid)
+    sole_draft(api, repo, tag, rid, q["source"])
     if get(api, repo, "/git/ref/tags/" + tag, missing=True) is None:
         get(api, repo, "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": q["source"]})
     tag_identity(api, repo, tag, q["source"])
@@ -757,7 +871,7 @@ def publish(api, q, root):
     exact_assets(draft, specs, ids)
     tag_identity(api, repo, tag, q["source"])
     main_identity(api, repo, q)
-    sole_draft(api, repo, tag, rid)
+    sole_draft(api, repo, tag, rid, q["source"])
     final = get(api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)
@@ -1039,6 +1153,10 @@ def cli(phase):
         elif phase == "authority-recheck":
             gov_owning(api, q)
             staged(q, root)
+            if q["action"] == "resume":
+                current = resume_marker(api, q, root)
+                need(load(local_file(root, "resume.json")) == current,
+                     "RESUME_AUTHORITY_RECHECK")
             write_private(root / "authority.json", json.dumps(mark).encode())
         elif phase == "recheck":
             need(load(local_file(root, "authority.json")) == mark, "AUTHORITY_RECHECK")
@@ -1049,6 +1167,10 @@ def cli(phase):
             need(load(local_file(root, "authority.json")) == mark and
                  load(local_file(root, "authorized.json")) == mark, "FINAL_ADMISSION")
             publish(api, q, root)
+        elif phase == "resume":
+            need(load(local_file(root, "authority.json")) == mark and
+                 load(local_file(root, "authorized.json")) == mark, "FINAL_ADMISSION")
+            resume_publish(api, q, root)
         elif phase == "readback":
             readback(api, q, root)
         else:
