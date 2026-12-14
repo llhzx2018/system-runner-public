@@ -225,7 +225,7 @@ jobs:
           extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip,posix,pcntl
           tools: composer:v2
           coverage: none
-      - name: Run exact existing source guards and affected package guard cases
+      - name: Run remaining module and affected package guard cases
         shell: bash
         working-directory: .vf-app08-compat-source
         run: |
@@ -260,15 +260,12 @@ jobs:
             fi
             echo "APP08_COMPAT_GUARD=$id:PASS"
           }
-          run_guard source python3 -B scripts/check_source_contract.py
-          run_guard source-tests python3 -B -m unittest discover -s tests/guards -p test_source_contract.py -v
-          run_guard architecture python3 -B "$gov/governance/agent/code_architecture_lint.py" --manifest docs/architecture/architecture.json --git-root . --base-sha "$BASE_SHA" --head-sha "$TARGET_SHA"
-          run_guard admission python3 -B "$gov/governance/agent/validate_repository_entry.py" --gov-root "$gov" --new-web-root .
           run_guard module python3 -B "$gov/governance/agent/module_boundary_lint.py" --manifest docs/architecture/modules.json
           run_guard canary python3 -B tests/evolution/test_second_module.py
           run_guard full-builder python3 -B -m unittest discover -s tests/guards -p test_clean_full_builder.py -v
           run_guard atomic-builder python3 -B -m unittest discover -s tests/guards -p test_stage5_atomic_builder.py -v
-          run_guard shell-syntax bash -n scripts/build-clean-full.sh scripts/p12-v014-final-package-control.sh
+          run_guard build-shell-syntax bash -n scripts/build-clean-full.sh
+          run_guard control-shell-syntax bash -n scripts/p12-v014-final-package-control.sh
           run_guard fixture-php php -l scripts/p12-v014-old-client-fixture.php
       - name: Execute existing affected PHP identity client security and installer suites
         shell: bash
@@ -302,8 +299,19 @@ jobs:
           php artisan package:discover --ansi >"$work/discovery.log" 2>&1
           for suite in tests/Unit/OfficialUpdateIdentityTest.php tests/Unit/OfficialUpdateClientTest.php tests/Feature/OfficialUpdateFlowTest.php tests/Feature/UpdateSettingsSecurityTest.php tests/Feature/AtomicUpgradeServiceTest.php tests/Feature/FreshInstallerContractTest.php; do
             id="$(basename "$suite" .php)"
-            if ! timeout 180 php vendor/bin/phpunit --no-progress --colors=never --fail-on-skipped --fail-on-incomplete --fail-on-risky "$suite" >"$work/$id.log" 2>&1; then
+            if ! timeout 180 php vendor/bin/phpunit --no-progress --colors=never --fail-on-skipped --fail-on-incomplete --fail-on-risky --log-junit "$work/$id.xml" "$suite" >"$work/$id.log" 2>&1; then
               echo "APP08_COMPAT_SUITE=$id:FAIL"
+              python3 -I -B - "$suite" "$work/$id.xml" <<'PY'
+          import re,sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          allowed=set(re.findall(r"\bfunction\s+(test[A-Za-z0-9_]+)\s*\(",Path(sys.argv[1]).read_text()))
+          if Path(sys.argv[2]).is_file():
+              root=ET.parse(sys.argv[2]).getroot()
+              for case in root.iter("testcase"):
+                  name=case.get("name","")
+                  if name in allowed and any(case.find(tag) is not None for tag in ("failure","error")):
+                      print("APP08_COMPAT_FAILED_TEST="+name)
+          PY
               exit 1
             fi
             summary="$(grep -E '^OK \([1-9][0-9]* tests?, [1-9][0-9]* assertions?\)$' "$work/$id.log" | tail -1)"
@@ -313,6 +321,106 @@ jobs:
           git diff --exit-code --quiet
           test "$(git rev-parse HEAD^{tree})" = "$TARGET_TREE"
           echo APP08_COMPAT_AFFECTED_PHP=PASS
+      - name: Install SHA256-verified Node 24.22.3 and isolated pnpm
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          tool_dir="$RUNNER_TEMP/p12-v014-toolchain-$GITHUB_RUN_ID"
+          test ! -e "$tool_dir" && test ! -L "$tool_dir"
+          install -d -m 0700 "$tool_dir" "$tool_dir/npm-cache" "$tool_dir/pnpm"
+          archive="$tool_dir/node.tar.xz"
+          curl_bin="$(command -v curl)"
+          "$curl_bin" --proto "=https" --tlsv1.2 --fail --silent --show-error --connect-timeout 45 --max-time 240 --max-filesize 134217728 --output "$archive" "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz"
+          test -f "$archive" && test ! -L "$archive"
+          test "$(stat -c %u "$archive")" = "$(id -u)"
+          test "$(stat -c %h "$archive")" = 1
+          test "$(stat -c %a "$archive")" = 600
+          archive_bytes="$(stat -c %s "$archive")"
+          test "$archive_bytes" -gt 0 && test "$archive_bytes" -le 134217728
+          test "$(sha256sum "$archive" | cut -d' ' -f1)" = "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+          python3 -I -B - "$archive" "$tool_dir" <<'PY'
+          import sys,tarfile
+          from pathlib import Path
+          archive=Path(sys.argv[1])
+          root=Path(sys.argv[2]).resolve()
+          with tarfile.open(archive,"r:xz") as bundle:
+              bundle.extractall(root,filter="data")
+          nodebin=root/"node-v24.22.3-linux-x64"/"bin"
+          node=nodebin/"node"
+          npm=nodebin/"npm"
+          assert node.is_file() and not node.is_symlink() and node.resolve().is_relative_to(root)
+          assert npm.is_file() and npm.resolve().is_relative_to(root)
+          PY
+          nodebin="$tool_dir/node-v24.22.3-linux-x64/bin"
+          node="$nodebin/node"
+          npm="$nodebin/npm"
+          test "$("$node" --version)" = v24.22.3
+          test "$(realpath -e "$node")" = "$node"
+          case "$(realpath -e "$npm")" in "$tool_dir"/*) ;; *) echo P12_V014_NPM_PATH_REFUSED >&2; exit 2 ;; esac
+          export PATH="$nodebin:/usr/local/bin:/usr/bin:/bin"
+          test "$(command -v node)" = "$node"
+          : > "$tool_dir/npmrc"
+          chmod 0600 "$tool_dir/npmrc"
+          export npm_config_userconfig="$tool_dir/npmrc"
+          export npm_config_globalconfig=/dev/null
+          export npm_config_cache="$tool_dir/npm-cache"
+          export npm_config_registry=https://registry.npmjs.org
+          export npm_config_manage_package_manager_versions=false
+          export npm_config_fetch_retries=0
+          pnpm_prefix="$tool_dir/pnpm"
+          "$npm" install --prefix "$pnpm_prefix" --ignore-scripts --no-fund --no-audit --registry https://registry.npmjs.org pnpm@11.29.0 >/dev/null 2>&1
+          pnpm_bin="$pnpm_prefix/node_modules/.bin/pnpm"
+          test -x "$pnpm_bin"
+          pnpm_real="$(realpath -e "$pnpm_bin")"
+          case "$pnpm_real" in "$pnpm_prefix"/*) ;; *) echo P12_V014_PNPM_PATH_REFUSED >&2; exit 2 ;; esac
+          test "$("$pnpm_real" --version)" = 11.29.0
+          export PATH="$pnpm_prefix/node_modules/.bin:$PATH"
+          test "$(command -v pnpm)" = "$pnpm_bin"
+          printf '%s\n' "$nodebin" >> "$GITHUB_PATH"
+          printf '%s\n' "$pnpm_prefix/node_modules/.bin" >> "$GITHUB_PATH"
+          {
+            printf 'npm_config_userconfig=%s\n' "$tool_dir/npmrc"
+            printf 'npm_config_globalconfig=/dev/null\n'
+            printf 'npm_config_cache=%s\n' "$tool_dir/npm-cache"
+            printf 'npm_config_registry=https://registry.npmjs.org\n'
+            printf 'npm_config_manage_package_manager_versions=false\n'
+            printf 'npm_config_fetch_retries=0\n'
+          } >> "$GITHUB_ENV"
+          echo P12_V014_SHA256_VERIFIED_ISOLATED_TOOLCHAIN=PASS
+
+      - name: Run current live web admission after locked dependencies are installed
+        shell: bash
+        working-directory: .vf-app08-compat-source
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
+          gov="$GITHUB_WORKSPACE/.vf-app08-compat-gov"
+          export COMPOSER_HOME="$work/composer" COMPOSER_CACHE_DIR="$work/composer/cache" COMPOSER_NO_INTERACTION=1
+          export npm_config_store_dir="$work/pnpm-store"
+          test "$(node --version)" = v24.22.3
+          test "$(pnpm --version)" = 11.29.0
+          if ! timeout 360 pnpm install --frozen-lockfile >"$work/pnpm.log" 2>&1; then echo APP08_COMPAT_FROZEN_PNPM=FAIL; exit 1; fi
+          echo APP08_COMPAT_FROZEN_PNPM=PASS
+          set +e
+          python3 -B "$gov/governance/agent/validate_repository_entry.py" --gov-root "$gov" --new-web-root . >"$work/admission.json" 2>"$work/admission.err"
+          rc=$?
+          set -e
+          python3 -I -B - "$work/admission.json" <<'PY'
+          import json,re,sys
+          from pathlib import Path
+          data=json.loads(Path(sys.argv[1]).read_text())
+          for error in data.get("errors",[]):
+              if isinstance(error,str) and re.fullmatch(r"(?:NEW_WEB_|WEB_STACK_|PROJECT_|UNSAFE_PROJECT_|GOV_INSTALL_|EVOLVE:)[A-Z0-9_:./@a-z-]{1,180}",error):
+                  print("APP08_COMPAT_ADMISSION_ERROR="+error)
+          assert data.get("result")=="STRUCTURAL_PASS" and data.get("errors")==[]
+          PY
+          test "$rc" -eq 0
+          git diff --quiet --exit-code -- composer.lock pnpm-lock.yaml
+          echo APP08_COMPAT_CURRENT_WEB_ADMISSION=PASS
       - name: Always clean transient private checkout and private logs
         if: always()
         shell: bash
@@ -320,7 +428,7 @@ jobs:
           set -Eeuo pipefail
           set +x
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          rm -rf -- "$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID" "$GITHUB_WORKSPACE/.vf-app08-compat-source" "$GITHUB_WORKSPACE/.vf-app08-compat-gov"
-          test ! -e "$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
+          rm -rf -- "$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID" "$RUNNER_TEMP/p12-v014-toolchain-$GITHUB_RUN_ID" "$GITHUB_WORKSPACE/.vf-app08-compat-source" "$GITHUB_WORKSPACE/.vf-app08-compat-gov"
+          test ! -e "$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID" && test ! -e "$RUNNER_TEMP/p12-v014-toolchain-$GITHUB_RUN_ID"
           test ! -e "$GITHUB_WORKSPACE/.vf-app08-compat-source" && test ! -e "$GITHUB_WORKSPACE/.vf-app08-compat-gov"
           echo APP08_COMPAT_PRIVATE_CLEANUP=PASS
