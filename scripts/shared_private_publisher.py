@@ -1271,6 +1271,16 @@ def cli(phase):
     print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
 
 
+def publisher_phase_receipt(phase, outcome, reason):
+    from scripts.shared_test_result import emit_phase_receipt
+    run=os.environ["GITHUB_RUN_ID"]
+    root=Path(os.environ["RUNNER_TEMP"])/("vf-shared-publisher-"+run)
+    identity={}
+    if match(r"[1-9][0-9]*",run) and (root/"admitted.json").is_file():
+        q=load(local_file(root,"admitted.json"))["request"]
+        identity={k:q[k] for k in ("source","tree","integrated_source","integrated_tree","hold","hold_tree") if k in q}
+    emit_phase_receipt("shared-publisher",phase,outcome,reason,identity)
+
 if __name__ == "__main__":
     try:
         need(len(sys.argv) == 2, "PHASE")
@@ -1278,4 +1288,8 @@ if __name__ == "__main__":
     except Exception as e:
         reason = str(e) if isinstance(e, ValueError) else type(e).__name__
         print("SHARED_PUBLISHER_STOP=" + (reason if match(r"[A-Za-z0-9_]{1,100}", reason) else "CONTROL_FAILURE"))
+        try:publisher_phase_receipt(sys.argv[1],"FAIL",reason if match(r"[A-Z0-9_]{1,100}",reason) else "CONTROL_FAILURE")
+        except Exception:print("VF_PHASE_RECEIPT_UNAVAILABLE",flush=True)
         sys.exit(1)
+    else:
+        publisher_phase_receipt(sys.argv[1],"PASS","COMPLETED")

@@ -14,6 +14,7 @@ import sys
 
 from scripts import shared_private_publisher as shared
 from scripts import pages_runtime as pages
+from scripts.shared_test_result import emit_phase_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDER = ROOT / "scripts/p01-maintenance-release.py"
@@ -646,11 +647,20 @@ V520_HTTP = {**V520_CHANNEL, "schema":"p01-v520-native-http/v1"}
 V520_HISTORY_FPM = {**V520_CHANNEL, "schema":"p01-v520-history-fpm/v1"}
 V518_UPDATE = {"id":840603822,"bytes":4067215,"sha256":"e704f767b855a0d5fd21516cc36329aa9b5eff4870c45f71b82930a43c4bbe14"}
 V520_CHANNEL_MERGED = "c2672a032d3cb42bb10f08720fa801e430c01349"
+# A targeted negative continuation, not a re-run of the two existing PASSes.
+V520_DRIFT = {**V520_CHANNEL, "schema":"p01-v520-drift-diagnostic/v1"}
+V520_DIAGNOSTIC_SOURCE = "e534a2892987ae4b3052dcf4a28654ae79dd6ee7"
+V520_DIAGNOSTIC_TREE = "57368bd5e2bac9423cac0ee6b8d5f1fd690b282d"
+V520_DIAGNOSTIC_FILES = {
+    "app/UpdateFailureMethods.php":"dd9f2720211ffa6a8c7db96f604125159384ef11",
+    "app/UpdateManager.php":"bd8beca7b55fa50e088c0857477731f7701fa041",
+    "assets/update-core.js":"93282e0495d3be1c36a7b5f7372e18f216f1fa9d",
+}
 
 def v520_request(req):
     need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
          and req["remote"]=="app01-v520-channel" and req["candidate_pr"]==1989
-         and req["review"] in (V520_CHANNEL,V520_HTTP,V520_HISTORY_FPM),"V520_EXACT_PROFILE")
+         and req["review"] in (V520_CHANNEL,V520_HTTP,V520_HISTORY_FPM,V520_DRIFT),"V520_EXACT_PROFILE")
     return req["review"]
 
 def v520_channel_inputs(api, req):
@@ -671,7 +681,7 @@ def v520_channel_inputs(api, req):
     need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
          and c.get("default_branch")=="main","V520_CHANNEL_SCOPE")
     pr=shared.get(api,ch,"/pulls/1014")
-    if q in (V520_HTTP,V520_HISTORY_FPM):
+    if q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT):
         shared.main_is(api,ch,V520_CHANNEL_MERGED)
         merged=shared.commit_tree(api,ch,V520_CHANNEL_MERGED,q["channel_tree"])
         need(pr.get("merged") is True and pr.get("merge_commit_sha")==V520_CHANNEL_MERGED
@@ -739,6 +749,22 @@ def v520_read(root,req):
             shared.asset_receipt(rows[0],name,spec,spec["id"])
             shared.write_private(root/dest,shared.remote_bytes(api,PRODUCT,spec["id"],spec))
         print("P01_V520_HISTORICAL_ORIGINALS=PASS")
+    if v520_request(req)==V520_DRIFT:
+        pr=shared.get(api,PRODUCT,"/pulls/1990")
+        need(pr.get("state")=="open" and pr.get("draft") is True
+             and pr["head"]["sha"]==V520_DIAGNOSTIC_SOURCE
+             and pr["base"]["sha"]==V520_CHANNEL["integrated_source"]
+             and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1332761748
+             and pr["base"]["ref"]=="main" and shared.owner(pr.get("user",{})),
+             "V520_DIAGNOSTIC_EXACT_PR")
+        shared.commit_tree(api,PRODUCT,V520_DIAGNOSTIC_SOURCE,V520_DIAGNOSTIC_TREE)
+        diagnostic=root/"diagnostic"
+        diagnostic.mkdir(mode=0o700)
+        for path,blob in V520_DIAGNOSTIC_FILES.items():
+            raw,actual=shared.text_at(api,PRODUCT,V520_DIAGNOSTIC_TREE,"src/"+path)
+            need(actual==blob and build.git_blob(raw.encode())==blob,"V520_DIAGNOSTIC_BLOB")
+            shared.write_private(diagnostic/Path(path).name,raw.encode())
+        print("P01_V520_DIAGNOSTIC_CANDIDATE_READ=PASS")
     print("P01_V520_EXACT_CHANNEL_AND_RELEASE_INPUTS=PASS;WRITES=0")
 
 def v520_inspect(root,req):
@@ -788,10 +814,11 @@ def v520_http_failure(message):
 def v520_http_case(root,req,inject=False):
     import http.cookiejar,urllib.request,urllib.parse,urllib.error,time,sqlite3,contextlib,stat
     q=v520_request(req)
-    need(q in (V520_HTTP,V520_HISTORY_FPM),"V520_HTTP_SCOPE")
+    need(q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT),"V520_HTTP_SCOPE")
     historical=q==V520_HISTORY_FPM
-    need(not historical or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
-    suffix="history-fpm" if historical else ("rollback" if inject else "normal")
+    drift_test=q==V520_DRIFT
+    need(not (historical or drift_test) or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
+    suffix="drift" if drift_test else ("history-fpm" if historical else ("rollback" if inject else "normal"))
     site=root/("http-"+suffix)
     site.mkdir(mode=0o700)
     original=build.archive_files(build.checked_archive(root/"history-full.zip",P01_V516_BOOTSTRAP_PROFILE["full"])) if historical else build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
@@ -1019,6 +1046,13 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
         need(match is not None,"V520_HTTP_SOURCE_MANIFEST")
         expected=shared.load(base64.b64decode(match[1],validate=True))
         need(isinstance(expected,dict) and bool(expected),"V520_HTTP_SOURCE_MANIFEST")
+        # The targeted fault is one static asset in this disposable source
+        # instance. No executable PHP, identity check or official ZIP is changed.
+        drift_path="assets/update-core.js"
+        if drift_test:
+            need(drift_path in expected and hashlib.sha256((site/drift_path).read_bytes()).hexdigest()==expected[drift_path],
+                 "V520_DRIFT_ORIGINAL")
+            with (site/drift_path).open("ab") as f:f.write(b"\n/* isolated source drift witness */\n")
         # Existing package source verification is observed, never bypassed.
         missing=drift=unwritable=0
         for path,sha in expected.items():
@@ -1028,6 +1062,9 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
             elif hashlib.sha256(f.read_bytes()).hexdigest()!=sha:drift+=1
             if not os.access(f.parent,os.W_OK):unwritable+=1
         print("P01_V520_HTTP_PREFLIGHT=OBSERVED;MISSING=%d;DRIFT=%d;UNWRITABLE_PARENTS=%d"%(missing,drift,unwritable),flush=True)
+        if drift_test:
+            need((missing,drift,unwritable)==(0,1,0),"V520_DRIFT_PRECONDITION")
+        print("P01_V520_HTTP_PREPARE=PASS;BYTES="+str(V520_UPDATE["bytes"])+";SHA256="+V520_UPDATE["sha256"],flush=True)
         status,result=api("update_install",{"operation_id":op},csrf)
         after_j=shared.load(shared.local_file(journal.parent,journal.name))
         actual=(site/"VERSION.txt").read_text().strip()
@@ -1046,25 +1083,64 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
                       and not atomic_pending and all((site/k).is_file() and not (site/k).is_symlink()
                          and hashlib.sha256((site/k).read_bytes()).hexdigest()==v for k,v in expected.items()))
             print("P01_V520_HTTP_ROLLBACK="+("PASS" if restored else "NOT_PROVEN"),flush=True)
-            if inject:
+            if drift_test:
+                need(status==409 and code=="SOURCE_DIGEST_OR_FILE_MISMATCH" and not restored
+                     and actual=="2.47.519" and saved and not atomic_pending
+                     and cfgs[0].read_bytes()==cfg_before and after_j.get("result")=="failed_rolled_back"
+                     and all((site/k).is_file() and not (site/k).is_symlink()
+                         and hashlib.sha256((site/k).read_bytes()).hexdigest()==v for k,v in expected.items() if k!=drift_path),
+                     "V520_DRIFT_SAFE_REFUSAL")
+                need(after_code==200 and len(matches)==1 and matches[0].get("result")=="failed_rolled_back",
+                     "V520_DRIFT_LEGACY_HISTORY")
+                print("P01_V520_DRIFT_LEGACY_FALSE_RECOVERY_LABEL=OBSERVED",flush=True)
+            elif inject:
                 need(code=="INJECTED_AFTER_APPLY" and restored and after_j.get("result")=="failed_rolled_back",
                      "V520_HTTP_INJECTED_RECOVERY")
                 need(after_code==200 and len(matches)==1 and matches[0].get("result")=="failed_rolled_back",
                      "V520_HTTP_FAILURE_HISTORY")
                 print("P01_V520_HTTP_FAILURE_ROLLBACK_HISTORY=PASS",flush=True)
                 return
-            raise ValueError("V520_HTTP_NATIVE_INSTALL_FAILED")
-        need(not inject and status==200 and actual=="2.47.520" and saved and not atomic_pending
-             and after_j.get("result")=="success" and result.get("result",{}).get("updated") is True,
-             "V520_HTTP_INSTALL_RESULT")
-        require_api("update_check",{},csrf)
-        current=require_api("update_status")["status"]
-        rows=[x for x in current.get("history",[]) if x.get("operation_id")==op]
-        need(current["current_version"]=="2.47.520" and current["latest_version"]=="2.47.520"
-             and current["available"] is False and current["can_update"] is False
-             and current["notification_pending"] is False and current["credential_configured"] is True
-             and current["install_recovery"]["required"] is False and len(rows)==1
-             and rows[0].get("result")=="success","V520_HTTP_POST_UPDATE_HISTORY")
+            elif not drift_test:
+                raise ValueError("V520_HTTP_NATIVE_INSTALL_FAILED")
+        if not drift_test:
+            need(not inject and status==200 and actual=="2.47.520" and saved and not atomic_pending
+                 and after_j.get("result")=="success" and result.get("result",{}).get("updated") is True,
+                 "V520_HTTP_INSTALL_RESULT")
+            require_api("update_check",{},csrf)
+            current=require_api("update_status")["status"]
+            rows=[x for x in current.get("history",[]) if x.get("operation_id")==op]
+            need(current["current_version"]=="2.47.520" and current["latest_version"]=="2.47.520"
+                 and current["available"] is False and current["can_update"] is False
+                 and current["notification_pending"] is False and current["credential_configured"] is True
+                 and current["install_recovery"]["required"] is False and len(rows)==1
+                 and rows[0].get("result")=="success","V520_HTTP_POST_UPDATE_HISTORY")
+    if drift_test:
+        # Original authenticated HTTP worker is stopped. Reproduce a missing
+        # history row only in the disposable DB, then run the exact candidate's
+        # diagnostic readback without Private Read or a product upgrade claim.
+        with sqlite3.connect(dbs[0]) as db:
+            need(db.execute("DELETE FROM update_history WHERE operation_id=?",(op,)).rowcount==1,
+                 "V520_DIAGNOSTIC_HISTORY_FIXTURE")
+        for path,blob in V520_DIAGNOSTIC_FILES.items():
+            raw=shared.local_file(root/"diagnostic",Path(path).name)
+            need(build.git_blob(raw)==blob,"V520_DIAGNOSTIC_DRIFT")
+            (site/path).write_bytes(raw)
+        with run_server(auth=False):
+            login=require_api("login",{"password":pw})
+            need(isinstance(login.get("csrf"),str),"V520_DIAGNOSTIC_LOGIN")
+            fresh=require_api("update_status")["status"]
+            rows=[x for x in fresh.get("history",[]) if x.get("operation_id")==op]
+            need(len(rows)==1 and rows[0]["result"]=="failed_rolled_back"
+                 and rows[0]["failure_reason"]=="已安装源文件完整性不匹配"
+                 and rows[0]["recovery_state"]=="unverified"
+                 and "error" not in rows[0] and "atomic_stderr" not in rows[0],
+                 "V520_DIAGNOSTIC_HISTORY_READBACK")
+            again=require_api("update_status")["status"]
+            need(len([x for x in again.get("history",[]) if x.get("operation_id")==op])==1
+                 and business(),"V520_DIAGNOSTIC_IDEMPOTENCY")
+        print("P01_V520_DIAGNOSTIC_HTTP_HISTORY=PASS;CANDIDATE_SOURCE="+V520_DIAGNOSTIC_SOURCE+";CANDIDATE_TREE="+V520_DIAGNOSTIC_TREE,flush=True)
+        print("P01_V520_DRIFT_NEGATIVE=PASS;SITE_CAUSE=NOT_PROVEN;CANDIDATE_UPGRADE=NOT_RUN",flush=True)
+        return
     print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI="+("FPM_FCGI" if historical else "CLI_SERVER"),flush=True)
 
 def v520_http(root,req):
@@ -1072,13 +1148,15 @@ def v520_http(root,req):
     need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
          "V520_HTTP_CHANNEL_DRIFT")
     v520_http_case(root,req)
+    if v520_request(req)==V520_DRIFT:
+        return
     if v520_request(req)!=V520_HISTORY_FPM:
         v520_http_case(root,req,inject=True)
     print("P01_V520_HTTP_NATIVE_COMPLETE=PASS;CHANNEL_WRITES=0;PRODUCTION_WRITES=0",flush=True)
 
 
 def v520_remote(root,req):
-    if v520_request(req) in (V520_HTTP,V520_HISTORY_FPM):
+    if v520_request(req) in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT):
         return v520_http(root,req)
     v520_request(req)
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_INSPECT_REQUIRED")
@@ -1650,11 +1728,31 @@ exit(1);
     print(expected.decode(),flush=True)
 
 
+def reviewed_phase_identity():
+    path=stage()/"request.json"
+    if not path.is_file():return {}
+    req=shared.load(shared.local_file(path.parent,path.name))
+    q=req["review"]
+    if req["remote"]=="app01-v520-channel":
+        identity={k:q[k] for k in ("source","tree","integrated_source","channel_source","channel_tree")}
+        if q==V520_DRIFT:
+            identity.update(diagnostic_source=V520_DIAGNOSTIC_SOURCE,diagnostic_tree=V520_DIAGNOSTIC_TREE)
+        return identity
+    if isinstance(q,dict) and "target_sha" in q and "target_tree" in q:
+        return {"source":q["target_sha"],"tree":q["target_tree"]}
+    return {}
+
 if __name__=="__main__":
     os.umask(0o077)
+    phase=sys.argv[1]
     try:
-        {"admit":admit,"read-inputs":read_inputs,"inspect":inspect,"prove":prove,"retain":retain,"remote":remote,"legacy-apply":legacy_apply}[sys.argv[1]]()
+        {"admit":admit,"read-inputs":read_inputs,"inspect":inspect,"prove":prove,"retain":retain,"remote":remote,"legacy-apply":legacy_apply}[phase]()
     except (Exception,SystemExit) as exc:
         code=str(exc)
-        print("P01_REVIEWED_STOP="+(code if re.fullmatch(r"[A-Z0-9_]{1,100}",code) else "CONTROL_FAILURE"))
+        code=code if re.fullmatch(r"[A-Z0-9_]{1,100}",code) else "CONTROL_FAILURE"
+        print("P01_REVIEWED_STOP="+code)
+        try:emit_phase_receipt("reviewed-upgrade",phase,"FAIL",code,reviewed_phase_identity())
+        except Exception:print("VF_PHASE_RECEIPT_UNAVAILABLE",flush=True)
         raise SystemExit(1)
+    else:
+        emit_phase_receipt("reviewed-upgrade",phase,"PASS","COMPLETED",reviewed_phase_identity())

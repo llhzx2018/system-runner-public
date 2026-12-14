@@ -41,6 +41,7 @@ jobs:
           python3 -m py_compile scripts/p01-maintenance-release.py scripts/p01-reviewed-upgrade-proof.py
           python3 scripts/p01-maintenance-release.py --help >/dev/null
           python3 -B scripts/test_p01_maintenance_self_upgrade.py -v
+          python3 -B -m unittest tests.test_shared_test_result -v
           bash -n scripts/p01-maintenance-artifact-gate.sh
           bash -n scripts/p01-v516-bootstrap-gate.sh
           php -l scripts/p01-v516-legacy-client-read.php
