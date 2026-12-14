@@ -205,12 +205,53 @@ def exact_json(raw):
     return json.loads(raw, object_pairs_hook=pairs)
 
 
+# The historical runtime/asset exception remains pinned. Only an explicitly
+# bound bootstrap script revision may vary, and only in inspection.
+LEGACY_BOOTSTRAP_PATH = "scripts/p01_v516_repository_id_bootstrap.php"
+LEGACY_BOOTSTRAP_ANCHOR_BLOB = "a6282c94ac0e76f823521dfb5e7fc61ef4198dca"
+
+
+def is_v516_bootstrap_review(q):
+    if q == P01_V516_BOOTSTRAP_REVIEW:
+        return True
+    if not isinstance(q, dict) or set(q) != set(P01_V516_BOOTSTRAP_REVIEW) | {"bootstrap_script_blob"}:
+        return False
+    return (all(isinstance(q[k], str) and SHA1.fullmatch(q[k])
+                for k in ("target_sha", "target_tree", "bootstrap_script_blob"))
+            and all(q[k] == v for k, v in P01_V516_BOOTSTRAP_REVIEW.items()
+                    if k not in ("target_sha", "target_tree")))
+
+
+def verify_legacy_bootstrap_revision(root, q, inspect_only):
+    if not is_v516_bootstrap_review(q):
+        return
+    if not inspect_only:
+        die("legacy bootstrap requires inspection only")
+    anchor = P01_V516_BOOTSTRAP_REVIEW["target_sha"]
+    if git(root, "rev-parse", anchor + "^{tree}").decode().strip() != P01_V516_BOOTSTRAP_REVIEW["target_tree"]:
+        die("reviewed bootstrap anchor tree mismatch")
+    if git(root, "merge-base", anchor, q["target_sha"]).decode().strip() != anchor:
+        die("reviewed bootstrap revision ancestry mismatch")
+    delta = git(root, "diff", "--no-renames", "--name-status", anchor, q["target_sha"]).decode().strip()
+    if delta not in ("", "M\t" + LEGACY_BOOTSTRAP_PATH):
+        die("reviewed bootstrap revision outside exact script scope")
+    expected = q.get("bootstrap_script_blob", LEGACY_BOOTSTRAP_ANCHOR_BLOB)
+    for ref, pinned in ((anchor, LEGACY_BOOTSTRAP_ANCHOR_BLOB), (q["target_sha"], expected)):
+        entry = git(root, "ls-tree", ref, "--", LEGACY_BOOTSTRAP_PATH).decode().strip()
+        if entry != "100644 blob " + pinned + "\t" + LEGACY_BOOTSTRAP_PATH:
+            die("reviewed bootstrap script blob mismatch")
+    script = root / LEGACY_BOOTSTRAP_PATH
+    if script.is_symlink() or not script.is_file() or git_blob(script.read_bytes()) != expected:
+        die("reviewed bootstrap checked out bytes mismatch")
+
+
 def reviewed_inputs(path: Path) -> dict:
     q = exact_json(path.read_bytes())
-    if not isinstance(q, dict) or set(q) != {
+    fields = {
         "schema", "source_version", "version", "source", "source_tree",
         "target_sha", "target_tree", "release_id", "full", "update", "changes",
-    } or q["schema"] != "p01-reviewed-updater-self-upgrade/v1":
+    }
+    if not isinstance(q, dict) or set(q) not in (fields, fields | {"bootstrap_script_blob"}) or q["schema"] != "p01-reviewed-updater-self-upgrade/v1":
         die("invalid reviewed self-upgrade input fields")
     if not all(isinstance(q[k], str) and SEMVER.fullmatch(q[k]) for k in ("source_version", "version")):
         die("invalid reviewed version")
@@ -231,9 +272,9 @@ def reviewed_inputs(path: Path) -> dict:
     changes = q["changes"]
     if not isinstance(changes, dict) or not changes:
         die("reviewed updater path outside safety boundary")
-    if (q["target_sha"] == P01_V516_BOOTSTRAP_REVIEW["target_sha"] or
+    if ("bootstrap_script_blob" in q or q["target_sha"] == P01_V516_BOOTSTRAP_REVIEW["target_sha"] or
             "app/CoreUpdates/GitHubMajorReleaseMethods.php" in changes):
-        if q != P01_V516_BOOTSTRAP_REVIEW:
+        if not is_v516_bootstrap_review(q):
             die("reviewed legacy v516 bootstrap profile mismatch")
     elif not set(changes) <= SELF_UPGRADE_PATHS:
         die("reviewed updater path outside safety boundary")
@@ -339,6 +380,7 @@ def reviewed_source(args, q: dict, candidate: Path, candidate_all: dict[str, byt
     if (git(root, "show", q["source"] + ":VERSION").strip() != q["source_version"].encode()
             or (root / "VERSION").read_bytes().strip() != q["version"].encode()):
         die("reviewed root VERSION mismatch")
+    verify_legacy_bootstrap_revision(root, q, args.inspect_only)
     before, after = git_files(root, q["source"]), git_files(root, q["target_sha"])
     if set(candidate_all) != set(after) or any(git_blob(raw) != after[path]
                                                for path, raw in candidate_all.items()):
@@ -372,7 +414,7 @@ def reviewed_manifest_identity(q, inspect_only, manifest, old_schema, old_target
     prior_source = "ddd9d5dd0325772e2741d7a9e498b043e964c310"
     prior_tree = "e61ab637c067a8d061d166371af94c46f4424b6b"
     bridge = manifest.get("bridge")
-    if (inspect_only and q == P01_V516_BOOTSTRAP_REVIEW and common
+    if (inspect_only and is_v516_bootstrap_review(q) and common
             and manifest.get("source_tree") == prior_tree
             and manifest.get("source_version") == "2.47.515"
             and manifest.get("version") == "2.47.516"
@@ -402,7 +444,7 @@ def legacy_inspect_projection(q, inspect_only, baseline_all, source_files,
     # issued v516 FULL and Atomic target ledger. Retain that historical
     # absence ONLY in the exact legacy-bootstrap inspection. No packaging,
     # ordinary reviewed upgrade, or other source is admitted by this rule.
-    if not inspect_only or q != P01_V516_BOOTSTRAP_REVIEW:
+    if not inspect_only or not is_v516_bootstrap_review(q):
         return target_files
     names = sorted(set(before) | set(after))
     if len(names) != 494:
@@ -470,7 +512,7 @@ def validate_runtime_delta(q, source_files, target_files, before, after):
     if q["version"] != q["source_version"]:
         expected |= set(VERSION_PATHS)
     if delta != expected:
-        if q == P01_V516_BOOTSTRAP_REVIEW:
+        if is_v516_bootstrap_review(q):
             print("P01_REVIEWED_INSTALLED_DELTA=" + json.dumps(
                 installed_delta_receipt(q, source_files, target_files, before, after),
                 separators=(",", ":")), flush=True)
