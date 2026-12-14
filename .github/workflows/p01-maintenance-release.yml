@@ -10,6 +10,8 @@ on:
       - 'scripts/p01-maintenance-artifact-gate.sh'
       - 'scripts/p01-reviewed-upgrade-proof.py'
       - 'scripts/test_p01_maintenance_self_upgrade.py'
+      - 'scripts/p01-v516-bootstrap-gate.sh'
+      - 'scripts/p01-v516-legacy-client-read.php'
   workflow_dispatch:
   issue_comment:
     types: [created]
@@ -39,7 +41,8 @@ jobs:
           python3 -m py_compile scripts/p01-maintenance-release.py scripts/p01-reviewed-upgrade-proof.py
           python3 scripts/p01-maintenance-release.py --help >/dev/null
           python3 -B scripts/test_p01_maintenance_self_upgrade.py -v
-          bash -n scripts/p01-maintenance-artifact-gate.sh
+          bash -n scripts/p01-maintenance-artifact-gate.sh scripts/p01-v516-bootstrap-gate.sh
+          php -l scripts/p01-v516-legacy-client-read.php
           python3 - <<'PY'
           import hashlib, importlib.util
           from pathlib import Path
@@ -485,10 +488,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Exact owning client real remote verification, no fallback
-        if: always() && steps.inspect.outcome == 'success' && steps.runtime.outcome == 'success' && steps.admit.outputs.remote != 'none'
+        id: remote
+        if: always() && steps.inspect.outcome == 'success' && steps.runtime.outcome == 'success' && steps.admit.outputs.remote != 'none' && (steps.admit.outputs.remote != 'legacy-bootstrap' || steps.prove.outcome == 'success')
         env:
           GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         run: python3 -B -m scripts.p01-reviewed-upgrade-proof remote
+      - name: Apply exact verified official historical UPDATE without credentials
+        if: steps.admit.outputs.remote == 'legacy-bootstrap' && steps.remote.outcome == 'success'
+        run: python3 -B -m scripts.p01-reviewed-upgrade-proof legacy-apply
       - name: Erase transient private source, originals, fixtures and synthetic install
         if: always()
         shell: bash
