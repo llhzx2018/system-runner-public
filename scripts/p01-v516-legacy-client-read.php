@@ -152,7 +152,7 @@ try {
         ? $message
         : (preg_match('/\\bHTTP[ =:]*(401|403|404|429|5[0-9]{2})\\b/i', $message, $match)
             ? 'HTTP_' . $match[1] : 'P01_V516_REMOTE_UNCLASSIFIED');
-    fwrite(STDERR, "P01_V516_REMOTE_STOP=" . $safe . "\\n");
+    fwrite(STDERR, "P01_V516_REMOTE_STOP=" . $safe . "\n");
     $exitCode = 1;
 } finally {
     if ($destination !== '' && is_file($destination) && !is_link($destination)) {
