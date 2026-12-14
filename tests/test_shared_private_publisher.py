@@ -610,10 +610,10 @@ class ShardTree:
         raise AssertionError(path)
 
 
-def segmented_fixture(expected, encoded_source=None):
+def segmented_fixture(expected, encoded_source=None, project="APP01", version="2.47.519", asset_path=None):
     encoded_source = expected if encoded_source is None else encoded_source
-    q = dict(project="APP01", version="2.47.519")
-    asset_path = "private-hold/VF_Start_V2.47.519_UPDATE.zip"
+    q = dict(project=project, version=version)
+    asset_path = asset_path or "private-hold/VF_Start_V2.47.519_UPDATE.zip"
     a = dict(path=asset_path, blob=p.blob(expected), bytes=len(expected), sha256=p.sha(expected))
     shard_dir = asset_path[:-4] + ".base64"
     manifest_path = shard_dir + "/manifest.json"
@@ -632,7 +632,7 @@ def segmented_fixture(expected, encoded_source=None):
         inventory[path] = ("blob", "100644", digest, len(raw))
         blobs[digest] = raw
     manifest = dict(
-        schema=p.APP01_UPDATE_MANIFEST_SCHEMA, project="APP01", version=q["version"],
+        schema=p.APP01_UPDATE_MANIFEST_SCHEMA, project=q["project"], version=q["version"],
         asset_path=asset_path, encoding="base64", line_length=128, lines_per_chunk=1000,
         total_base64_chars=len(encoded), total_lines=len(lines), chunk_count=len(chunks),
         original_bytes=len(expected), original_sha256=p.sha(expected),
@@ -643,7 +643,7 @@ def segmented_fixture(expected, encoded_source=None):
     inventory[manifest_path] = ("blob", "100644", manifest_blob, len(manifest_raw))
     blobs[manifest_blob] = manifest_raw
     pointer = dict(
-        schema=p.APP01_UPDATE_POINTER_SCHEMA, project="APP01", version=q["version"],
+        schema=p.APP01_UPDATE_POINTER_SCHEMA, project=q["project"], version=q["version"],
         asset_path=asset_path, manifest=manifest_path, manifest_blob=manifest_blob,
         manifest_bytes=len(manifest_raw), manifest_sha256=p.sha(manifest_raw),
         encoding="base64", line_length=128, chunk_count=len(chunks),
@@ -663,7 +663,7 @@ def rewrite_segment_manifest(api, q, a, manifest_path, manifest):
     api.inventory[manifest_path] = ("blob", "100644", manifest_blob, len(manifest_raw))
     api.blobs[manifest_blob] = manifest_raw
     pointer = dict(
-        schema=p.APP01_UPDATE_POINTER_SCHEMA, project="APP01", version=q["version"],
+        schema=p.APP01_UPDATE_POINTER_SCHEMA, project=q["project"], version=q["version"],
         asset_path=a["path"], manifest=manifest_path, manifest_blob=manifest_blob,
         manifest_bytes=len(manifest_raw), manifest_sha256=p.sha(manifest_raw),
         encoding="base64", line_length=128, chunk_count=manifest["chunk_count"],
@@ -744,6 +744,34 @@ class SegmentedUpdateTests(unittest.TestCase):
         q, a, api, _, _ = segmented_fixture(invalid)
         with self.assertRaisesRegex(ValueError, "UPDATE_ZIP_INTEGRITY"):
             p.read_blob(api, "llhzx2018/app-start", "d" * 40, a, q)
+
+    def test_shared_zip_profiles_use_same_exact_original_reader(self):
+        original = self.valid_zip()
+        for project in ("APP01", "APP02", "APP03", "APP06", "APP08"):
+            version = "7.8.9"
+            for name in sorted(p.names(project, version)):
+                if not name.endswith(".zip"):
+                    continue
+                for parent in ("private-hold", "release-inputs/v" + version):
+                    path = parent + "/" + name
+                    q, a, api, manifest_path, manifest = segmented_fixture(
+                        original, project=project, version=version, asset_path=path)
+                    repo = p.profile(project)[0]
+                    with self.subTest(project=project, name=name, parent=parent):
+                        # The normal per-directory Git lookup returns the
+                        # pointer entry; the full inventory is fetched only
+                        # for segmented reconstruction.
+                        row = api.inventory[path]
+                        direct = dict(type=row[0], mode=row[1], sha=row[2], size=row[3])
+                        with patch.object(p, "tree_entry", return_value=direct):
+                            self.assertEqual(p.read_blob(api, repo, "d"*40, a, q), original)
+                            self.assertFalse(p.segmented_zip_scope("llhzx2018/other", a, q))
+                            self.assertFalse(p.segmented_zip_scope(repo, dict(a, path="private-hold/unknown.zip"), q))
+                            self.assertFalse(p.segmented_zip_scope(repo, dict(a, path="other/"+name), q))
+                        bad = dict(manifest, project="APP101")
+                        rewrite_segment_manifest(api, q, a, manifest_path, bad)
+                        with self.assertRaisesRegex(ValueError, "UPDATE_SHARD_MANIFEST_IDENTITY"):
+                            p.read_base64_shards(api, repo, api.inventory, a, q)
 
     def test_existing_raw_app01_update_blob_remains_supported(self):
         original = self.valid_zip()
