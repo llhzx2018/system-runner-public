@@ -443,6 +443,154 @@ echo "P01_ISSUED_V519_PERMANENT_SAME_VERSION=PASS\n";
     print("P01_ISSUED_CHANNEL_PREVIEW=PASS;STAGED_MANIFEST_REPLAY=YES;CHANNEL_WRITES=0")
 
 
+
+# APP02 consumer of the same reviewed-self-upgrade lane. No build, apply,
+# publisher, arbitrary source or extra credential-bearing product execution.
+APP02_ISSUED_REVIEW={
+    "schema":"app02-issued-channel/v1",
+    "source":"3ec5068c7f52e73915ee2d4f72434731b27aa408",
+    "tree":"e2e1375cb3580ab7dd3ad63f61a0036e4e73e017",
+    "channel_source":"c307cdda4781224c88b08cd655e869e1d6eb2ca9",
+    "channel_tree":"2085b2b09799183951ac438231da3650e2547859",
+    "mirror_source":"88f16f220586f8fce68c4bb09d2ec8ec53000157",
+    "mirror_tree":"1fbdc6021ef8423fab0855de3373fee37eea2173",
+}
+APP02_REPO="llhzx2018/app-library"
+APP02_CHANNEL="llhzx2018/system-updates"
+APP02_CHANNEL_BASE="1be3cf8fa4cbb5d5ed2da4d6b8999cc9e1d6a43f"
+APP02_LEGACY_BLOB="f2a58b354a680976c9dfb89e7a35d2383a2f1c8c"
+APP02_PERMANENT_BLOB="d2c5702142a67182826dbc4ae657b62c18d253eb"
+APP02_OLD_BLOB="e191fb428c57cf1bfd1768db98853869cd23208d"
+APP02_FULL={"id":747862273,"bytes":7389380,"sha256":"88dd21c77d7b1843fc756baa8d03ad4ad30b3b59e8ceb9414176428d7fb34307"}
+APP02_UPDATE={"id":879923229,"bytes":8512974,"sha256":"bca9a0ef6108db1d8c629add6cf8bf62924281ad2dbdb19d88c5fc5c698f4af1"}
+APP02_OLD_TRANSPORT={"GitHubClient.php":"1b695a293df491580fcaa0bf337f67d04378ae4b","UpdateCore.php":"77271cfc8ea0bbd79fe09c8bfcff95b77f6fd775","UpdateAdapter.php":"e10fd411a73d131362fa2f0e98261ae5b567a7de"}
+APP02_NEW_TRANSPORT={"GitHubClient.php":"d68c767338417ab17e7868aba6f8d3f288ed11f7","UpdateCore.php":"cd112977a40e9996470755b58f1fbb4cbf13c9aa","UpdateAdapter.php":"94b97a018d4266bf568e3963c8cc412b1d37d1ac","RepositoryIdentity.php":"07a30f845a70a53c1b1e9b19827f925392b6c542"}
+
+def app02_request(req):
+    need(set(req)=={"control","gov","owning","candidate_pr","remote","review"} and
+         req["remote"]=="app02-issued-channel" and req["candidate_pr"]==275 and
+         req["review"]==APP02_ISSUED_REVIEW,"APP02_EXACT_PROFILE")
+    return req["review"]
+
+def app02_read(root,req):
+    q=app02_request(req);api=shared.ReadOnly()
+    shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP02")
+    repo=shared.scope(api,"APP02")
+    shared.commit_tree(api,repo,q["source"],q["tree"])
+    pr=shared.get(api,repo,"/pulls/275")
+    need(pr.get("merged") is True and pr["head"]["sha"]==q["source"] and
+         shared.owner(pr["user"]) and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1332761996 and pr["base"]["ref"]=="main","APP02_MERGED_ORIGINAL")
+    need(shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"],"APP02_OWNING_CURRENT")
+    ch=shared.get(api,APP02_CHANNEL)
+    need(ch.get("id")==1334867234 and ch.get("full_name")==APP02_CHANNEL and ch.get("private") is True and ch.get("default_branch")=="main","APP02_CHANNEL_SCOPE")
+    shared.main_is(api,APP02_CHANNEL,APP02_CHANNEL_BASE)
+    for repository,number,rid,source,tree,paths in (
+        (APP02_CHANNEL,1013,1334867234,q["channel_source"],q["channel_tree"],{"projects/P02.json","projects/P02-PERMANENT.json"}),
+        (CONTROL,5032,shared.RID,q["mirror_source"],q["mirror_tree"],{"projects/P02.json"})):
+        pr=shared.get(api,repository,"/pulls/"+str(number))
+        need(pr["state"]=="open" and pr["draft"] is True and shared.owner(pr["user"]) and
+             pr["head"]["sha"]==source and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==rid and pr["base"]["ref"]=="main","APP02_CHANNEL_DRAFT")
+        shared.commit_tree(api,repository,source,tree)
+        changes=shared.get(api,repository,"/pulls/"+str(number)+"/files?per_page=100")
+        need(len(changes)==pr["changed_files"]==len(paths) and {x["filename"] for x in changes}==paths,"APP02_CHANNEL_DIFF")
+    for path,name,pin in (("projects/P02.json","app02-legacy.json",APP02_LEGACY_BLOB),
+                         ("projects/P02-PERMANENT.json","app02-permanent.json",APP02_PERMANENT_BLOB)):
+        raw,actual=shared.text_at(api,APP02_CHANNEL,q["channel_tree"],path)
+        need(actual==pin and build.git_blob(raw.encode())==pin,"APP02_CHANNEL_BLOB")
+        shared.write_private(root/name,raw.encode())
+    need(shared.text_at(api,CONTROL,q["mirror_tree"],"projects/P02.json")[1]==APP02_LEGACY_BLOB,"APP02_MIRROR_BLOB")
+    for version,source,tree,release,name,spec in (
+        ("2.5.131","f5dd7782e6fcae14a6ca04b8a263e1bee09f74e7","db05dd28e9068996d2f6e779a613338ee1281611",445383229,"VF_Library_V2.5.131_FULL.zip",APP02_FULL),
+        ("2.5.132",q["source"],q["tree"],481721274,"VF_Library_V2.5.132_UPDATE.zip",APP02_UPDATE)):
+        shared.tag_identity(api,repo,"v"+version,source)
+        if version=="2.5.131":shared.commit_tree(api,repo,source,tree)
+        rel=shared.get(api,repo,"/releases/"+str(release))
+        need(rel["id"]==release and rel["tag_name"]=="v"+version and rel["draft"] is False and rel["prerelease"] is False,"APP02_ISSUED_RELEASE")
+        rows=[x for x in rel["assets"] if x["name"]==name]
+        need(len(rows)==1,"APP02_ISSUED_ASSET")
+        shared.asset_receipt(rows[0],name,spec,spec["id"])
+        if version=="2.5.131":
+            shared.write_private(root/"app02-full.zip",shared.remote_bytes(api,repo,spec["id"],spec))
+    print("APP02_ISSUED_CHANNEL_INPUTS=PASS;WRITES=0",flush=True)
+
+def app02_extract(root,archive,spec,version,prefix,pins):
+    import zipfile,stat
+    raw=build.checked_archive(root/archive,spec)
+    import io
+    dest=root/version;dest.mkdir(mode=0o700)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names=z.infolist()
+        need(0<len(names)<=40000,"APP02_ARCHIVE_INVENTORY")
+        for name,pin in pins.items():
+            path=prefix+"app/CoreUpdates/"+name
+            rows=[i for i in names if i.filename==path]
+            need(len(rows)==1,"APP02_ARCHIVE_MEMBER")
+            i=rows[0]
+            need(not i.is_dir() and not i.flag_bits&1 and stat.S_IFMT(i.external_attr>>16) in (0,stat.S_IFREG) and 0<i.file_size<1024*1024,"APP02_ARCHIVE_FILE")
+            data=z.read(i)
+            need(len(data)==i.file_size and build.git_blob(data)==pin,"APP02_ISSUED_TRANSPORT_DRIFT")
+            shared.write_private(dest/name,data)
+    print("APP02_ISSUED_"+version+"_TRANSPORT=PASS",flush=True)
+
+def app02_inspect(root,req):
+    app02_request(req)
+    for name,pin in (("app02-legacy.json",APP02_LEGACY_BLOB),("app02-permanent.json",APP02_PERMANENT_BLOB)):
+        need(build.git_blob(shared.local_file(root,name))==pin,"APP02_STAGED_MANIFEST")
+    app02_extract(root,"app02-full.zip",APP02_FULL,"131","",APP02_OLD_TRANSPORT)
+    shared.write_private(root/"app02-inspected.json",json.dumps(req).encode())
+
+def app02_remote(root,req):
+    app02_request(req)
+    need(shared.load(shared.local_file(root,"app02-inspected.json"))==req,"APP02_INSPECT_REQUIRED")
+    for name,pin in APP02_OLD_TRANSPORT.items():
+        need(build.git_blob(shared.local_file(root/"131",name))==pin,"APP02_TRANSPORT_DRIFT")
+    issued_php(root,r'''
+function ok($v,$s){if(!$v)throw new RuntimeException($s);}
+try{
+require $argv[1]."/UpdateAdapter.php";require $argv[1]."/GitHubClient.php";require $argv[1]."/UpdateCore.php";
+$m=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
+$anon=new CoreUpdates\GitHubClient("");
+$live=$anon->fetchProjectManifest("llhzx2018/core-free-runner-public","P02.json","main");
+ok($live["target_version"]==="2.5.131"&&$live["from_versions"]===["2.5.130"],"APP02_LIVE_LEGACY_DRIFT");
+$stage=$anon->fetchProjectManifest("llhzx2018/core-free-runner-public","P02.json","88f16f220586f8fce68c4bb09d2ec8ec53000157");
+ok($stage===$m&&$m["repository"]==="llhzx2018/vf-library"&&$m["from_versions"]===["2.5.131"]&&$m["target_version"]==="2.5.132"&&!isset($m["identity_mode"]),"APP02_LEGACY_STAGED");
+$core=new CoreUpdates\UpdateCore("P02","APP");
+ok($core->check("2.5.131","2401",$m)["status"]==="AVAILABLE","APP02_LEGACY_AVAILABLE");
+ok($core->check("2.5.130","2401",$m)["status"]==="BLOCKED_SOURCE_VERSION","APP02_LEGACY_OLD_SOURCE");
+ok($core->check("2.5.131","2400",$m)["status"]==="BLOCKED_SCHEMA","APP02_LEGACY_SCHEMA");
+$c=new CoreUpdates\GitHubClient(getenv("VF_PRIVATE_READ_TOKEN"));
+$a=$c->downloadReleaseAsset($m["repository"],$m["release_tag"],$m["asset_name"],$argv[3]);
+ok($a["id"]===879923229&&$a["size"]===8512974&&$a["state"]==="uploaded","APP02_LEGACY_ASSET");
+ok($core->verifyPackage($argv[3],$m)["status"]==="VERIFIED","APP02_LEGACY_BYTES");
+echo "APP02_ISSUED_LEGACY_NATIVE_REMOTE_DOWNLOAD=PASS\n";
+}catch(Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:(preg_match('/HTTP ([0-9]{3})/',$m,$a)?"APP02_HTTP_".$a[1]:"APP02_LEGACY_REMOTE_FAILURE"))."\n";exit(1);}
+''',[root/"131",root/"app02-legacy.json",root/"app02-update.zip"],"APP02_ISSUED_LEGACY_NATIVE_REMOTE_DOWNLOAD=PASS",credential=True,timeout=300)
+    # The new client comes from the exact UPDATE just downloaded by the
+    # historical client, not another blob fetch or a re-created package.
+    app02_extract(root,"app02-update.zip",APP02_UPDATE,"132","payload/",APP02_NEW_TRANSPORT)
+    issued_php(root,r'''
+function ok($v,$s){if(!$v)throw new RuntimeException($s);}
+try{
+require $argv[1]."/UpdateAdapter.php";require $argv[1]."/GitHubClient.php";require $argv[1]."/UpdateCore.php";
+$m=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
+$c=CoreUpdates\GitHubClient::forPermanent(getenv("VF_PRIVATE_READ_TOKEN"),1334867234,1332761996);
+$a=$c->resolveRepository(1334867234,"llhzx2018/system-updates",true,"main");
+$b=$c->resolveRepository(1332761996,"llhzx2018/app-library",true,"main");
+ok($a["id"]===1334867234&&$b["id"]===1332761996,"APP02_PERMANENT_IDS");
+$core=new CoreUpdates\UpdateCore("P02","APP",1332761996,1334867234);
+ok($m["release_id"]===481721274&&$m["asset_id"]===879923229&&$m["release_product_commit"]==="3ec5068c7f52e73915ee2d4f72434731b27aa408"&&$m["release_product_tree"]==="e2e1375cb3580ab7dd3ad63f61a0036e4e73e017","APP02_PERMANENT_RELEASE");
+ok($core->check("2.5.131","2401",$m)["status"]==="AVAILABLE","APP02_PERMANENT_AVAILABLE");
+ok($core->check("2.5.132","2401",$m)["status"]==="UP_TO_DATE","APP02_PERMANENT_NO_REPEAT");
+ok($core->verifyPackage($argv[3],$m)["status"]==="VERIFIED","APP02_PERMANENT_BYTES");
+$bad=$m;$bad["repository_id"]=1332761748;
+ok($core->check("2.5.131","2401",$bad)["status"]==="BLOCKED_IDENTITY","APP02_PERMANENT_WRONG_ID");
+$bad=$m;unset($bad["identity_mode"]);
+ok($core->check("2.5.131","2401",$bad)["status"]==="BLOCKED_IDENTITY","APP02_PERMANENT_DOWNGRADE");
+echo "APP02_ISSUED_PERMANENT_STAGED_NATIVE_IDENTITY=PASS\n";
+}catch(Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:"APP02_PERMANENT_REMOTE_FAILURE")."\n";exit(1);}
+''',[root/"132",root/"app02-permanent.json",root/"app02-update.zip"],"APP02_ISSUED_PERMANENT_STAGED_NATIVE_IDENTITY=PASS",credential=True,timeout=180)
+    print("APP02_ISSUED_CHANNEL_PREVIEW=PASS;MAIN_CHANNEL_UNCHANGED",flush=True)
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -483,10 +631,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"]=="app02-issued-channel":
+        q=app02_request(request)
+        shared.write_private(root/"request.json",json.dumps(request).encode())
+        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+            f.write("source="+q["source"]+"\nremote=app02-issued-channel\n")
+        print("APP02_REVIEWED_REQUEST=PASS")
+        return
     if request["remote"]=="issued-channel":
         q=issued_request(request)
         shared.write_private(root/"request.json",json.dumps(request).encode())
@@ -514,6 +669,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app02-issued-channel":
+        return app02_read(root,req)
     if req["remote"]=="issued-channel":
         return issued_read(root,req)
     q=build.reviewed_inputs(root/"review.json")
@@ -614,6 +771,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app02-issued-channel":
+        return app02_inspect(root,req)
     if req["remote"]=="issued-channel":
         return issued_inspect(root,req)
     q=build.reviewed_inputs(root/"review.json")
@@ -843,6 +1002,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app02-issued-channel":
+        return app02_remote(root,req)
     if req["remote"]=="issued-channel":
         return issued_remote(root,req)
     q=inspected()
