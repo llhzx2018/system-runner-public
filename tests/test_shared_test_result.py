@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from shared_test_result import summarize_junit
+from shared_test_result import summarize_junit, phase_receipt
 
 class SharedTestResultTests(unittest.TestCase):
     def test_phpunit_named_assertion_without_values(self):
@@ -47,6 +47,17 @@ class SharedTestResultTests(unittest.TestCase):
     def test_bounded_failures(self):
         r = summarize_junit(b'<testsuite>' + b'<testcase name="x"><failure/></testcase>' * 50 + b'</testsuite>')
         self.assertEqual((r["failed"],len(r["failures"]),r["omitted_failures"]),(50,40,10))
+
+    def test_phase_receipt_exact_identity_and_fail_closed(self):
+        base=dict(lane="reviewed-upgrade",phase="remote",outcome="FAIL",reason="V520_HTTP_NATIVE_INSTALL_FAILED",
+                  run="123",control="a"*40,identity={"source":"b"*40,"tree":"c"*40})
+        r=phase_receipt(**base)
+        self.assertEqual(r["identity"],base["identity"])
+        self.assertEqual(r["outcome"],"FAIL")
+        for patch in ({"reason":"private/path/token"},{"identity":{"token":"d"*40}},
+                      {"identity":{"source":"not-a-commit"}},{"outcome":"PASS"},
+                      {"control":"a"*8},{"phase":"remote\nprivate"}):
+            with self.assertRaises(ValueError): phase_receipt(**{**base,**patch})
 
 if __name__ == "__main__":
     unittest.main()

@@ -83,3 +83,42 @@ def summarize_junit(data: bytes, *, known_names: frozenset[str] = frozenset()) -
     return {"status": "REPORT_OBSERVED" if cases else "REPORT_EMPTY",
             "cases": cases, "failed": failed, "skipped": skipped,
             "failures": failures, "omitted_failures": failed - len(failures)}
+
+
+# Existing Actions log/step-summary projection. Receipts describe only observed
+# phases; no receipt is an authorization or a replacement for machine evidence.
+def phase_receipt(*, lane, phase, outcome, reason, run, control, identity=None):
+    if (lane not in {"reviewed-upgrade", "shared-publisher"}
+            or not isinstance(phase,str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}",phase)
+            or outcome not in {"PASS","FAIL"}
+            or not isinstance(reason,str) or not re.fullmatch(r"[A-Z0-9_]{1,100}",reason)
+            or not isinstance(run,str) or not re.fullmatch(r"[1-9][0-9]{0,19}",run)
+            or not isinstance(control,str) or not re.fullmatch(r"[a-f0-9]{40}",control)):
+        raise ValueError("RECEIPT_FIELDS")
+    if (outcome=="PASS") != (reason=="COMPLETED"):
+        raise ValueError("RECEIPT_OUTCOME")
+    keys={"source","tree","integrated_source","integrated_tree","channel_source",
+          "channel_tree","hold","hold_tree","predecessor_source","predecessor_tree",
+          "diagnostic_source","diagnostic_tree"}
+    identity={} if identity is None else identity
+    if not isinstance(identity,dict) or any(k not in keys or not isinstance(v,str)
+            or not re.fullmatch(r"[a-f0-9]{40}",v) for k,v in identity.items()):
+        raise ValueError("RECEIPT_IDENTITY")
+    return {"lane":lane,"phase":phase,"outcome":outcome,"reason":reason,
+            "run":run,"control":control,"identity":dict(sorted(identity.items()))}
+
+def emit_phase_receipt(lane, phase, outcome, reason, identity=None):
+    import json,os
+    row=phase_receipt(lane=lane,phase=phase,outcome=outcome,reason=reason,
+                      run=os.environ["GITHUB_RUN_ID"],control=os.environ["GITHUB_SHA"],
+                      identity=identity)
+    raw=json.dumps(row,sort_keys=True,separators=(",",":"))
+    print("VF_PHASE_RECEIPT="+raw,flush=True)
+    summary=os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary,"a",encoding="utf-8") as out:
+                out.write("### Observed execution phase\n\n"+chr(96)*3+"json\n"+raw+"\n"+chr(96)*3+"\n")
+        except OSError:
+            # Log receipt is retained by Actions even if summary writing fails.
+            print("VF_PHASE_SUMMARY_UNAVAILABLE",flush=True)
