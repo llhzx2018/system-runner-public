@@ -48,9 +48,9 @@ P01_V516_BOOTSTRAP_PROFILE = {
     },
     "source": "ab49e83c4715cc9246c4333679fc5388e554cc98",
     "source_tree": "20820cabb6c018e7e2f34bfa04dcc7e604835de3",
-    "target_sha": "da7d71e2a02f861e6015da2edad4ba736f9e2a9d",
-    "target_tree": "caca31bb5870a29702882e3b6376ade8431eabda",
-    "bootstrap_script_blob": "81ac7bb17817013cc0029fd8ecfe1edc995fab37",
+    "target_sha": "fe8d2567b0bfae188f46274582c988848ff8a144",
+    "target_tree": "e5d85c880f2b7c4264d87a65d2e933843db64135",
+    "bootstrap_script_blob": "a6282c94ac0e76f823521dfb5e7fc61ef4198dca",
     "payload_source": "74d6109d3466755dc823cabba03bde6a843dc400",
     "payload_tree": "53d23192249f898c5e07eaeb469028c8ac986f2f",
     "old_blobs": {

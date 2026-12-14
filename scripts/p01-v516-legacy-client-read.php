@@ -54,8 +54,8 @@ try {
     $profile = is_string($profileRaw) ? json_decode($profileRaw, true, 512, JSON_THROW_ON_ERROR) : null;
     if (!is_array($profile)
         || ($profile['source_version'] ?? null) !== '2.47.516'
-        || ($profile['target_sha'] ?? null) !== 'da7d71e2a02f861e6015da2edad4ba736f9e2a9d'
-        || ($profile['target_tree'] ?? null) !== 'caca31bb5870a29702882e3b6376ade8431eabda') {
+        || ($profile['target_sha'] ?? null) !== 'fe8d2567b0bfae188f46274582c988848ff8a144'
+        || ($profile['target_tree'] ?? null) !== 'e5d85c880f2b7c4264d87a65d2e933843db64135') {
         p01v516_stop('PROFILE_IDENTITY_INVALID');
     }
 
