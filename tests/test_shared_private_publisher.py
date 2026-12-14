@@ -493,7 +493,7 @@ class PublishTests(unittest.TestCase):
             root=Path(d);self.setup_stage(root,q);api=Fake(q)
             self.setup_resume_draft(api,q)
             marker=p.resume_marker(api,q,root)
-            p.write_private(root/"resume.json",json.dumps(marker,sort_keys=True).encode())
+            self.assertEqual(marker["release_id"],480987570)
             p.resume_publish(api,q,root)
             self.assertEqual(sum(x==("POST","/releases") for x in api.mutations),0)
             self.assertEqual(sum(x==("POST","/git/refs") for x in api.mutations),1)
@@ -509,7 +509,7 @@ class PublishTests(unittest.TestCase):
             root=Path(d);self.setup_stage(root,q);api=Fake(q)
             self.setup_resume_draft(api,q,existing=(first,),tag=True)
             marker=p.resume_marker(api,q,root)
-            p.write_private(root/"resume.json",json.dumps(marker,sort_keys=True).encode())
+            self.assertEqual(marker["release_id"],480987570)
             p.resume_publish(api,q,root)
             self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),3)
             self.assertEqual([x["name"] for x in api.rel["assets"]].count(first),1)
@@ -522,7 +522,7 @@ class PublishTests(unittest.TestCase):
             root=Path(d);self.setup_stage(root,q);api=Fake(q)
             self.setup_resume_draft(api,q,existing=sorted(p.assets(q)),published=True,tag=True)
             marker=p.resume_marker(api,q,root)
-            p.write_private(root/"resume.json",json.dumps(marker,sort_keys=True).encode())
+            self.assertEqual(marker["release_id"],480987570)
             p.resume_publish(api,q,root)
             self.assertEqual(api.mutations,[])
             p.readback(api,q,root)
@@ -546,6 +546,32 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"ASSET_BYTES"):
                 p.resume_marker(api,q,root)
             self.assertEqual(api.mutations,[])
+
+    def test_resume_uses_exact_release_id_when_authenticated_list_hides_draft(self):
+        q=self.resume_request()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            api.empty_release_inventory_reads=4
+            marker=p.resume_marker(api,q,root)
+            self.assertEqual(marker["release_id"],480987570)
+            self.assertEqual(marker["assets"],{})
+            p.resume_publish(api,q,root)
+            self.assertEqual(sum(x==("POST","/releases") for x in api.mutations),0)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),4)
+            self.assertFalse(api.rel["draft"])
+            p.readback(api,q,root)
+
+    def test_sole_draft_unlisted_fallback_is_explicitly_opt_in(self):
+        q=req("APP07","0.1.5")
+        api=Fake(q)
+        api.rel=dict(id=42,tag_name="v0.1.5",target_commitish=q["source"],
+                     draft=True,prerelease=False,assets=[])
+        api.empty_release_inventory_reads=2
+        with self.assertRaisesRegex(ValueError,"DRAFT_UNIQUENESS"):
+            p.sole_draft(api,p.profile("APP07")[0],"v0.1.5",42,q["source"])
+        api.empty_release_inventory_reads=2
+        p.sole_draft(api,p.profile("APP07")[0],"v0.1.5",42,q["source"],allow_unlisted=True)
 
     def test_proof_job_is_not_zero_steps_or_wrong_run(self):
         q=req()
