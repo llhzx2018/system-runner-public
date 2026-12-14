@@ -512,13 +512,21 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
 
 
 def read_blob(api, repo, tree, a, q=None, emit=False):
-    # Direct Git blobs retain their established path and verification behavior.
-    # Fetch the complete tree only when a supported ZIP uses the shard pointer.
-    row = tree_entry(api, repo, tree, a["path"])
+    # Preserve the original APP01 tree/inventory checks. Other direct Git
+    # blobs keep the existing hierarchical lookup and regular-file check.
     legacy = (q is not None and q.get("project") == "APP01" and
               a["path"] == "private-hold/VF_Start_V" + q["version"] + "_UPDATE.zip")
     if legacy:
-        need(row["mode"] == "100644", "ORIGINAL_TREE_ENTRY")
+        inventory = tree_inventory(api, repo, tree)
+        entry = inventory.get(a["path"])
+        need(entry is not None and entry[0] == "blob" and entry[1] == "100644",
+             "ORIGINAL_TREE_ENTRY")
+        if entry[2] == a["blob"] and entry[3] == a["bytes"]:
+            raw = blob_data(api, repo, {"sha": entry[2], "size": entry[3]})
+            need(sha(raw) == a["sha256"], "ORIGINAL_SHA256")
+            return raw
+        return read_base64_shards(api, repo, inventory, a, q, emit)
+    row = tree_entry(api, repo, tree, a["path"])
     if (row["sha"] != a["blob"] or row["size"] != a["bytes"]) and segmented_zip_scope(repo, a, q):
         inventory = tree_inventory(api, repo, tree)
         need(inventory.get(a["path"]) == ("blob", row["mode"], row["sha"], row["size"]),
