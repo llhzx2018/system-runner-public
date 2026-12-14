@@ -314,6 +314,11 @@ VF_ATOMIC_TEST_FAIL_AFTER_APPLY=1 php "$SUCCESS_SITE/repair-v2.47.518.php" --run
 rc=$?
 set -e
 test "$rc" -ne 0 || fail V518_FAILURE_NOT_TRIGGERED
+# Nonzero alone is not proof that the injection reached source apply and rollback.
+grep -Fq "Atomic failed; source, config and database were restored: Injected failure after source apply." "$WORK/official-failed-apply.log" || fail V518_ROLLBACK_NOT_PROVEN
+php "$REPAIR" --verify-source="$SUCCESS_SITE" >"$WORK/official-restored-source.log" 2>&1 || fail V518_RESTORED_SOURCE_PREFLIGHT
+grep -Fq '"ok":true' "$WORK/official-restored-source.log" || fail V518_RESTORED_SOURCE_PREFLIGHT
+php -r '$r=include $argv[1]."/app/.runtime.php"; if(!is_array($r)||empty($r["data_dir"])||file_exists($r["data_dir"]."/updates/p01-atomic-transaction.json")) exit(1);' "$SUCCESS_SITE" || fail V518_ROLLBACK_JOURNAL_REMAINED
 test "$(tr -d '\r\n ' < "$SUCCESS_SITE/VERSION.txt")" = "2.47.516"
 verify_new_payload "$SUCCESS_SITE"
 verify_sentinel "$SUCCESS_SITE" "$SUCCESS_ID" "P01 v516 Bootstrap Sentinel"
