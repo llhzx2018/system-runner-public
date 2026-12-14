@@ -615,6 +615,190 @@ echo "APP02_ISSUED_PERMANENT_STAGED_NATIVE_IDENTITY=PASS\n";
 ''',[root/"132",root/"app02-permanent.json",root/"app02-update.zip"],"APP02_ISSUED_PERMANENT_STAGED_NATIVE_IDENTITY=PASS",credential=True,timeout=180)
     print("APP02_ISSUED_CHANNEL_PREVIEW=PASS;MAIN_CHANNEL_UNCHANGED",flush=True)
 
+
+# APP01 permanent-channel preview: exact v519 issued transport and v520
+# official UPDATE. Only the single staged manifest GET is redirected to its
+# immutable Draft commit inside this isolated witness; all other reads and
+# the unmodified client identity, download and provenance checks stay real.
+V520_CHANNEL = {
+    "schema": "p01-v520-permanent-channel/v1",
+    "source": "1cd1229765a3965d9578e2fd8b991c650b555a07",
+    "tree": "c8876c2a1a5472ac330edc3ebbbeb69b1c23cfb8",
+    "integrated_source": "a801a6e6293187e33e1a45c42d72c894bf33cd21",
+    "channel_source": "d3e15901ebca8351db47329a69de5d341f416cbd",
+    "channel_tree": "f5cb0975ad578d3607ba54b5b8cdae950e403e79",
+}
+V520_CHANNEL_BASE = "b53bfc0da9b4b8f0f50423e197ae50d1df5fb032"
+V520_CHANNEL_BLOB = "60e2dee77896e7a69fdedc16e6f150c4708f1d9c"
+V519_FULL = {"id":878999226,"bytes":1892346,
+             "sha256":"57948799941daf04c9fc7e2bba204801638b2149ae5cee72816b0b7439f6f676"}
+V520_UPDATE = {"id":880420388,"bytes":4096266,
+               "sha256":"3bf86c023a55d92591c98890b5eefb236d85744d829db2dd45b29af5b4399149"}
+V519_PERMANENT_TRANSPORT = {
+    "PermanentGitHubClient.php":"b7f4450dfd00eeb519b9691fd77a400e5fa3524d",
+    "PermanentGitHubTransport.php":"cb5664e51e8a6cdadcf9803572b98b086556de2f",
+    "RepositoryIdentity.php":"07a30f845a70a53c1b1e9b19827f925392b6c542",
+    "UpdateCore.php":"0225bc8ca6b0869c49f859641e3265eb1d553cd7",
+    "UpdateAdapter.php":"94b97a018d4266bf568e3963c8cc412b1d37d1ac",
+}
+
+def v520_request(req):
+    need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
+         and req["remote"]=="app01-v520-channel" and req["candidate_pr"]==1989
+         and req["review"]==V520_CHANNEL,"V520_EXACT_PROFILE")
+    return req["review"]
+
+def v520_channel_inputs(api, req):
+    q=v520_request(req)
+    shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP01")
+    repo=shared.scope(api,"APP01")
+    shared.main_identity(api,repo,{"project":"APP01","source":q["source"],"tree":q["tree"],
+        "integrated_source":q["integrated_source"],"integrated_tree":q["tree"]})
+    pr=shared.get(api,repo,"/pulls/1989")
+    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
+         and pr["head"]["sha"]==q["source"] and shared.owner(pr.get("user",{}))
+         and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1332761748
+         and pr["base"]["ref"]=="main","V520_OWNING_MERGE")
+    need(shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"]
+         and shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()=="2.47.520","V520_OWNING_CURRENT")
+    ch=ISSUED_CHANNEL_REPO
+    c=shared.get(api,ch)
+    need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
+         and c.get("default_branch")=="main","V520_CHANNEL_SCOPE")
+    shared.main_is(api,ch,V520_CHANNEL_BASE)
+    pr=shared.get(api,ch,"/pulls/1014")
+    need(pr.get("state")=="open" and pr.get("draft") is True and shared.owner(pr.get("user",{}))
+         and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1334867234
+         and pr["base"]["ref"]=="main" and pr["base"]["sha"]==V520_CHANNEL_BASE
+         and pr["head"]["sha"]==q["channel_source"],"V520_CHANNEL_DRAFT")
+    b=shared.commit_tree(api,ch,q["channel_source"],q["channel_tree"])
+    need([p["sha"] for p in b["parents"]]==[V520_CHANNEL_BASE],"V520_CHANNEL_PARENT")
+    base=shared.get(api,ch,"/git/commits/"+V520_CHANNEL_BASE)["tree"]["sha"]
+    a=shared.tree_inventory(api,ch,base)
+    b=shared.tree_inventory(api,ch,q["channel_tree"])
+    need({k for k in set(a)|set(b) if a.get(k)!=b.get(k)}=={"projects/P01-PERMANENT.json"},
+         "V520_CHANNEL_DIFF")
+    need(shared.text_at(api,ch,base,"projects/P01-PERMANENT.json")[1]==ISSUED_PERMANENT_BLOB
+         and shared.text_at(api,ch,q["channel_tree"],"projects/P01.json")[1]==ISSUED_LEGACY_BLOB,
+         "V520_CHANNEL_PRESERVE")
+    raw,actual=shared.text_at(api,ch,q["channel_tree"],"projects/P01-PERMANENT.json")
+    need(actual==V520_CHANNEL_BLOB and build.git_blob(raw.encode())==actual,"V520_CHANNEL_BLOB")
+    m=shared.load(raw)
+    expected={"schema_version":"1.0","project_id":"P01","component_id":"APP","enabled":True,
+        "current_version":"2.47.519","target_version":"2.47.520","from_versions":["2.47.519"],
+        "update_type":"ATOMIC","schema_from":"2026102201","schema_to":"2026102201",
+        "repository":PRODUCT,"release_tag":"v2.47.520","release_id":481889905,
+        "asset_id":880420388,"release_product_commit":q["source"],"release_product_tree":q["tree"],
+        "asset_name":"VF_Start_V2.47.520_UPDATE.zip","asset_bytes":4096266,
+        "asset_sha256":V520_UPDATE["sha256"],"identity_mode":"permanent-v1",
+        "channel_repository_id":1334867234,"repository_id":1332761748,
+        "backup_required":True,"rollback_supported":True}
+    need(all(type(m.get(k)) is type(v) and m[k]==v for k,v in expected.items()),"V520_MANIFEST_POLICY")
+    return raw
+
+def v520_read(root,req):
+    api=shared.ReadOnly()
+    raw=v520_channel_inputs(api,req)
+    shared.write_private(root/"v520-channel.json",raw.encode())
+    for version,source,tree,rid,name,spec in (
+        ("2.47.519",ISSUED_519["source"],ISSUED_519["tree"],481429158,"VF-Start-V2.47.519-FULL.zip",V519_FULL),
+        ("2.47.520",V520_CHANNEL["source"],V520_CHANNEL["tree"],481889905,"VF_Start_V2.47.520_UPDATE.zip",V520_UPDATE)):
+        shared.tag_identity(api,PRODUCT,"v"+version,source)
+        shared.commit_tree(api,PRODUCT,source,tree)
+        rel=shared.get(api,PRODUCT,"/releases/tags/v"+version)
+        need(rel.get("id")==rid and rel.get("tag_name")=="v"+version
+             and rel.get("draft") is False and rel.get("prerelease") is False,"V520_RELEASE")
+        rows=[r for r in rel.get("assets",[]) if r.get("name")==name]
+        need(len(rows)==1,"V520_ASSET_UNIQUE")
+        shared.asset_receipt(rows[0],name,spec,spec["id"])
+        if version=="2.47.519":
+            shared.write_private(root/"source-full.zip",shared.remote_bytes(api,PRODUCT,spec["id"],spec))
+    print("P01_V520_EXACT_CHANNEL_AND_RELEASE_INPUTS=PASS;WRITES=0")
+
+def v520_inspect(root,req):
+    v520_request(req)
+    need(build.git_blob(shared.local_file(root,"v520-channel.json"))==V520_CHANNEL_BLOB,"V520_CHANNEL_BLOB")
+    files=build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
+    need(files.get("VERSION.txt",b"").strip()==b"2.47.519","V519_FULL_VERSION")
+    transport=root/"v519-transport"
+    transport.mkdir(mode=0o700)
+    for name,blob in V519_PERMANENT_TRANSPORT.items():
+        raw=files.get("app/CoreUpdates/"+name)
+        need(raw is not None and build.git_blob(raw)==blob,"V519_TRANSPORT_BLOB")
+        shared.write_private(transport/name,raw)
+    shared.write_private(root/"v520-inspected.json",json.dumps(req).encode())
+    print("P01_V519_ISSUED_PERMANENT_TRANSPORT=PASS")
+
+def v520_remote(root,req):
+    v520_request(req)
+    need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_INSPECT_REQUIRED")
+    for name,blob in V519_PERMANENT_TRANSPORT.items():
+        need(build.git_blob(shared.local_file(root/"v519-transport",name))==blob,"V519_TRANSPORT_DRIFT")
+    need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
+         "V520_CHANNEL_DRIFT")
+    issued_php(root,r'''
+namespace CoreUpdates {
+    // Test-only routing: one exact manifest GET to an immutable Draft commit.
+    // No mocked response, no changed product code, no forged client state.
+    function curl_init($url=null) {
+        if (($GLOBALS["vf_v520_preview"]??false) &&
+            $url==="https://api.github.com/repositories/1334867234/contents/projects/P01-PERMANENT.json?ref=main") {
+            $GLOBALS["vf_v520_replays"]++;
+            if($GLOBALS["vf_v520_replays"]!==1)throw new \RuntimeException("V520_REPLAY_COUNT");
+            $url="https://api.github.com/repositories/1334867234/contents/projects/P01-PERMANENT.json?ref=d3e15901ebca8351db47329a69de5d341f416cbd";
+        }
+        return \curl_init($url);
+    }
+}
+namespace {
+function ok($v,$s){if(!$v)throw new \RuntimeException($s);}
+function denied($f,$code){try{$f();}catch(\RuntimeException $e){ok($e->getMessage()===$code,"V520_UNEXPECTED_DENIAL");return;}throw new \RuntimeException("V520_EXPECTED_DENIAL");}
+try{
+require $argv[1]."/PermanentGitHubClient.php";
+require $argv[1]."/UpdateCore.php";
+$m=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
+$token=getenv("VF_PRIVATE_READ_TOKEN");ok(is_string($token)&&$token!=="","V520_READ_TOKEN");
+$ch=1334867234;$prod=1332761748;$repo="llhzx2018/app-start";$channel="llhzx2018/system-updates";
+$live=CoreUpdates\PermanentGitHubClient::forPermanent($token,$ch,$prod);
+$baseline=$live->fetchProjectManifest($channel,"P01-PERMANENT.json","main");
+ok($baseline["target_version"]==="2.47.519"&&$baseline["asset_id"]===878999301,"V520_LIVE_BASELINE");
+denied(fn()=>$live->downloadManifestAsset($m,$prod,$repo,$argv[3]),"VERIFIED_CHANNEL_MANIFEST_REQUIRED");
+$client=CoreUpdates\PermanentGitHubClient::forPermanent($token,$ch,$prod);
+$GLOBALS["vf_v520_preview"]=true;$GLOBALS["vf_v520_replays"]=0;
+try{$offer=$client->fetchProjectManifest($channel,"P01-PERMANENT.json","main");}
+finally{$GLOBALS["vf_v520_preview"]=false;}
+ok($GLOBALS["vf_v520_replays"]===1&&$offer===$m,"V520_EXACT_STAGED_RESPONSE");
+$core=new CoreUpdates\UpdateCore("P01","APP",$prod,$ch);
+ok($core->check("2.47.519","2026102201",$offer)["status"]==="AVAILABLE","V520_AVAILABLE");
+foreach(["2.47.515","2.47.516","2.47.517","2.47.518"] as $v)
+    ok($core->check($v,"2026102201",$offer)["status"]==="BLOCKED_SOURCE_VERSION","V520_OLD_SOURCE");
+ok($core->check("2.47.519","2026102200",$offer)["status"]==="BLOCKED_SCHEMA","V520_SCHEMA");
+ok($core->check("2.47.520","2026102201",$offer)["status"]==="UP_TO_DATE","V520_NO_REPEAT");
+$bad=$offer;$bad["repository_id"]=1332761996;
+ok($core->check("2.47.519","2026102201",$bad)["status"]==="BLOCKED_IDENTITY","V520_WRONG_ID");
+$bad=$offer;unset($bad["identity_mode"]);
+ok($core->check("2.47.519","2026102201",$bad)["status"]==="BLOCKED_IDENTITY","V520_DOWNGRADE");
+$asset=$client->downloadManifestAsset($offer,$prod,$repo,$argv[3]);
+ok($asset["id"]===880420388&&$asset["size"]===4096266&&$asset["state"]==="uploaded","V520_ASSET");
+$client->assertVerifiedDownload($offer,$argv[3],$ch,$prod);
+ok($core->verifyPackage($argv[3],$offer)["status"]==="VERIFIED","V520_BYTES");
+$bad=$offer;$bad["asset_sha256"]=str_repeat("0",64);
+denied(fn()=>$client->assertVerifiedDownload($bad,$argv[3],$ch,$prod),"VERIFIED_RELEASE_DOWNLOAD_REQUIRED");
+$fresh=CoreUpdates\PermanentGitHubClient::forPermanent($token,$ch,$prod);
+denied(fn()=>$fresh->assertVerifiedDownload($offer,$argv[3],$ch,$prod),"VERIFIED_RELEASE_DOWNLOAD_REQUIRED");
+ok($fresh->fetchProjectManifest($channel,"P01-PERMANENT.json","main")===$baseline,"V520_LIVE_CHANNEL_CHANGED");
+echo "P01_V519_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
+}catch(\Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:"V520_REMOTE_FAILURE")."\n";exit(1);}
+}
+''',[root/"v519-transport",root/"v520-channel.json",root/"v520-update.zip"],
+        "P01_V519_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS",credential=True,timeout=300)
+    raw=build.checked_archive(root/"v520-update.zip",V520_UPDATE)
+    need(set(build.archive_files(raw))=={"repair-v2.47.520.php"},"V520_UPDATE_INVENTORY")
+    need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
+         "V520_CHANNEL_DRIFT")
+    print("P01_V520_CHANNEL_PREVIEW=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN")
+
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -655,10 +839,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"]=="app01-v520-channel":
+        q=v520_request(request)
+        shared.write_private(root/"request.json",json.dumps(request).encode())
+        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+            f.write("source="+q["integrated_source"]+"\nremote=app01-v520-channel\n")
+        print("P01_V520_REVIEWED_REQUEST=PASS")
+        return
     if request["remote"]=="app02-issued-channel":
         q=app02_request(request)
         shared.write_private(root/"request.json",json.dumps(request).encode())
@@ -693,6 +884,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app01-v520-channel":
+        return v520_read(root,req)
     if req["remote"]=="app02-issued-channel":
         return app02_read(root,req)
     if req["remote"]=="issued-channel":
@@ -795,6 +988,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app01-v520-channel":
+        return v520_inspect(root,req)
     if req["remote"]=="app02-issued-channel":
         return app02_inspect(root,req)
     if req["remote"]=="issued-channel":
@@ -1026,6 +1221,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app01-v520-channel":
+        return v520_remote(root,req)
     if req["remote"]=="app02-issued-channel":
         return app02_remote(root,req)
     if req["remote"]=="issued-channel":
