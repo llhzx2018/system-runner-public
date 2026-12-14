@@ -72,6 +72,26 @@ PY
   trap - RETURN
 }
 
+
+# v520 uses the existing DB and same Atomic transaction; no history is
+# manufactured for already-installed older versions. Check exact rows in a
+# fresh process after each real CLI execution. Other versions are unchanged.
+ssh_history_count() {
+  php -r '
+    $root=$argv[1];$rt=include $root."/app/.runtime.php";
+    $db=new PDO("sqlite:".$rt["db_file"],null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $rows=$db->query("SELECT * FROM update_history WHERE operation_id LIKE '\''ssh-%'\''")->fetchAll(PDO::FETCH_ASSOC);
+    if(count($rows)!==(int)$argv[2])exit(11);
+    foreach($rows as $row){
+      if(!preg_match("/^ssh-[0-9]{14}-[a-f0-9]{16}$/D",$row["operation_id"])
+        ||$row["package_id"]!=="vf-start"||$row["from_version"]!=="2.47.519"
+        ||$row["to_version"]!=="2.47.520"||$row["result"]!=="success"
+        ||$row["failure_stage"]!==""||$row["release_manifest_sha256"]!==""
+        ||$row["update_package_sha256"]!==""||strtotime($row["started_at"])===false
+        ||strtotime($row["completed_at"])<strtotime($row["started_at"]))exit(12);
+    }' "$1" "$2"
+}
+
 install_full "$FULL" "$WORK/target-full" 18511 "VF Start V$VERSION FULL Gate"
 test "$(tr -d '\r\n ' < "$WORK/target-full/VERSION.txt")" = "$VERSION"
 echo P01_CLEAN_FULL_INSTALL=PASS
@@ -101,6 +121,11 @@ cp "$REPAIR" "$WORK/upgrade/repair-v${VERSION}.php"
 php "$WORK/upgrade/repair-v${VERSION}.php" --run="$WORK/upgrade" | tee /tmp/p01-atomic-repeat.json
 grep -Fq '"already_current":true' /tmp/p01-atomic-repeat.json
 echo P01_ATOMIC_UPGRADE_AND_IDEMPOTENCY=PASS
+if [ "$VERSION" = "2.47.520" ] && [ "$SOURCE" = "2.47.519" ]; then
+  ssh_history_count "$WORK/upgrade" 1
+  ssh_history_count "$WORK/target-full" 0
+  echo P01_V520_SSH_HISTORY_IDEMPOTENT=PASS
+fi
 
 install_full "$REL/VF-Start-V${SOURCE}-FULL.zip" "$WORK/rollback" 18513 "VF Start V$SOURCE Rollback Source"
 cat >"$WORK/rollback/sentinel.php" <<'PHP'
@@ -124,6 +149,10 @@ test "$(tr -d '\r\n ' < "$WORK/rollback/VERSION.txt")" = "$SOURCE"
 (cd "$WORK/rollback" && php cli/verify.php) | grep -Fx 'VERIFY_PASS=YES'
 php -r 'require $argv[1]."/app/bootstrap.php"; $id=(int)trim(file_get_contents("/tmp/p01-rollback-id.txt")); $s=vf_db()->prepare("SELECT title FROM links WHERE id=?"); $s->execute([$id]); if($s->fetchColumn()!=="Rollback Sentinel Link") exit(1); echo "ROLLBACK_SENTINEL_PRESERVED\n";' "$WORK/rollback"
 echo P01_ATOMIC_ROLLBACK=PASS
+if [ "$VERSION" = "2.47.520" ] && [ "$SOURCE" = "2.47.519" ]; then
+  ssh_history_count "$WORK/rollback" 0
+  echo P01_V520_SSH_HISTORY_ROLLBACK=PASS
+fi
 
 unzip -p "$FULL" VERSION.txt | tr -d '\r\n ' | grep -Fx "$VERSION"
 if [ "$MODE" = "legacy-bridge" ]; then
@@ -189,6 +218,24 @@ PY
   check_existing_auth "$WORK/rollback" 18522 "ReleaseGate!18513" "Rollback Sentinel Link"
   echo P01_SELF_UPGRADE_AUTH_AND_PRIVATE_DATA=PASS
 
+
+  if [ "$VERSION" = "2.47.520" ] && [ "$SOURCE" = "2.47.519" ]; then
+    # Real history INSERT failure must fail the Atomic transaction, not leave
+    # the target version installed with an unrecorded/false success.
+    php -r '$r=include $argv[1]."/app/.runtime.php";$p=new PDO("sqlite:".$r["db_file"]);$p->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);$p->exec("CREATE TRIGGER deny_test_ssh_history BEFORE INSERT ON update_history BEGIN SELECT RAISE(ABORT, '\''history failure fixture'\''); END");' "$WORK/rollback"
+    cp "$REPAIR" "$WORK/rollback/repair-v$VERSION.php"
+    set +e
+    php "$WORK/rollback/repair-v$VERSION.php" --run="$WORK/rollback" >"$WORK/history-failure.log" 2>&1
+    history_rc=$?
+    set -e
+    test "$history_rc" -ne 0
+    grep -Fq "history failure fixture" "$WORK/history-failure.log"
+    test "$(tr -d '\r\n ' < "$WORK/rollback/VERSION.txt")" = "$SOURCE"
+    php "$REPAIR" --verify-source="$WORK/rollback" | grep -Fq '"ok":true'
+    ssh_history_count "$WORK/rollback" 0
+    php -r '$r=include $argv[1]."/app/.runtime.php";$p=new PDO("sqlite:".$r["db_file"]);$p->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);$p->exec("DROP TRIGGER deny_test_ssh_history");' "$WORK/rollback"
+    echo P01_V520_SSH_HISTORY_WRITE_FAILURE_ROLLBACK=PASS
+  fi
   cp "$REPAIR" "$WORK/rollback/repair-v$VERSION.php"
   set +e
   VF_ATOMIC_TEST_HARD_EXIT_AFTER_APPLY=1 php "$WORK/rollback/repair-v$VERSION.php" --run="$WORK/rollback" >"$WORK/interruption.out" 2>"$WORK/interruption.err"
@@ -220,4 +267,8 @@ PY
   ' "$WORK/rollback"
   check_existing_auth "$WORK/rollback" 18523 "ReleaseGate!18513" "Rollback Sentinel Link"
   echo P01_SELF_UPGRADE_INTERRUPTED_RECOVERY=PASS
+  if [ "$VERSION" = "2.47.520" ] && [ "$SOURCE" = "2.47.519" ]; then
+    ssh_history_count "$WORK/rollback" 1
+    echo P01_V520_SSH_HISTORY_INTERRUPTED_RECOVERY=PASS
+  fi
 fi

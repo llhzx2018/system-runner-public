@@ -654,6 +654,15 @@ def prove():
     if q["version"]==q["source_version"]:
         print("P01_BUILD_DEFERRED=VERSION_NOT_ADVANCED")
         return
+    if build.is_v520_history_review(q):
+        for argv, marker in (
+            (["php","-l","src/app/UpdateManager.php"],"No syntax errors detected"),
+            (["php","tests/unit/p01_update_ssh_history_contract.php"],"P01_STANDALONE_ATOMIC_HISTORY_CONTRACT=PASS"),
+            (["node","tests/unit/update_release_notes_progressive_native.cjs"],"P01_UPDATE_HISTORY_NO_EMPTY_COLUMN_NATIVE=PASS"),
+        ):
+            result=command(argv,cwd=CANDIDATE,timeout=90)
+            need(marker.encode() in result,"P01_V520_SCOPED_TEST")
+        print("P01_V520_SCOPED_UNIT_AND_UI=PASS")
     target=CANDIDATE
     out=root/"built"
     run_build(q,target,out)
@@ -672,6 +681,8 @@ def prove():
     required={"P01_CLEAN_FULL_INSTALL=PASS","P01_ATOMIC_UPGRADE_AND_IDEMPOTENCY=PASS",
               "P01_ATOMIC_ROLLBACK=PASS","P01_SELF_UPGRADE_AUTH_AND_PRIVATE_DATA=PASS",
               "P01_SELF_UPGRADE_RECOVERY_POINT=PASS","P01_SELF_UPGRADE_INTERRUPTED_RECOVERY=PASS"}
+    if build.is_v520_history_review(q):
+        required |= {"P01_V520_SSH_HISTORY_IDEMPOTENT=PASS","P01_V520_SSH_HISTORY_ROLLBACK=PASS","P01_V520_SSH_HISTORY_INTERRUPTED_RECOVERY=PASS","P01_V520_SSH_HISTORY_WRITE_FAILURE_ROLLBACK=PASS"}
     need(result.returncode==0 and required<=markers,"P01_REAL_ATOMIC_GATE")
     need(local_git(CANDIDATE,"rev-parse","HEAD")==req["review"]["target_sha"] and
          not local_git(CANDIDATE,"status","--porcelain"),"PRODUCT_SOURCE_CHANGED")
