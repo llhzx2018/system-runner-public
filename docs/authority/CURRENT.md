@@ -110,12 +110,18 @@ this lane is not a generic authorization for arbitrary product code.
 
 
 The existing reviewed-self-upgrade entry also admits the exact APP01 already-issued `issued-channel` profile: merged #1988, original v518 FULL/v519 UPDATE and frozen SYS02 #1001 plus dependent stage3. Only digest-pinned issued v518 transport receives existing Private Read; the actual installed client's verified original download and exact unactivated staged Manifest response are replayed into the same disposable site's native check/prepare/install and fresh v519 permanent same-version check. The live main channel is not changed, no caller-supplied arbitrary executable/ref, no build or issuance. Existing v516 proof remains separate and unchanged.
+The same reviewed-self-upgrade entry admits the fixed APP02 `app02-issued-channel` consumer (merged #275; SYS02 #1013 and SYS03 #5032 exact Drafts). Reuse the existing registered Private Read and common issued-archive reader. Extract only Git-blob-pinned transport classes from official v2.5.131 FULL and the actual historical client's downloaded v2.5.132 UPDATE. Verify staged dual manifests, numeric IDs, source/asset identity, old-source/schema and downgrade rejection, and same-version no-repeat. No candidate build, product apply, alternate credential, live channel mutation, or claim of live permanent main fetch before activation. Existing APP01 profiles remain unchanged.
+
+The existing APP01 reviewed self-upgrade builder admits the exact v520 history maintenance scope, including its pinned existing update history display path and updater helper. Standalone CLI Atomic records the actual successful transition in the existing update history inside the existing rollback boundary after verification; the ordinary native online library call does not create a duplicate SSH row. No fabricated online package hashes, no historical backfill, no extra schema, and no change to permanent transport or any previous issued package. Exact source, original v519 predecessor, scoped PHP/UI tests, real Atomic history/idempotency/rollback/interruption and history-write-failure proof remain mandatory. This is a read-only build/test with the existing encrypted original handoff, not release or channel authorization.
 
 Identity is exact-main by default: original Source/Tree must equal current
 main HEAD/Tree. The separately approved integrated-original mode binds
 Original Source/Tree and Integrated Main Source/Tree independently. Original
 Source must be a real ancestor of Integrated Main; the complete recursive Git
-tree inventory must be non-truncated; every changed path must match the
+tree inventory must be non-truncated. APP01 normal Merge Commit may bind a distinct
+Integrated Main commit with the exact same Git Tree and zero inventory delta,
+only after the same actual ancestor, main and complete inventory checks. No
+nonempty diff exception is added. Every changed path must match the
 project's reviewed non-product-file allowlist as an addition only. APP01's
 initial allowlist contains only .github/workflows/vf-native-update.yml.
 VERSION, product source, owning Authority, deletions, renames, mode changes,

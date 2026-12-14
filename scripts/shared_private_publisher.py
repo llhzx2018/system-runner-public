@@ -306,6 +306,12 @@ def main_identity(api, repo, q):
     integrated = tree_inventory(api, repo, integrated_tree)
     changed = sorted(path for path in set(original) | set(integrated)
                      if original.get(path) != integrated.get(path))
+    # APP01 normal merge: the original tested commit is a proven ancestor
+    # and the entire immutable Tree is exactly identical. No diff allowance
+    # is widened; all nonempty diffs retain the existing strict gate.
+    if q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"]:
+        need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
+        return
     if any(path in INTEGRATION_PROTECTED_PATHS for path in changed):
         raise ValueError("INTEGRATION_VERSION_DRIFT")
     if any(path.startswith(INTEGRATION_PROTECTED_PREFIXES) for path in changed):

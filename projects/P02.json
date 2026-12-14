@@ -3,23 +3,23 @@
   "project_id": "P02",
   "component_id": "APP",
   "enabled": true,
-  "current_version": "2.5.130",
-  "target_version": "2.5.131",
+  "current_version": "2.5.131",
+  "target_version": "2.5.132",
   "update_type": "ATOMIC",
   "from_versions": [
-    "2.5.130"
+    "2.5.131"
   ],
   "schema_from": "2401",
   "schema_to": "2401",
   "repository": "llhzx2018/vf-library",
-  "release_tag": "v2.5.131",
-  "release_id": 445383229,
-  "product_identity": "f5dd7782e6fcae14a6ca04b8a263e1bee09f74e7",
-  "asset_name": "VF_Library_V2.5.131_UPDATE.zip",
-  "asset_bytes": 7342838,
-  "asset_sha256": "615528b88efb8ba85243d51e4f0f40f5e40b8d95e7b7abba7592395d07df73e7",
+  "release_tag": "v2.5.132",
+  "release_id": 481721274,
+  "product_identity": "3ec5068c7f52e73915ee2d4f72434731b27aa408",
+  "asset_name": "VF_Library_V2.5.132_UPDATE.zip",
+  "asset_bytes": 8512974,
+  "asset_sha256": "bca9a0ef6108db1d8c629add6cf8bf62924281ad2dbdb19d88c5fc5c698f4af1",
   "backup_required": true,
   "rollback_supported": true,
-  "released_at": "2026-11-14T15:16:47Z",
-  "notes": "P02 · VF Library V2.5.131 W1/W2 正式发行。唯一支持已验证的 V2.5.130 / Schema 2401 → V2.5.131 / Schema 2401 Atomic v1 直接升级，不执行数据 Schema 迁移。正式 FULL/UPDATE/ATOMIC/SOURCE/repair 等 8 份资产、SHA-256、远端下载回读 PASS；独立 Runner 从官方 2.5.130 FULL 执行真实 2.5.131 UPDATE、浏览器操作、备份、文章/Scratch/私有附件保护与失败回滚 PASS。私有依赖侧载为两阶段受控可恢复安装，不宣称物理断电级整体事务原子性。未验证旧版不得直升，现有站点禁止 FULL 覆盖。Release/更新频道不等于 Production，Owner 自行手工升级验收。"
+  "released_at": "2026-12-14T13:52:34Z",
+  "notes": "APP02 v2.5.131→v2.5.132 历史客户端过渡。保留旧客户端固定仓名及 Legacy 清单格式，唯一允许已验收的 v2.5.131 / Schema 2401 原地 ATOMIC 升级。正式发行八份原包远端字节反验 PASS；W2 依赖前置暂存、备份、业务数据、Scratch、附件、授权保留和失败恢复已验收。v2.5.132 独立读取 P02-PERMANENT.json；旧来源不得直升。正式激活需独立授权。"
 }

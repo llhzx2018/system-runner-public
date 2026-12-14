@@ -452,6 +452,7 @@ jobs:
         run: python3 -B -m scripts.p01-reviewed-upgrade-proof read-inputs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         id: candidate
+        if: steps.admit.outputs.remote != 'app02-issued-channel'
         with:
           repository: llhzx2018/app-start
           ref: ${{ steps.admit.outputs.source }}
@@ -473,6 +474,7 @@ jobs:
           php -m | grep -Fx pdo_sqlite
           php -m | grep -Fx curl
       - name: Real historical FULL, exact reviewed updater build and transaction recovery
+        if: steps.admit.outputs.remote != 'app02-issued-channel'
         id: prove
         run: python3 -B -m scripts.p01-reviewed-upgrade-proof prove
       - name: Encrypt only the exact successfully tested originals

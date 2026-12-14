@@ -161,12 +161,12 @@ jobs:
     permissions:
       contents: read
     env:
-      P12_V014_SOURCE: '608fd487dce7427384061eb7032840317d0d2b5f'
-      P12_V014_TREE: '5b3337b23163378b8d24ac5803c121e5648450c8'
-      P12_V014_PRODUCT_SOURCE_SHA: 'a58346e9dd958f3ab2769d72d9693f65585a8373'
-      P12_V014_PRODUCT_TREE_SHA: 'b94866fc6ef1b1bde55187d89bda78fbf65cb026'
-      P12_V014_ORIGINAL_SOURCE: 'd30b924925156ad1767757c0602d266ea579b86e'
-      P12_V014_ORIGINAL_TREE: 'c32f10c4b3960bd5aae24317842dee784211520e'
+      P12_V014_SOURCE: '8edaa5414c5e8d110a0ebaa28020bf31e5277c17'
+      P12_V014_TREE: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
+      P12_V014_PRODUCT_SOURCE_SHA: '8edaa5414c5e8d110a0ebaa28020bf31e5277c17'
+      P12_V014_PRODUCT_TREE_SHA: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
+      P12_V014_ORIGINAL_SOURCE: '443e883a6e6b65c2bdf14982d8a4386c3dd7df81'
+      P12_V014_ORIGINAL_TREE: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
       P12_V014_PHASE: VERIFY
     steps:
       # Initialize paths only after a runner exists; runner context is not legal
@@ -257,7 +257,7 @@ jobs:
                            (e["P12_V014_ORIGINAL_SOURCE"],e["P12_V014_ORIGINAL_TREE"])):
               record=json.loads(get("/git/commits/"+sha))
               assert record["sha"]==sha and record["tree"]["sha"]==tree
-          pr=json.loads(get("/pulls/179"))
+          pr=json.loads(get("/pulls/206"))
           assert pr["merged"] is True and pr["merge_commit_sha"]==e["P12_V014_PRODUCT_SOURCE_SHA"]
           assert pr["head"]["sha"]==e["P12_V014_ORIGINAL_SOURCE"] and pr["head"]["repo"]["id"]==1467167002
           old=get("/releases/assets/826975145","application/octet-stream")
@@ -271,7 +271,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: llhzx2018/app-doc
-          ref: 608fd487dce7427384061eb7032840317d0d2b5f
+          ref: 8edaa5414c5e8d110a0ebaa28020bf31e5277c17
           path: .vf-app08-control
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           fetch-depth: 128
@@ -280,7 +280,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: llhzx2018/app-doc
-          ref: a58346e9dd958f3ab2769d72d9693f65585a8373
+          ref: 8edaa5414c5e8d110a0ebaa28020bf31e5277c17
           path: .vf-app08-product
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           fetch-depth: 1
@@ -300,14 +300,11 @@ jobs:
           import os,subprocess
           e=os.environ
           d=subprocess.check_output(["git","-C",e["P12_V014_CONTROL_SOURCE"],"diff","--name-status","--no-renames",e["P12_V014_PRODUCT_SOURCE_SHA"],e["P12_V014_SOURCE"]],text=True)
-          allowed={"scripts/p12-v014-final-package-control.sh",".github/workflows/p12-v014-final-package.yml",
-                   "scripts/p12-v014-old-client-fixture.php","scripts/p12-v014-atomic-from-full.py",
-                   "docs/releases/APP08_v0.1.4_RELEASE_NOTES.md","docs/releases/APP08_v0.1.4_CHANGELOG.md"}
-          assert {line[2:] for line in d.splitlines() if line.startswith("A\t")}==allowed and len(d.splitlines())==len(allowed)
+          assert e["P12_V014_SOURCE"]==e["P12_V014_PRODUCT_SOURCE_SHA"] and e["P12_V014_TREE"]==e["P12_V014_PRODUCT_TREE_SHA"]==e["P12_V014_ORIGINAL_TREE"] and not d
           print("P12_V014_PUBLIC_EXACT_SOURCE_AND_CONTROL_DIFF=PASS")
           PY
           bash -n "$P12_V014_CONTROL_SOURCE/scripts/p12-v014-final-package-control.sh"
-          test "$(git -C "$P12_V014_CONTROL_SOURCE" hash-object scripts/p12-v014-final-package-control.sh)" = 07261f2cd32a8ce6e8a2547e199c74235d443534
+          test "$(git -C "$P12_V014_CONTROL_SOURCE" hash-object scripts/p12-v014-final-package-control.sh)" = b199e050f18839d41307688f67cc3a98a0fe80ad
       - name: Checkout pinned common retained-original reader
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -320,7 +317,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
-          EXPECTED_ASSETS: '[{"path":"private-hold/CHANGELOG.md","blob":"d80308f410ddaadc7d893ea9587d5516d88522e9","bytes":550,"sha256":"bd40cb2833a69d44e527d7655d8d2730cdef5d4d82a9010224df5c3686499428"},{"path":"private-hold/RELEASE_NOTES.md","blob":"fbd1f6fc70aa2de5a33c4fd8f4c60cf9bbde7a2a","bytes":859,"sha256":"52495f1042186fb86e04746cb885d92ba1ff4d9e310a58bbc47b3647665d0aaa"},{"path":"private-hold/SHA256SUMS.txt","blob":"97728853466656992280e1d0aaf34545379f6a61","bytes":179,"sha256":"e03c484438e8fa7be961a6e26c274a7ddec36ff5fca197cd2589e7d8c7d1abe6"},{"path":"private-hold/VF_Doc_V0.1.4_FULL.zip","blob":"e050c23c5bb26ffa2343251698dae699428bbaa9","bytes":8300881,"sha256":"45c64b5769defa9d85fa7a56e61d4e278e3068b2377883dfde2c513d561bb541"},{"path":"private-hold/provenance.json","blob":"819331d615477ef829d756f112e1e0695be25aae","bytes":1939,"sha256":"4560b19d4ee886b6e49fa7e7dba53437b0cd1488fe687de097474e7b55d8ec4f"},{"path":"private-hold/vf-doc-0.1.4-atomic.zip","blob":"b94051f93e2d4165fe0975a2fe8994e2fe4ccb30","bytes":186580,"sha256":"a459fe6780ba43dbdef020fbd8e2e7f99d4629be6102971c2c43c37c10aa67c2"}]'
+          EXPECTED_ASSETS: '[{"path":"private-hold/CHANGELOG.md","blob":"d80308f410ddaadc7d893ea9587d5516d88522e9","bytes":550,"sha256":"bd40cb2833a69d44e527d7655d8d2730cdef5d4d82a9010224df5c3686499428"},{"path":"private-hold/RELEASE_NOTES.md","blob":"fbd1f6fc70aa2de5a33c4fd8f4c60cf9bbde7a2a","bytes":859,"sha256":"52495f1042186fb86e04746cb885d92ba1ff4d9e310a58bbc47b3647665d0aaa"},{"path":"private-hold/SHA256SUMS.txt","blob":"36dc3c6112d6b6e836f84731f0c14b29ca342454","bytes":179,"sha256":"03dc4c2625b9dc44577c6b52d4893ebc98865d145fadc53b5b608e3e61448249"},{"path":"private-hold/VF_Doc_V0.1.4_FULL.zip","blob":"b907da402a2402bf14f7a5f17a546c83054b3bf8","bytes":8300648,"sha256":"91a8f9b0bb7fc4b7ad26303ad6ed64b0fc7f53adfcacf3ef357174101fe7a0ac"},{"path":"private-hold/provenance.json","blob":"9f97bae7980a2cf51ce42451d7c4964ac4104f33","bytes":1939,"sha256":"dd711ee0c98812ece171ea922f35a72df60b99537485f745d7187e936b40bd10"},{"path":"private-hold/vf-doc-0.1.4-atomic.zip","blob":"957f8f0c32956aab97eceb7110775a87c55ce97e","bytes":186517,"sha256":"9dd023ca96cc8b295d0296c96544f62a9af24ae72a6fffd1effb10a30327a981"}]'
         run: |
           set -Eeuo pipefail
           set +x
@@ -337,9 +334,9 @@ jobs:
           repo="llhzx2018/app-doc"
           source=e["P12_V014_SOURCE"]
           tree=e["P12_V014_TREE"]
-          hold="7a8e48edb1c9fd2ad47cfa0905a39b7b44040216"
-          ht="b78eb315e931307fe18987e19032f5477db6e68e"
-          ref="/git/ref/heads/private-hold/app08-v0.1.4-run-49276816488"
+          hold="adc417e9803117633f556210eb144161200b130c"
+          ht="5fb8b11b8da43513afb68f39e7faefaa2fb137ab"
+          ref="/git/ref/heads/private-hold/app08-v0.1.4-run-49324838208"
           api=common.ReadOnly()
           assert common.scope(api,"APP08")==repo
           common.main_is(api,repo,source)
@@ -370,7 +367,7 @@ jobs:
               print("P12_V014_PRIVATE_HOLD_REMOTE_ASSET=PASS;NAME="+dest.name+";BYTES="+str(a["bytes"])+";SHA256="+a["sha256"],flush=True)
           assert len(expected)==97 and {p:v for p,v in inv.items() if p.startswith("private-hold/")}==expected
           proof=json.loads((art/"provenance.json").read_bytes())
-          assert proof["source"]==source and proof["tree"]==tree and proof["build"]["run_id"]==49276816488 and proof["build"]["build_count"]==1
+          assert proof["source"]==source and proof["tree"]==tree and proof["build"]["run_id"]==49324838208 and proof["build"]["build_count"]==1
           assert common.get(api,repo,ref)["object"]["sha"]==hold
           common.main_is(api,repo,source)
           print("P12_V014_SIX_ORIGINAL_REMOTE_BYTES=PASS;MEMBERS=97;BUILDS=1",flush=True)
@@ -455,8 +452,8 @@ jobs:
       - name: Verify retained FULL delivery structure against current Public Authority
         shell: bash
         env:
-          P12_V014_SOURCE: a58346e9dd958f3ab2769d72d9693f65585a8373
-          P12_V014_TREE: b94866fc6ef1b1bde55187d89bda78fbf65cb026
+          P12_V014_SOURCE: 8edaa5414c5e8d110a0ebaa28020bf31e5277c17
+          P12_V014_TREE: 5cfc096d7fae886ba90d0cc93625a76cace1c661
         run: |
           set -Eeuo pipefail
           set +x
@@ -536,10 +533,10 @@ jobs:
           bash "$P12_V014_CONTROL_SOURCE/scripts/p12-v014-final-package-control.sh" > "$work/verify.log" 2>&1
           rc=$?
           set -e
-          grep -E '^P12_V014_(APPROVED_PUBLIC_CMS_LANE|SHARED_LOCK|PHP_84_TOOLCHAIN|RETAINED_PACKAGE_IDENTITY|SQLITE_MIGRATION_AND_OWNER|SEED_DATA_AND_BACKUP|NEW_DATA_ADMIN_TOKEN_CONFIG_ASSET|OLD_DATA_ADMIN_TOKEN_CONFIG_ASSET|SIGKILL137_INDEPENDENT_ROLLBACK|AFTER_RENAME_FAULT_ROLLBACK|ORIGINAL_PHP_CLIENT_ATOMIC_COMMITTED|OFFICIAL_V013_TO_V014_SQLITE_BACKUP_ROLLBACK_ATOMIC|MACHINE_RECEIPT)=PASS$' "$work/verify.log" || true
+          grep -E '^P12_V014_(APPROVED_PUBLIC_CMS_LANE|SHARED_LOCK|PHP_84_TOOLCHAIN|RETAINED_PACKAGE_IDENTITY|SQLITE_MIGRATION_AND_OWNER|SEED_DATA_AND_BACKUP|NEW_DATA_ADMIN_TOKEN_CONFIG_ASSET|OLD_DATA_ADMIN_TOKEN_CONFIG_ASSET|SIGKILL137_INDEPENDENT_ROLLBACK|HARD_STOP_ACTIVE_JOURNAL|AFTER_RENAME_FAULT_ROLLBACK|ORIGINAL_PHP_CLIENT_ATOMIC_COMMITTED|OFFICIAL_V013_TO_V014_SQLITE_BACKUP_ROLLBACK_ATOMIC|MACHINE_RECEIPT)=PASS$' "$work/verify.log" || true
           if test "$rc" -ne 0; then
             # Emit only fixed reviewed fixture markers; never emit private log lines.
-            grep -oE 'P12_V014_(POSIX_KILL|SIGKILL_NOT_TRIGGERED|EXACT_PRIVATE_DATA_PRESERVATION|TOKEN_PRESERVED|INTERRUPTED_RESCUE|ROLLBACK_VERSION|SITE_BOOTSTRAP|OLD_BEFORE_APPLY|PRESERVED_VERSION|READ_RECEIPT|ATOMIC_COMMITTED|TARGET_VERSION|APPLY_MODE|ATTACHMENT_EXISTS)=FAIL' "$work/verify.log" | sort -u || true
+            grep -oE 'P12_V014_(FAULT_ACTUALLY_CAUGHT|FAULT_WAS_NOT_INJECTED|FAULT_ROLLBACK|HARD_STOP_ACTIVE_JOURNAL|POSIX_KILL|SIGKILL_NOT_TRIGGERED|EXACT_PRIVATE_DATA_PRESERVATION|TOKEN_PRESERVED|INTERRUPTED_RESCUE|ROLLBACK_VERSION|SITE_BOOTSTRAP|OLD_BEFORE_APPLY|PRESERVED_VERSION|READ_RECEIPT|ATOMIC_COMMITTED|TARGET_VERSION|APPLY_MODE|ATTACHMENT_EXISTS)=FAIL' "$work/verify.log" | sort -u || true
             if grep -Eq 'Killed[[:space:]]' "$work/verify.log"; then echo P12_V014_KILL_SIGNAL_OBSERVED; fi
             echo "P12_V014_PUBLIC_VERIFY_STOP_EXIT=$rc"
             exit "$rc"
