@@ -280,7 +280,7 @@ class IntegratedIdentityTests(unittest.TestCase):
         before = dict(path=path, type="blob", mode="100644",
                       sha="ebe92c92d8f30ffcf378a603d89a1c6a91ca9627", size=1666)
         after = dict(path=path, type="blob", mode="100644",
-                     sha="477c1a6042830b4594c21862dfda0939aca5da6b", size=70498)
+                     sha="3fc99372fccfcfdb5e6c07979007e414b8fa62d7", size=70540)
         api.after = api.before + [after]
         api.before = api.before + [before]
         return q, api
@@ -292,7 +292,7 @@ class IntegratedIdentityTests(unittest.TestCase):
     def test_app02_rejects_unreviewed_before_or_after_identity(self):
         for side, field, value in (
             ("before", "sha", "a"*40), ("after", "sha", "b"*40),
-            ("before", "size", 1667), ("after", "size", 70499),
+            ("before", "size", 1667), ("after", "size", 70541),
             ("before", "mode", "100755"), ("after", "mode", "120000"),
         ):
             with self.subTest(side=side, field=field):
