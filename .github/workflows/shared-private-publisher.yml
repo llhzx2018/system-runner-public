@@ -78,17 +78,17 @@ jobs:
           GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         run: python3 -B -m scripts.shared_private_publisher hold-readback
       - name: Read-only verify approved Private originals and owning identity
-        if: steps.admission.outputs.mode == 'verify' || steps.admission.outputs.mode == 'issue'
+        if: steps.admission.outputs.mode == 'verify' || steps.admission.outputs.mode == 'issue' || steps.admission.outputs.mode == 'resume'
         env:
           GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         run: python3 -B -m scripts.shared_private_publisher verify
       - name: Recheck live GOV and owning identity before issuance
-        if: steps.admission.outputs.mode == 'issue'
+        if: steps.admission.outputs.mode == 'issue' || steps.admission.outputs.mode == 'resume'
         env:
           GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         run: python3 -B -m scripts.shared_private_publisher authority-recheck
       - name: Recheck live Owner GO and trusted main immediately before write
-        if: steps.admission.outputs.mode == 'issue'
+        if: steps.admission.outputs.mode == 'issue' || steps.admission.outputs.mode == 'resume'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B -m scripts.shared_private_publisher recheck
@@ -97,8 +97,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
         run: python3 -B -m scripts.shared_private_publisher issue
+      - name: Resume only the exact Owner-authorized pre-existing Draft
+        if: steps.admission.outputs.mode == 'resume'
+        env:
+          GH_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
+        run: python3 -B -m scripts.shared_private_publisher resume
       - name: Independently re-download all official remote assets read-only
-        if: steps.admission.outputs.mode == 'issue'
+        if: steps.admission.outputs.mode == 'issue' || steps.admission.outputs.mode == 'resume'
         env:
           GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         run: python3 -B -m scripts.shared_private_publisher readback
