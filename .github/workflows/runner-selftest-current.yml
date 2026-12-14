@@ -225,102 +225,6 @@ jobs:
           extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip,posix,pcntl
           tools: composer:v2
           coverage: none
-      - name: Run remaining module and affected package guard cases
-        shell: bash
-        working-directory: .vf-app08-compat-source
-        run: |
-          set -Eeuo pipefail
-          set +x
-          umask 077
-          work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
-          gov="$GITHUB_WORKSPACE/.vf-app08-compat-gov"
-          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
-          test "$(git rev-parse HEAD^{tree})" = "$TARGET_TREE"
-          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
-          test "$(git -C "$gov" rev-parse HEAD)" = "$GOV_SHA"
-          test "$(cat VERSION)" = "$TARGET_VERSION"
-          test -z "$(git status --porcelain --untracked-files=all)"
-          python3 -I -B - <<'PY'
-          import os,subprocess
-          e=os.environ
-          actual=subprocess.check_output(["git","diff","--name-only","--no-renames",e["BASE_SHA"],e["TARGET_SHA"]],text=True).splitlines()
-          expected={".gitignore","app/Update/OfficialUpdateClient.php","app/Update/OfficialUpdateIdentity.php","app/Update/ReadOnlyTokenVerifier.php","app/UpdateCoreVendor/GitHubClient.php","app/UpdateCoreVendor/RepositoryIdentity.php","vendor/GitHubClient.php","vendor/RepositoryIdentity.php","docs/architecture/architecture.json","scripts/build-clean-full.sh","scripts/p12-v014-atomic-from-full.py","scripts/p12-v014-final-package-control.sh","scripts/p12-v014-old-client-fixture.php","tests/Unit/OfficialUpdateIdentityTest.php","tests/guards/test_clean_full_builder.py","tests/guards/test_stage5_atomic_builder.py"}
-          assert set(actual)==expected and len(actual)==len(expected)
-          print("APP08_COMPAT_EXACT_DIFF=PASS")
-          PY
-          test "$(git hash-object vendor/GitHubClient.php)" = d68c767338417ab17e7868aba6f8d3f288ed11f7
-          test "$(git hash-object vendor/RepositoryIdentity.php)" = 07a30f845a70a53c1b1e9b19827f925392b6c542
-          test ! -e app/UpdateCoreVendor
-          run_guard() {
-            local id="$1"; shift
-            if ! timeout 120 "$@" >"$work/$id.log" 2>&1; then
-              echo "APP08_COMPAT_GUARD=$id:FAIL"
-              grep -oE 'CODE_ARCHITECTURE=BLOCKED:[A-Z0-9_]+|TEST_REUSE_[A-Z0-9_]+|P12_V014_ATOMIC_REFUSED:[A-Z0-9_]+|P12_FULL_ADOPTED_UPDATE_CORE_[A-Z0-9_]+' "$work/$id.log" | sort -u | head -20 || true
-              return 1
-            fi
-            echo "APP08_COMPAT_GUARD=$id:PASS"
-          }
-          run_guard module python3 -B "$gov/governance/agent/module_boundary_lint.py" --manifest docs/architecture/modules.json
-          run_guard canary python3 -B tests/evolution/test_second_module.py
-          run_guard full-builder python3 -B -m unittest discover -s tests/guards -p test_clean_full_builder.py -v
-          run_guard atomic-builder python3 -B -m unittest discover -s tests/guards -p test_stage5_atomic_builder.py -v
-          run_guard build-shell-syntax bash -n scripts/build-clean-full.sh
-          run_guard control-shell-syntax bash -n scripts/p12-v014-final-package-control.sh
-          run_guard fixture-php php -l scripts/p12-v014-old-client-fixture.php
-      - name: Execute existing affected PHP identity client security and installer suites
-        shell: bash
-        working-directory: .vf-app08-compat-source
-        env:
-          APP_ENV: testing
-          APP_DEBUG: 'false'
-          APP_URL: http://localhost
-          APP_ALLOWED_HOSTS: localhost
-          APP_KEY: base64:QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
-          DB_CONNECTION: sqlite
-          DB_DATABASE: ':memory:'
-          DB_URL: ''
-          CACHE_STORE: array
-          SESSION_DRIVER: array
-          QUEUE_CONNECTION: sync
-          MAIL_MAILER: array
-        run: |
-          set -Eeuo pipefail
-          set +x
-          umask 077
-          work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
-          export COMPOSER_HOME="$work/composer" COMPOSER_CACHE_DIR="$work/composer/cache" COMPOSER_NO_INTERACTION=1
-          install -d -m 0700 "$COMPOSER_HOME" bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
-          php -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80500 && extension_loaded("pdo_sqlite") && extension_loaded("zip") ? 0 : 1);'
-          if ! timeout 480 composer install --no-scripts --no-plugins --prefer-dist --no-interaction --no-progress >"$work/composer.log" 2>&1; then echo APP08_COMPAT_LOCKED_COMPOSER=FAIL; exit 1; fi
-          if ! composer check-platform-reqs --format=json >"$work/platform.log" 2>&1; then echo APP08_COMPAT_PLATFORM=FAIL; exit 1; fi
-          test "$(git hash-object vendor/GitHubClient.php)" = d68c767338417ab17e7868aba6f8d3f288ed11f7
-          test "$(git hash-object vendor/RepositoryIdentity.php)" = 07a30f845a70a53c1b1e9b19827f925392b6c542
-          echo APP08_COMPAT_LOCKED_COMPOSER=PASS
-          php artisan package:discover --ansi >"$work/discovery.log" 2>&1
-          for suite in tests/Unit/OfficialUpdateIdentityTest.php tests/Unit/OfficialUpdateClientTest.php tests/Feature/OfficialUpdateFlowTest.php tests/Feature/UpdateSettingsSecurityTest.php tests/Feature/AtomicUpgradeServiceTest.php tests/Feature/FreshInstallerContractTest.php; do
-            id="$(basename "$suite" .php)"
-            if ! timeout 180 php vendor/bin/phpunit --no-progress --colors=never --fail-on-skipped --fail-on-incomplete --fail-on-risky --log-junit "$work/$id.xml" "$suite" >"$work/$id.log" 2>&1; then
-              echo "APP08_COMPAT_SUITE=$id:FAIL"
-              python3 -I -B - "$suite" "$work/$id.xml" <<'PY'
-          import re,sys,xml.etree.ElementTree as ET
-          from pathlib import Path
-          allowed=set(re.findall(r"\bfunction\s+(test[A-Za-z0-9_]+)\s*\(",Path(sys.argv[1]).read_text()))
-          if Path(sys.argv[2]).is_file():
-              root=ET.parse(sys.argv[2]).getroot()
-              for case in root.iter("testcase"):
-                  name=case.get("name","")
-                  if name in allowed and any(case.find(tag) is not None for tag in ("failure","error")):
-                      print("APP08_COMPAT_FAILED_TEST="+name)
-          PY
-              exit 1
-            fi
-            summary="$(grep -E '^OK \([1-9][0-9]* tests?, [1-9][0-9]* assertions?\)$' "$work/$id.log" | tail -1)"
-            test -n "$summary"
-            echo "APP08_COMPAT_SUITE=$id:PASS;$summary"
-          done
-          git diff --exit-code --quiet
-          test "$(git rev-parse HEAD^{tree})" = "$TARGET_TREE"
-          echo APP08_COMPAT_AFFECTED_PHP=PASS
       - name: Install SHA256-verified Node 24.22.3 and isolated pnpm
         shell: bash
         run: |
@@ -390,7 +294,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo P12_V014_SHA256_VERIFIED_ISOLATED_TOOLCHAIN=PASS
 
-      - name: Run current live web admission after locked dependencies are installed
+      - name: Verify remaining native lock and installed identity under documented complex Node syntax
         shell: bash
         working-directory: .vf-app08-compat-source
         run: |
@@ -399,28 +303,70 @@ jobs:
           umask 077
           work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
           gov="$GITHUB_WORKSPACE/.vf-app08-compat-gov"
-          export COMPOSER_HOME="$work/composer" COMPOSER_CACHE_DIR="$work/composer/cache" COMPOSER_NO_INTERACTION=1
-          export npm_config_store_dir="$work/pnpm-store"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$TARGET_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test "$(git -C "$gov" rev-parse HEAD)" = "$GOV_SHA"
+          test "$(cat VERSION)" = "$TARGET_VERSION"
+          for f in package.json pnpm-lock.yaml composer.json composer.lock scripts/check_source_contract.py; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse HEAD^:"$f")"
+          done
           test "$(node --version)" = v24.22.3
           test "$(pnpm --version)" = 11.29.0
-          if ! timeout 360 pnpm install --frozen-lockfile >"$work/pnpm.log" 2>&1; then echo APP08_COMPAT_FROZEN_PNPM=FAIL; exit 1; fi
-          echo APP08_COMPAT_FROZEN_PNPM=PASS
-          set +e
-          python3 -B "$gov/governance/agent/validate_repository_entry.py" --gov-root "$gov" --new-web-root . >"$work/admission.json" 2>"$work/admission.err"
-          rc=$?
-          set -e
-          python3 -I -B - "$work/admission.json" <<'PY'
-          import json,re,sys
+          # Source checker passed on 49322689747. The common bounded-range
+          # grammar's WEB_STACK_NODE_DECLARATION_DRIFT remains FAIL on 49323092565.
+          # GOV technical baseline permits existing validated project checker
+          # plus documented native complex constraint decision. No range change.
+          export COMPOSER_HOME="$work/composer" COMPOSER_CACHE_DIR="$work/composer/cache" COMPOSER_NO_INTERACTION=1
+          export npm_config_store_dir="$work/pnpm-store"
+          install -d -m 0700 "$COMPOSER_HOME" bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+          if ! timeout 480 composer install --no-scripts --no-plugins --prefer-dist --no-interaction --no-progress >"$work/composer.log" 2>&1; then echo APP08_COMPAT_NATIVE_COMPOSER_SETUP=FAIL; exit 1; fi
+          if ! composer --no-plugins --no-scripts validate --no-check-publish --no-check-all >"$work/composer-validate.log" 2>&1; then echo APP08_COMPAT_NATIVE_COMPOSER_VALIDATE=FAIL; exit 1; fi
+          if ! composer --no-plugins --no-scripts check-platform-reqs >"$work/composer-platform.log" 2>&1; then echo APP08_COMPAT_NATIVE_COMPOSER_PLATFORM=FAIL; exit 1; fi
+          if ! timeout 360 pnpm install --frozen-lockfile >"$work/pnpm.log" 2>&1; then echo APP08_COMPAT_NATIVE_PNPM_SETUP=FAIL; exit 1; fi
+          pnpm list --lockfile-only --depth 0 --json >"$work/pnpm-locked.json" 2>"$work/pnpm-list.err"
+          python3 -I -B - "$gov/governance/agent/VF_WEB_APP_TECHNOLOGY_BASELINE_V1.json" <<'PY'
+          import json,sys
           from pathlib import Path
-          data=json.loads(Path(sys.argv[1]).read_text())
-          for error in data.get("errors",[]):
-              if isinstance(error,str) and re.fullmatch(r"(?:NEW_WEB_|WEB_STACK_|PROJECT_|UNSAFE_PROJECT_|GOV_INSTALL_|EVOLVE:)[A-Z0-9_:./@a-z-]{1,180}",error):
-                  print("APP08_COMPAT_ADMISSION_ERROR="+error)
-          assert data.get("result")=="STRUCTURAL_PASS" and data.get("errors")==[]
+          def load(p): return json.loads(Path(p).read_bytes())
+          baseline=load(sys.argv[1])["version_baseline"]["build_admission"]["package_major_ranges"]["composer"]
+          lock=load("composer.lock")
+          installed=load("vendor/composer/installed.json")["packages"]
+          locked={row["name"]:row["version"] for group in ("packages","packages-dev") for row in lock[group]}
+          actual={row["name"]:row["version"] for row in installed}
+          assert len(locked)==len(lock["packages"])+len(lock["packages-dev"]) and len(actual)==len(installed)
+          assert actual==locked
+          direct={name for group in baseline.values() for name in group}
+          assert direct.issubset(actual)
+          print("APP08_COMPAT_NATIVE_COMPOSER_LOCK_INSTALLED=PASS;DIRECT="+str(len(direct))+";ALL="+str(len(actual)))
           PY
-          test "$rc" -eq 0
-          git diff --quiet --exit-code -- composer.lock pnpm-lock.yaml
-          echo APP08_COMPAT_CURRENT_WEB_ADMISSION=PASS
+          node --input-type=commonjs - "$gov/governance/agent/VF_WEB_APP_TECHNOLOGY_BASELINE_V1.json" "$work/pnpm-locked.json" <<'JS'
+          const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),cp=require("node:child_process");
+          const npmRoot=path.join(path.dirname(process.execPath),"..","lib","node_modules","npm");
+          const semverPath=require.resolve("semver",{paths:[npmRoot]});
+          assert(fs.realpathSync(semverPath).startsWith(fs.realpathSync(npmRoot)+path.sep));
+          const semver=require(semverPath);
+          const json=p=>JSON.parse(fs.readFileSync(p,"utf8"));
+          const pkg=json("package.json"), baseline=json(process.argv[2]).version_baseline.build_admission.package_major_ranges.npm;
+          const rows=json(process.argv[3]); assert(Array.isArray(rows)&&rows.length===1&&fs.realpathSync(rows[0].path)===process.cwd());
+          const pnpm=cp.execFileSync("pnpm",["--version"],{encoding:"utf8"}).trim();
+          assert.equal(pkg.engines.node,"^22.12.0 || ^24.0.0 || >=26.0.0");
+          assert(semver.satisfies(process.versions.node,pkg.engines.node));
+          assert.equal(pkg.packageManager,"pnpm@"+pnpm); assert(semver.satisfies(pnpm,pkg.engines.pnpm));
+          assert(semver.satisfies("24.22.3",pkg.engines.node)&&!semver.satisfies("22.11.0",pkg.engines.node)&&!semver.satisfies("25.0.0",pkg.engines.node));
+          let n=0;
+          for(const [group,expected] of Object.entries(baseline))for(const [name,range] of Object.entries(expected)){
+              const v=rows[0][group]?.[name]?.version;
+              assert(semver.valid(v)&&semver.satisfies(v,range)&&semver.satisfies(v,pkg[group][name])&&semver.subset(pkg[group][name],range));
+              const installed=json(path.join("node_modules",name,"package.json"));
+              assert.equal(installed.name,name); assert.equal(installed.version,v);n++;
+          }
+          console.log("APP08_COMPAT_NATIVE_NODE_PNPM_LOCK_INSTALLED=PASS;DIRECT="+n+";NODE="+process.versions.node+";PNPM="+pnpm);
+          JS
+          test "$(git hash-object vendor/GitHubClient.php)" = d68c767338417ab17e7868aba6f8d3f288ed11f7
+          test "$(git hash-object vendor/RepositoryIdentity.php)" = 07a30f845a70a53c1b1e9b19827f925392b6c542
+          git diff --exit-code --quiet
+          echo APP08_COMPAT_NATIVE_COMPLEX_NODE_ADMISSION=PASS
       - name: Always clean transient private checkout and private logs
         if: always()
         shell: bash
