@@ -50,11 +50,11 @@ INTEGRATION_DIFF_ALLOWLIST = {
     "APP01": frozenset({".github/workflows/vf-native-update.yml"}),
 }
 # APP02 adopted its existing maintenance workflow, not a new file.  Admit
-# only the exact reviewed before/after regular Git blobs from APP02 #276/#277/#278/#279/#280.
+# only the exact reviewed before/after regular Git blobs from APP02 #276/#277/#278/#279/#280/#281.
 # This is a closed transition, not a general workflow-modification whitelist.
 APP02_REVIEWED_WORKFLOW = ".github/workflows/maintenance-reverify.yml"
 APP02_WORKFLOW_BEFORE = ("blob", "100644", "ebe92c92d8f30ffcf378a603d89a1c6a91ca9627", 1666)
-APP02_WORKFLOW_AFTER = ("blob", "100644", "3fc99372fccfcfdb5e6c07979007e414b8fa62d7", 70540)
+APP02_WORKFLOW_AFTER = ("blob", "100644", "faf34c12a9c9582ae56313966614e29e824a5761", 71953)
 INTEGRATION_PROTECTED_PATHS = frozenset({"VERSION", "src/VERSION.txt"})
 INTEGRATION_PROTECTED_PREFIXES = ("docs/authority/",)
 APP01_UPDATE_POINTER_SCHEMA = "vf.shared-publisher.base64-shards-pointer.v1"
