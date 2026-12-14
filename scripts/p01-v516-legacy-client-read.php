@@ -66,8 +66,8 @@ try {
         p01v516_stop('INSTALLED_LEGACY_CLIENT_NOT_LOADED');
     }
 
-    $client = new \\CoreUpdates\\GitHubClient($token);
-    $core = new \\CoreUpdates\\UpdateCore('P01', 'APP');
+    $client = new \CoreUpdates\GitHubClient($token);
+    $core = new \CoreUpdates\UpdateCore('P01', 'APP');
 
     // The active channel must remain the original 515 -> 516 transition.
     $liveManifest = $client->fetchProjectManifest(
@@ -75,10 +75,10 @@ try {
     );
     $core->validateManifest($liveManifest);
     if (!p01v516_same($liveManifest, $profile['active_manifest'])
-        || \\CoreUpdates\\RepositoryIdentity::isPermanentOffer($liveManifest)) {
+        || \CoreUpdates\RepositoryIdentity::isPermanentOffer($liveManifest)) {
         p01v516_stop('LIVE_MAIN_MANIFEST_NOT_EXPECTED_515_TO_516');
     }
-    echo "P01_V516_LIVE_MAIN_MANIFEST=PASS\\n";
+    echo "P01_V516_LIVE_MAIN_MANIFEST=PASS\n";
 
     // PR #1001's 516 -> 518 Manifest is a local, byte-pinned test fixture,
     // never fetched from a non-main ref or activated as the live channel.
@@ -88,7 +88,7 @@ try {
     }
     $fixture = file_get_contents($fixturePath);
     if (!is_string($fixture)
-        || sha1('blob ' . strlen($fixture) . "\\0" . $fixture) !== $profile['manifest_fixture_blob']) {
+        || sha1('blob ' . strlen($fixture) . "\0" . $fixture) !== $profile['manifest_fixture_blob']) {
         p01v516_stop('STAGE2_FIXTURE_BLOB_MISMATCH');
     }
     $manifest = json_decode($fixture, true, 512, JSON_THROW_ON_ERROR);
@@ -99,16 +99,16 @@ try {
     $expectedManifest = $profile['v518'];
     unset($expectedManifest['asset_id']);
     if (!p01v516_same($manifest, $expectedManifest)
-        || \\CoreUpdates\\RepositoryIdentity::isPermanentOffer($manifest)) {
+        || \CoreUpdates\RepositoryIdentity::isPermanentOffer($manifest)) {
         p01v516_stop('STAGE2_MANIFEST_POLICY_MISMATCH');
     }
-    echo "P01_V516_STAGE2_MANIFEST=PASS\\n";
+    echo "P01_V516_STAGE2_MANIFEST=PASS\n";
 
     $offer = $core->check('2.47.516', '2026102201', $manifest);
     if (($offer['status'] ?? null) !== 'AVAILABLE') {
         p01v516_stop('UPDATECORE_REJECTED_516_TO_518');
     }
-    echo "P01_V516_UPDATECORE_OFFER=PASS\\n";
+    echo "P01_V516_UPDATECORE_OFFER=PASS\n";
 
     $assetProfile = $profile['v518'];
     $destination = $stageRoot . '/p01-v518-legacy-compatibility.zip';
@@ -130,7 +130,7 @@ try {
         || (isset($asset['digest']) && $asset['digest'] !== 'sha256:' . $assetProfile['asset_sha256'])) {
         p01v516_stop('OFFICIAL_V518_ASSET_IDENTITY_MISMATCH');
     }
-    echo "P01_V516_V518_ASSET_IDENTITY=PASS\\n";
+    echo "P01_V516_V518_ASSET_IDENTITY=PASS\n";
 
     $verified = $core->verifyPackage($destination, $manifest);
     $bytes = filesize($destination);
@@ -140,12 +140,12 @@ try {
         || !is_string($sha256) || !hash_equals($assetProfile['asset_sha256'], $sha256)) {
         p01v516_stop('OFFICIAL_V518_ASSET_INTEGRITY_MISMATCH');
     }
-    echo "P01_V516_V518_ASSET_INTEGRITY=PASS\\n";
+    echo "P01_V516_V518_ASSET_INTEGRITY=PASS\n";
     if (!unlink($destination)) {
         p01v516_stop('DOWNLOADED_ASSET_CLEANUP_FAILED');
     }
     $destination = '';
-    echo "P01_V516_OFFICIAL_ASSET_CLEANUP=PASS\\n";
+    echo "P01_V516_OFFICIAL_ASSET_CLEANUP=PASS\n";
 } catch (Throwable $error) {
     $message = $error->getMessage();
     $safe = preg_match('/^[A-Z0-9_:-]{3,100}$/D', $message) === 1
@@ -153,9 +153,12 @@ try {
         : (preg_match('/\\bHTTP[ =:]*(401|403|404|429|5[0-9]{2})\\b/i', $message, $match)
             ? 'HTTP_' . $match[1] : 'P01_V516_REMOTE_UNCLASSIFIED');
     fwrite(STDERR, "P01_V516_REMOTE_STOP=" . $safe . "\\n");
-    exit(1);
+    $exitCode = 1;
 } finally {
     if ($destination !== '' && is_file($destination) && !is_link($destination)) {
-        @unlink($destination);
+        if (!unlink($destination)) $exitCode = 1;
     }
+}
+if (($exitCode ?? 0) !== 0) {
+    exit(1);
 }
