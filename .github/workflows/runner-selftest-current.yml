@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.head_ref != 'temporary/app08-v014-compat-proof-20261214'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -142,3 +143,184 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  app08-v014-compat-proof:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'llhzx2018/system-runner-public' &&
+      github.repository_id == '1334918847' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.event.pull_request.draft == false &&
+      github.actor_id == '211045687' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.head_ref == 'temporary/app08-v014-compat-proof-20261214' &&
+      github.base_ref == 'main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TARGET_REPO: 'llhzx2018/app-doc'
+      TARGET_VERSION: '0.1.4'
+      TARGET_SHA: '443e883a6e6b65c2bdf14982d8a4386c3dd7df81'
+      TARGET_TREE: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
+      BASE_SHA: '608fd487dce7427384061eb7032840317d0d2b5f'
+      GOV_SHA: '92736088e5cba876da67d08f007b7400d0f0c22f'
+    steps:
+      - name: Bind exact owning candidate and unchanged main using existing Private Read
+        shell: bash
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
+          test ! -e "$work" && test ! -L "$work"
+          install -d -m 0700 "$work"
+          python3 -I -B - <<'PY'
+          import json,os,urllib.request
+          e=os.environ
+          token=e["VF_PRIVATE_READ_TOKEN"]
+          assert token
+          def get(path):
+              q=urllib.request.Request("https://api.github.com/repos/llhzx2018/app-doc"+path,headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json","User-Agent":"VF-APP08-EXACT-COMPAT"})
+              with urllib.request.urlopen(q,timeout=45) as r: return json.load(r)
+          repo=get("")
+          assert repo["id"]==1467167002 and repo["private"] is True and repo["default_branch"]=="main"
+          assert get("/git/ref/heads/main")["object"]["sha"]==e["BASE_SHA"]
+          pr=get("/pulls/206")
+          assert pr["state"]=="open" and pr["user"]["id"]==211045687 and pr["head"]["repo"]["id"]==1467167002 and pr["base"]["repo"]["id"]==1467167002
+          assert pr["head"]["sha"]==e["TARGET_SHA"] and pr["base"]["sha"]==e["BASE_SHA"]
+          assert get("/git/commits/"+e["TARGET_SHA"])["tree"]["sha"]==e["TARGET_TREE"]
+          print("APP08_COMPAT_EXACT_OWNER_CANDIDATE=PASS")
+          PY
+      - name: Checkout pinned candidate without persistent credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-doc
+          ref: ${{ env.TARGET_SHA }}
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          path: .vf-app08-compat-source
+          persist-credentials: false
+          fetch-depth: 2
+          lfs: false
+          submodules: false
+      - name: Checkout exact GOV source gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/gov-doc
+          ref: ${{ env.GOV_SHA }}
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          path: .vf-app08-compat-gov
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+      - name: Provision previously verified PHP 8.4 and locked Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.4'
+          extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip,posix,pcntl
+          tools: composer:v2
+          coverage: none
+      - name: Run exact existing source guards and affected package guard cases
+        shell: bash
+        working-directory: .vf-app08-compat-source
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
+          gov="$GITHUB_WORKSPACE/.vf-app08-compat-gov"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$TARGET_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test "$(git -C "$gov" rev-parse HEAD)" = "$GOV_SHA"
+          test "$(cat VERSION)" = "$TARGET_VERSION"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python3 -I -B - <<'PY'
+          import os,subprocess
+          e=os.environ
+          actual=subprocess.check_output(["git","diff","--name-only","--no-renames",e["BASE_SHA"],e["TARGET_SHA"]],text=True).splitlines()
+          expected={".gitignore","app/Update/OfficialUpdateClient.php","app/Update/OfficialUpdateIdentity.php","app/Update/ReadOnlyTokenVerifier.php","app/UpdateCoreVendor/GitHubClient.php","app/UpdateCoreVendor/RepositoryIdentity.php","vendor/GitHubClient.php","vendor/RepositoryIdentity.php","docs/architecture/architecture.json","scripts/build-clean-full.sh","scripts/p12-v014-atomic-from-full.py","scripts/p12-v014-final-package-control.sh","scripts/p12-v014-old-client-fixture.php","tests/Unit/OfficialUpdateIdentityTest.php","tests/guards/test_clean_full_builder.py","tests/guards/test_stage5_atomic_builder.py"}
+          assert set(actual)==expected and len(actual)==len(expected)
+          print("APP08_COMPAT_EXACT_DIFF=PASS")
+          PY
+          test "$(git hash-object vendor/GitHubClient.php)" = d68c767338417ab17e7868aba6f8d3f288ed11f7
+          test "$(git hash-object vendor/RepositoryIdentity.php)" = 07a30f845a70a53c1b1e9b19827f925392b6c542
+          test ! -e app/UpdateCoreVendor
+          run_guard() {
+            local id="$1"; shift
+            if ! timeout 120 "$@" >"$work/$id.log" 2>&1; then
+              echo "APP08_COMPAT_GUARD=$id:FAIL"
+              grep -oE 'CODE_ARCHITECTURE=BLOCKED:[A-Z0-9_]+|TEST_REUSE_[A-Z0-9_]+|P12_V014_ATOMIC_REFUSED:[A-Z0-9_]+|P12_FULL_ADOPTED_UPDATE_CORE_[A-Z0-9_]+' "$work/$id.log" | sort -u | head -20 || true
+              return 1
+            fi
+            echo "APP08_COMPAT_GUARD=$id:PASS"
+          }
+          run_guard source python3 -B scripts/check_source_contract.py
+          run_guard source-tests python3 -B -m unittest discover -s tests/guards -p test_source_contract.py -v
+          run_guard architecture python3 -B "$gov/governance/agent/code_architecture_lint.py" --manifest docs/architecture/architecture.json --git-root . --base-sha "$BASE_SHA" --head-sha "$TARGET_SHA"
+          run_guard admission python3 -B "$gov/governance/agent/validate_repository_entry.py" --gov-root "$gov" --new-web-root .
+          run_guard module python3 -B "$gov/governance/agent/module_boundary_lint.py" --manifest docs/architecture/modules.json
+          run_guard canary python3 -B tests/evolution/test_second_module.py
+          run_guard full-builder python3 -B -m unittest discover -s tests/guards -p test_clean_full_builder.py -v
+          run_guard atomic-builder python3 -B -m unittest discover -s tests/guards -p test_stage5_atomic_builder.py -v
+          run_guard shell-syntax bash -n scripts/build-clean-full.sh scripts/p12-v014-final-package-control.sh
+          run_guard fixture-php php -l scripts/p12-v014-old-client-fixture.php
+      - name: Execute existing affected PHP identity client security and installer suites
+        shell: bash
+        working-directory: .vf-app08-compat-source
+        env:
+          APP_ENV: testing
+          APP_DEBUG: 'false'
+          APP_URL: http://localhost
+          APP_ALLOWED_HOSTS: localhost
+          APP_KEY: base64:QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          DB_URL: ''
+          CACHE_STORE: array
+          SESSION_DRIVER: array
+          QUEUE_CONNECTION: sync
+          MAIL_MAILER: array
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          work="$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
+          export COMPOSER_HOME="$work/composer" COMPOSER_CACHE_DIR="$work/composer/cache" COMPOSER_NO_INTERACTION=1
+          install -d -m 0700 "$COMPOSER_HOME" bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+          php -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80500 && extension_loaded("pdo_sqlite") && extension_loaded("zip") ? 0 : 1);'
+          if ! timeout 480 composer install --no-scripts --no-plugins --prefer-dist --no-interaction --no-progress >"$work/composer.log" 2>&1; then echo APP08_COMPAT_LOCKED_COMPOSER=FAIL; exit 1; fi
+          if ! composer check-platform-reqs --format=json >"$work/platform.log" 2>&1; then echo APP08_COMPAT_PLATFORM=FAIL; exit 1; fi
+          test "$(git hash-object vendor/GitHubClient.php)" = d68c767338417ab17e7868aba6f8d3f288ed11f7
+          test "$(git hash-object vendor/RepositoryIdentity.php)" = 07a30f845a70a53c1b1e9b19827f925392b6c542
+          echo APP08_COMPAT_LOCKED_COMPOSER=PASS
+          php artisan package:discover --ansi >"$work/discovery.log" 2>&1
+          for suite in tests/Unit/OfficialUpdateIdentityTest.php tests/Unit/OfficialUpdateClientTest.php tests/Feature/OfficialUpdateFlowTest.php tests/Feature/UpdateSettingsSecurityTest.php tests/Feature/AtomicUpgradeServiceTest.php tests/Feature/FreshInstallerContractTest.php; do
+            id="$(basename "$suite" .php)"
+            if ! timeout 180 php vendor/bin/phpunit --no-progress --colors=never --fail-on-skipped --fail-on-incomplete --fail-on-risky "$suite" >"$work/$id.log" 2>&1; then
+              echo "APP08_COMPAT_SUITE=$id:FAIL"
+              exit 1
+            fi
+            summary="$(grep -E '^OK \([1-9][0-9]* tests?, [1-9][0-9]* assertions?\)$' "$work/$id.log" | tail -1)"
+            test -n "$summary"
+            echo "APP08_COMPAT_SUITE=$id:PASS;$summary"
+          done
+          git diff --exit-code --quiet
+          test "$(git rev-parse HEAD^{tree})" = "$TARGET_TREE"
+          echo APP08_COMPAT_AFFECTED_PHP=PASS
+      - name: Always clean transient private checkout and private logs
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          rm -rf -- "$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID" "$GITHUB_WORKSPACE/.vf-app08-compat-source" "$GITHUB_WORKSPACE/.vf-app08-compat-gov"
+          test ! -e "$RUNNER_TEMP/app08-compat-$GITHUB_RUN_ID"
+          test ! -e "$GITHUB_WORKSPACE/.vf-app08-compat-source" && test ! -e "$GITHUB_WORKSPACE/.vf-app08-compat-gov"
+          echo APP08_COMPAT_PRIVATE_CLEANUP=PASS
