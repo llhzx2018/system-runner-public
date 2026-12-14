@@ -642,10 +642,13 @@ V519_PERMANENT_TRANSPORT = {
     "UpdateAdapter.php":"94b97a018d4266bf568e3963c8cc412b1d37d1ac",
 }
 
+V520_HTTP = {**V520_CHANNEL, "schema":"p01-v520-native-http/v1"}
+V520_CHANNEL_MERGED = "c2672a032d3cb42bb10f08720fa801e430c01349"
+
 def v520_request(req):
     need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
          and req["remote"]=="app01-v520-channel" and req["candidate_pr"]==1989
-         and req["review"]==V520_CHANNEL,"V520_EXACT_PROFILE")
+         and req["review"] in (V520_CHANNEL,V520_HTTP),"V520_EXACT_PROFILE")
     return req["review"]
 
 def v520_channel_inputs(api, req):
@@ -665,12 +668,19 @@ def v520_channel_inputs(api, req):
     c=shared.get(api,ch)
     need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
          and c.get("default_branch")=="main","V520_CHANNEL_SCOPE")
-    shared.main_is(api,ch,V520_CHANNEL_BASE)
     pr=shared.get(api,ch,"/pulls/1014")
-    need(pr.get("state")=="open" and pr.get("draft") is True and shared.owner(pr.get("user",{}))
-         and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1334867234
-         and pr["base"]["ref"]=="main" and pr["base"]["sha"]==V520_CHANNEL_BASE
-         and pr["head"]["sha"]==q["channel_source"],"V520_CHANNEL_DRAFT")
+    if q==V520_HTTP:
+        shared.main_is(api,ch,V520_CHANNEL_MERGED)
+        merged=shared.commit_tree(api,ch,V520_CHANNEL_MERGED,q["channel_tree"])
+        need(pr.get("merged") is True and pr.get("merge_commit_sha")==V520_CHANNEL_MERGED
+             and [p["sha"] for p in merged["parents"]]==[V520_CHANNEL_BASE,q["channel_source"]],
+             "V520_LIVE_CHANNEL_MERGE")
+    else:
+        shared.main_is(api,ch,V520_CHANNEL_BASE)
+        need(pr.get("state")=="open" and pr.get("draft") is True and pr["base"]["sha"]==V520_CHANNEL_BASE,
+             "V520_CHANNEL_DRAFT")
+    need(shared.owner(pr.get("user",{})) and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1334867234
+         and pr["base"]["ref"]=="main" and pr["head"]["sha"]==q["channel_source"],"V520_CHANNEL_PR")
     b=shared.commit_tree(api,ch,q["channel_source"],q["channel_tree"])
     need([p["sha"] for p in b["parents"]]==[V520_CHANNEL_BASE],"V520_CHANNEL_PARENT")
     base=shared.get(api,ch,"/git/commits/"+V520_CHANNEL_BASE)["tree"]["sha"]
@@ -729,7 +739,240 @@ def v520_inspect(root,req):
     shared.write_private(root/"v520-inspected.json",json.dumps(req).encode())
     print("P01_V519_ISSUED_PERMANENT_TRANSPORT=PASS")
 
+
+def v520_http_failure(message):
+    # No raw exception, private path, configuration, credential or log leaves
+    # the runner. Classify only fixed, reviewed error families.
+    if "Source verification failed:" in message:
+        return "SOURCE_DIGEST_OR_FILE_MISMATCH"
+    if "Target verification failed:" in message:
+        return "TARGET_DIGEST_OR_FILE_MISMATCH"
+    if "rollback verification failed" in message.lower():
+        return "ROLLBACK_VERIFICATION_FAILED"
+    if "Injected failure after source apply" in message:
+        return "INJECTED_AFTER_APPLY"
+    if "维护锁" in message or "maintenance lock" in message.lower():
+        return "MAINTENANCE_LOCK"
+    if "database is locked" in message.lower() or "database table is locked" in message.lower():
+        return "SQLITE_LOCK"
+    if "Database verification failed" in message:
+        return "DATABASE_VERIFICATION"
+    if "Atomic transaction journal" in message or "Atomic recovery" in message:
+        return "ATOMIC_TRANSACTION_STATE"
+    if any(x in message for x in ("Cannot create Atomic","Atomic rename failed","Short Atomic write","Atomic flush failed","Permission denied")):
+        return "FILESYSTEM_WRITE"
+    if "Undefined constant" in message or "Call to undefined function" in message or "Class " in message and "not found" in message:
+        return "HTTP_RUNTIME_SYMBOL"
+    if "Installed runtime pointer" in message or "Installed database/config missing" in message:
+        return "RUNTIME_POINTER"
+    if "Standalone CLI history mode refused" in message:
+        return "CLI_MODE_BOUNDARY"
+    return "UNCLASSIFIED_PRIVATE_EXCEPTION"
+
+def v520_http_case(root,req,inject=False):
+    import http.cookiejar,urllib.request,urllib.parse,urllib.error,time,sqlite3,contextlib,stat
+    q=v520_request(req)
+    need(q==V520_HTTP,"V520_HTTP_SCOPE")
+    suffix="rollback" if inject else "normal"
+    site=root/("http-"+suffix)
+    site.mkdir(mode=0o700)
+    original=build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
+    for name,raw in original.items():
+        path=site/name
+        path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        shared.write_private(path,raw)
+        path.chmod(0o640)
+    need(all(build.git_blob(shared.local_file(site,k))==build.git_blob(v) for k,v in original.items()),
+         "V520_HTTP_ORIGINAL_DRIFT")
+    sessions=root/("sessions-"+suffix)
+    sessions.mkdir(mode=0o700)
+    url="http://127.0.0.1:18512"
+    class LocalOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,req,fp,code,msg,headers,newurl):
+            u=urllib.parse.urlsplit(newurl)
+            need(u.scheme=="http" and u.netloc=="127.0.0.1:18512","V520_HTTP_REDIRECT")
+            return super().redirect_request(req,fp,code,msg,headers,newurl)
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly(),
+             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    def request(path,data=None,csrf=None):
+        headers={"Accept":"application/json"} if path.startswith("/api.php") else {}
+        if csrf is not None:
+            headers["X-CSRF-Token"]=csrf
+        if isinstance(data,dict):
+            data=json.dumps(data).encode()
+            headers["Content-Type"]="application/json"
+        r=urllib.request.Request(url+path,data=data,headers=headers)
+        try:
+            with opener.open(r,timeout=480) as resp:
+                return resp.status,resp.read(4*1024*1024)
+        except urllib.error.HTTPError as e:
+            return e.code,e.read(4*1024*1024)
+    def api(action,data=None,csrf=None):
+        code,body=request("/api.php?action="+action,data,csrf)
+        try: parsed=shared.load(body)
+        except Exception: parsed={}
+        need(isinstance(parsed,dict),"V520_HTTP_RESPONSE")
+        return code,parsed
+    def require_api(action,data=None,csrf=None):
+        code,obj=api(action,data,csrf)
+        if code!=200 or obj.get("ok") is not True:
+            print("P01_V520_HTTP_PHASE="+action.upper()+";STATUS="+str(code),flush=True)
+            raise ValueError("V520_HTTP_"+action.upper())
+        return obj
+    @contextlib.contextmanager
+    def server(auth=False):
+        env=clean_env()
+        if auth:
+            # Only the exact issued runtime in this disposable, loopback-only
+            # instance receives the registered read-only capability; no token
+            # is placed in argv, HTTP requests, disk or exported evidence.
+            env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
+            if inject:
+                env["VF_ATOMIC_TEST_FAIL_AFTER_APPLY"]="1"
+        with (root/("http-"+suffix+".log")).open("ab") as log:
+            proc=subprocess.Popen(["php","-d","display_errors=0","-d","log_errors=1",
+                   "-d","session.save_path="+str(sessions),"-S","127.0.0.1:18512","-t",str(site)],
+                   cwd=site,env=env,stdout=log,stderr=log)
+            try:
+                for _ in range(60):
+                    need(proc.poll() is None,"V520_HTTP_SERVER_EXIT")
+                    try:
+                        request("/setup.php" if not auth else "/api.php?action=health")
+                        break
+                    except OSError:time.sleep(.25)
+                else:raise ValueError("V520_HTTP_SERVER_START")
+                yield
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:proc.kill();proc.wait()
+    pw="ReleaseGate!18512"
+    with server():
+        code,html=request("/setup.php")
+        token=re.search(rb'name="setup_csrf"\s+value="([^"]+)"',html)
+        need(code==200 and token is not None,"V520_HTTP_SETUP_CSRF")
+        body=urllib.parse.urlencode({"setup_csrf":token[1].decode(),"site_title":"HTTP isolated witness",
+              "admin_password":pw,"admin_password_confirm":pw}).encode()
+        code,_=request("/setup.php",body)
+        need(code==200,"V520_HTTP_SETUP")
+    need(b"VERIFY_PASS=YES" in command(["php",str(site/"cli/verify.php")],cwd=site,timeout=90).splitlines(),
+         "V520_HTTP_INITIAL_VERIFY")
+    issued_php(root,r'''
+try{
+require $argv[1]."/app/bootstrap.php";
+$r=new VfRepository(vf_db());
+$c=$r->createCategory(["name"=>"HTTP isolated sentinel","description"=>"","icon"=>"","is_private"=>1,"sort_order"=>0]);
+$l=$r->saveLink(null,["surface"=>"start","category_id"=>$c,"title"=>"HTTP isolated sentinel","url"=>"https://example.invalid/v520-http","description"=>"must survive","tags"=>["http-witness"],"is_private"=>1,"is_pending"=>0]);
+if((int)$l["id"]<1||!file_put_contents($argv[2],(string)$l["id"],LOCK_EX))throw new RuntimeException();
+echo "P01_V520_HTTP_SENTINEL=PASS\n";
+}catch(Throwable $e){echo "P01_ISSUED_STOP=V520_HTTP_SENTINEL\n";exit(1);}
+''',[site,root/("sentinel-"+suffix)],"P01_V520_HTTP_SENTINEL=PASS")
+    data_dirs=list(site.glob(".vfnav-data-*"))
+    need(len(data_dirs)==1 and data_dirs[0].is_dir() and not data_dirs[0].is_symlink(),"V520_HTTP_DATA_SCOPE")
+    private=data_dirs[0]
+    dbs=list(private.glob("nav-*.sqlite"))
+    cfgs=list(private.glob("config-*.json"))
+    need(len(dbs)==len(cfgs)==1 and not dbs[0].is_symlink() and not cfgs[0].is_symlink(),"V520_HTTP_RUNTIME_SCOPE")
+    sentinel=int((root/("sentinel-"+suffix)).read_text())
+    def business():
+        with sqlite3.connect(dbs[0]) as db:
+            row=db.execute("SELECT title,is_private FROM links WHERE id=?",(sentinel,)).fetchone()
+            return (row==("HTTP isolated sentinel",1) and db.execute("PRAGMA integrity_check").fetchone()==("ok",)
+                    and db.execute("PRAGMA foreign_key_check").fetchall()==[])
+    need(business(),"V520_HTTP_INITIAL_DATA")
+    cfg_before=cfgs[0].read_bytes()
+    # Real, separate HTTP requests, identical to the native one-click JS chain.
+    with server(auth=True):
+        login=require_api("login",{"password":pw})
+        csrf=login.get("csrf")
+        need(isinstance(csrf,str) and csrf!="","V520_HTTP_LOGIN_CSRF")
+        require_api("update_check",{},csrf)
+        before=require_api("update_status")["status"]
+        need(before["current_version"]=="2.47.519" and before["latest_version"]=="2.47.520"
+             and before["can_update"] is True and before["credential_configured"] is True,
+             "V520_HTTP_DISCOVERY")
+        print("P01_V520_HTTP_DISCOVERY=PASS;CASE="+suffix.upper(),flush=True)
+        prep=require_api("update_prepare",{},csrf)["result"]
+        op=prep.get("operation_id")
+        need(isinstance(op,str) and re.fullmatch(r"[0-9]{14}-[a-f0-9]{16}",op)
+             and prep.get("update_package_sha256")==V520_UPDATE["sha256"]
+             and prep.get("update_package_bytes")==V520_UPDATE["bytes"]
+             and all(prep.get("checks",{}).get(k)=="pass" for k in
+                     ("manifest_identity","release_tag","release_asset","bytes","sha256","atomic_self_test","recovery_point")),
+             "V520_HTTP_PREPARED_IDENTITY")
+        journal=private/"updates"/"journals"/(op+".json")
+        j=shared.load(shared.local_file(journal.parent,journal.name))
+        need(j.get("result")=="prepared" and j.get("recovery_key"),"V520_HTTP_JOURNAL_PREPARED")
+        stage_dir=private/"updates"/"staging"/op
+        raw=build.checked_archive(stage_dir/"VF_Start_V2.47.520_UPDATE.zip",V520_UPDATE)
+        files=build.archive_files(raw)
+        need(set(files)=={"repair-v2.47.520.php"},"V520_HTTP_UPDATE_INVENTORY")
+        repair=files["repair-v2.47.520.php"]
+        match=re.search(rb"private const SOURCE_MANIFEST='([A-Za-z0-9+/=]+)';",repair)
+        need(match is not None,"V520_HTTP_SOURCE_MANIFEST")
+        expected=shared.load(base64.b64decode(match[1],validate=True))
+        need(isinstance(expected,dict) and bool(expected),"V520_HTTP_SOURCE_MANIFEST")
+        # Existing package source verification is observed, never bypassed.
+        missing=drift=unwritable=0
+        for path,sha in expected.items():
+            need(build.safe_rel(path)==path and re.fullmatch(r"[a-f0-9]{64}",sha),"V520_HTTP_SOURCE_PATH")
+            f=site/path
+            if not f.is_file() or f.is_symlink():missing+=1
+            elif hashlib.sha256(f.read_bytes()).hexdigest()!=sha:drift+=1
+            if not os.access(f.parent,os.W_OK):unwritable+=1
+        print("P01_V520_HTTP_PREFLIGHT=OBSERVED;MISSING=%d;DRIFT=%d;UNWRITABLE_PARENTS=%d"%(missing,drift,unwritable),flush=True)
+        status,result=api("update_install",{"operation_id":op},csrf)
+        after_j=shared.load(shared.local_file(journal.parent,journal.name))
+        actual=(site/"VERSION.txt").read_text().strip()
+        saved=business()
+        atomic_pending=(private/"updates"/"p01-atomic-transaction.json").exists()
+        after_code,after=api("update_status")
+        rows=after.get("status",{}).get("history",[])
+        matches=[row for row in rows if row.get("operation_id")==op]
+        print("P01_V520_HTTP_INSTALL=OBSERVED;HTTP=%d;VERSION=%s;DATA=%s;ATOMIC_PENDING=%s;HISTORY_ROWS=%d"%
+             (status,actual if actual in ("2.47.519","2.47.520") else "UNKNOWN","PASS" if saved else "FAIL",
+              "YES" if atomic_pending else "NO",len(matches)),flush=True)
+        if result.get("ok") is not True:
+            code=v520_http_failure(str(after_j.get("error","")))
+            print("P01_V520_HTTP_BOTTOM_CAUSE="+code,flush=True)
+            restored=(actual=="2.47.519" and saved and cfgs[0].read_bytes()==cfg_before
+                      and not atomic_pending and all((site/k).is_file() and not (site/k).is_symlink()
+                         and hashlib.sha256((site/k).read_bytes()).hexdigest()==v for k,v in expected.items()))
+            print("P01_V520_HTTP_ROLLBACK="+("PASS" if restored else "NOT_PROVEN"),flush=True)
+            if inject:
+                need(code=="INJECTED_AFTER_APPLY" and restored and after_j.get("result")=="failed_rolled_back",
+                     "V520_HTTP_INJECTED_RECOVERY")
+                need(after_code==200 and len(matches)==1 and matches[0].get("result")=="failed_rolled_back",
+                     "V520_HTTP_FAILURE_HISTORY")
+                print("P01_V520_HTTP_FAILURE_ROLLBACK_HISTORY=PASS",flush=True)
+                return
+            raise ValueError("V520_HTTP_NATIVE_INSTALL_FAILED")
+        need(not inject and status==200 and actual=="2.47.520" and saved and not atomic_pending
+             and after_j.get("result")=="success" and result.get("result",{}).get("updated") is True,
+             "V520_HTTP_INSTALL_RESULT")
+        require_api("update_check",{},csrf)
+        current=require_api("update_status")["status"]
+        rows=[x for x in current.get("history",[]) if x.get("operation_id")==op]
+        need(current["current_version"]=="2.47.520" and current["latest_version"]=="2.47.520"
+             and current["available"] is False and current["can_update"] is False
+             and current["notification_pending"] is False and current["credential_configured"] is True
+             and current["install_recovery"]["required"] is False and len(rows)==1
+             and rows[0].get("result")=="success","V520_HTTP_POST_UPDATE_HISTORY")
+    print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI=CLI_SERVER",flush=True)
+
+def v520_http(root,req):
+    need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_HTTP_INSPECT_REQUIRED")
+    need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
+         "V520_HTTP_CHANNEL_DRIFT")
+    v520_http_case(root,req)
+    v520_http_case(root,req,inject=True)
+    print("P01_V520_HTTP_NATIVE_COMPLETE=PASS;CHANNEL_WRITES=0;PRODUCTION_WRITES=0",flush=True)
+
+
 def v520_remote(root,req):
+    if v520_request(req)==V520_HTTP:
+        return v520_http(root,req)
     v520_request(req)
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_INSPECT_REQUIRED")
     for name,blob in V519_PERMANENT_TRANSPORT.items():
