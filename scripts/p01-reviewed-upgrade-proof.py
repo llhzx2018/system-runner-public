@@ -546,24 +546,48 @@ def app02_remote(root,req):
         need(build.git_blob(shared.local_file(root/"131",name))==pin,"APP02_TRANSPORT_DRIFT")
     issued_php(root,r'''
 function ok($v,$s){if(!$v)throw new RuntimeException($s);}
+$phase="INIT";
 try{
+ok(function_exists("curl_init"),"APP02_PHP_CURL_MISSING");
 require $argv[1]."/UpdateAdapter.php";require $argv[1]."/GitHubClient.php";require $argv[1]."/UpdateCore.php";
 $m=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
-$anon=new CoreUpdates\GitHubClient("");
+$phase="LIVE_LEGACY";$anon=new CoreUpdates\GitHubClient("");
 $live=$anon->fetchProjectManifest("llhzx2018/core-free-runner-public","P02.json","main");
 ok($live["target_version"]==="2.5.131"&&$live["from_versions"]===["2.5.130"],"APP02_LIVE_LEGACY_DRIFT");
-$stage=$anon->fetchProjectManifest("llhzx2018/core-free-runner-public","P02.json","88f16f220586f8fce68c4bb09d2ec8ec53000157");
+$phase="STAGED_LEGACY";$stage=$anon->fetchProjectManifest("llhzx2018/core-free-runner-public","P02.json","88f16f220586f8fce68c4bb09d2ec8ec53000157");
 ok($stage===$m&&$m["repository"]==="llhzx2018/vf-library"&&$m["from_versions"]===["2.5.131"]&&$m["target_version"]==="2.5.132"&&!isset($m["identity_mode"]),"APP02_LEGACY_STAGED");
-$core=new CoreUpdates\UpdateCore("P02","APP");
+$phase="LEGACY_CONTRACT";$core=new CoreUpdates\UpdateCore("P02","APP");
 ok($core->check("2.5.131","2401",$m)["status"]==="AVAILABLE","APP02_LEGACY_AVAILABLE");
 ok($core->check("2.5.130","2401",$m)["status"]==="BLOCKED_SOURCE_VERSION","APP02_LEGACY_OLD_SOURCE");
 ok($core->check("2.5.131","2400",$m)["status"]==="BLOCKED_SCHEMA","APP02_LEGACY_SCHEMA");
-$c=new CoreUpdates\GitHubClient(getenv("VF_PRIVATE_READ_TOKEN"));
-$a=$c->downloadReleaseAsset($m["repository"],$m["release_tag"],$m["asset_name"],$argv[3]);
-ok($a["id"]===879923229&&$a["size"]===8512974&&$a["state"]==="uploaded","APP02_LEGACY_ASSET");
+$phase="LEGACY_AUTH";ok(is_string(getenv("VF_PRIVATE_READ_TOKEN"))&&getenv("VF_PRIVATE_READ_TOKEN")!=="","APP02_PRIVATE_READ_MISSING");$c=new CoreUpdates\GitHubClient(getenv("VF_PRIVATE_READ_TOKEN"));
+$phase="LEGACY_DOWNLOAD";$a=$c->downloadReleaseAsset($m["repository"],$m["release_tag"],$m["asset_name"],$argv[3]);
+$phase="LEGACY_BYTES";ok($a["id"]===879923229&&$a["size"]===8512974&&$a["state"]==="uploaded","APP02_LEGACY_ASSET");
 ok($core->verifyPackage($argv[3],$m)["status"]==="VERIFIED","APP02_LEGACY_BYTES");
 echo "APP02_ISSUED_LEGACY_NATIVE_REMOTE_DOWNLOAD=PASS\n";
-}catch(Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:(preg_match('/HTTP ([0-9]{3})/',$m,$a)?"APP02_HTTP_".$a[1]:"APP02_LEGACY_REMOTE_FAILURE"))."\n";exit(1);}
+}catch(Throwable $e){
+$m=$e->getMessage();$reason="UNKNOWN";
+if(preg_match('/^[A-Z0-9_]{1,60}$/D',$m))$reason=$m;
+elseif(preg_match('/HTTP ([0-9]{1,3})/',$m,$a))$reason="HTTP_".$a[1];
+elseif(str_contains($m,"授权已失效"))$reason="HTTP_401";
+elseif(str_contains($m,"授权权限不足"))$reason="HTTP_403";
+elseif(str_contains($m,"Could not resolve"))$reason="DNS";
+elseif(str_contains($m,"timed out"))$reason="TIMEOUT";
+elseif(str_contains($m,"SSL certificate"))$reason="TLS_CERT";
+elseif(str_contains($m,"cURL"))$reason="CURL_INIT";
+elseif(str_contains($m,"Asset 不存在"))$reason="ASSET_MISSING";
+elseif(str_contains($m,"Tag 与更新清单不一致"))$reason="TAG_MISMATCH";
+elseif(str_contains($m,"Draft"))$reason="RELEASE_DRAFT";
+elseif(str_contains($m,"预发布"))$reason="RELEASE_PRERELEASE";
+elseif(str_contains($m,"无法读取 GitHub Release Asset 列表"))$reason="RELEASE_FORMAT";
+elseif(str_contains($m,"非法项目清单文件名"))$reason="MANIFEST_FILENAME";
+elseif(str_contains($m,"更新清单不是有效"))$reason="MANIFEST_FORMAT";
+elseif(str_contains($m,"staging"))$reason="STAGING_DIRECTORY";
+elseif(str_contains($m,"无法创建下载文件"))$reason="STAGING_FILE";
+elseif($e instanceof JsonException)$reason="JSON_DECODE";
+elseif($e instanceof TypeError)$reason="TYPE_ERROR";
+elseif($e instanceof Error)$reason=str_contains($m,"undefined function")?"UNDEFINED_FUNCTION":"PHP_ERROR";
+echo "P01_ISSUED_STOP=APP02_".$phase."_".$reason."\n";exit(1);}
 ''',[root/"131",root/"app02-legacy.json",root/"app02-update.zip"],"APP02_ISSUED_LEGACY_NATIVE_REMOTE_DOWNLOAD=PASS",credential=True,timeout=300)
     # The new client comes from the exact UPDATE just downloaded by the
     # historical client, not another blob fetch or a re-created package.
