@@ -401,4 +401,51 @@ class BuilderSafety(unittest.TestCase):
                 self.assertEqual(z.extractfile(receipt["update_name"]).read(),b"fixture-atomic")
 
 
+class IssuedChannelScope(unittest.TestCase):
+    def test_exact_profile(self):
+        q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":1988,
+           "remote":"issued-channel","review":copy.deepcopy(proof.ISSUED_CHANNEL)}
+        self.assertEqual(proof.issued_request(q),proof.ISSUED_CHANNEL)
+        for k in q["review"]:
+            bad=copy.deepcopy(q);bad["review"][k]="tampered"
+            with self.assertRaises(Exception):proof.issued_request(bad)
+        for bad in (dict(q,candidate_pr=1984),dict(q,remote="legacy"),
+                    dict(q,recipient_der="bad"),dict(q,review_comment=1)):
+            with self.assertRaises(Exception):proof.issued_request(bad)
+
+    def test_manifest_blob_rejection(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/"legacy.json").write_text("{}")
+            (root/"permanent.json").write_text("{}")
+            with self.assertRaises(Exception):proof.issued_manifests(root)
+
+
+class V520HistoryScope(unittest.TestCase):
+    def test_exact_review_no_general_ui_admission(self):
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"q.json"
+            q=copy.deepcopy(m.P01_V520_HISTORY_REVIEW)
+            f.write_text(json.dumps(q));self.assertEqual(m.reviewed_inputs(f),q)
+            for key in ("target_sha","target_tree","source","source_tree","version","source_version"):
+                bad=copy.deepcopy(q);bad[key]="0"*40 if "sha" in key or key in ("source","source_tree","target_tree") else "2.47.521"
+                f.write_text(json.dumps(bad))
+                with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+            bad=copy.deepcopy(q);bad["changes"]["assets/update-core.js"]="a"*40
+            f.write_text(json.dumps(bad))
+            with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+
+    def test_standalone_engine_opt_in_preserves_online_call(self):
+        engine=Path(__file__).with_name("p01-build-release-v2.py")
+        spec=importlib.util.spec_from_file_location("atomic_v520_test",engine)
+        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+        old=mod.build_repair({"VERSION.txt":b"old"},{"VERSION.txt":b"new"},"")
+        new=mod.build_repair({"VERSION.txt":b"old"},{"VERSION.txt":b"new"},"",standalone_history=True)
+        self.assertNotIn("recordStandaloneAtomicHistory",old)
+        self.assertIn("run(string $root,bool $standaloneCli=false)",new)
+        self.assertIn("VfAtomicPackage::run(substr($a,6),true)",new)
+        self.assertIn("if($standaloneCli){require_once",new)
+        self.assertLess(new.index("recordStandaloneAtomicHistory"),new.index("'phase'=>'commit_ready'"))
+
+
 if __name__=="__main__":unittest.main()

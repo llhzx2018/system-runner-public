@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - '.github/workflows/runner-selftest-current.yml'
@@ -162,12 +161,16 @@ jobs:
     permissions:
       contents: read
     env:
-      P12_V014_SOURCE: '608fd487dce7427384061eb7032840317d0d2b5f'
-      P12_V014_TREE: '5b3337b23163378b8d24ac5803c121e5648450c8'
-      P12_V014_PRODUCT_SOURCE_SHA: 'a58346e9dd958f3ab2769d72d9693f65585a8373'
-      P12_V014_PRODUCT_TREE_SHA: 'b94866fc6ef1b1bde55187d89bda78fbf65cb026'
-      P12_V014_ORIGINAL_SOURCE: 'd30b924925156ad1767757c0602d266ea579b86e'
-      P12_V014_ORIGINAL_TREE: 'c32f10c4b3960bd5aae24317842dee784211520e'
+      TARGET_REPO: 'llhzx2018/app-doc'
+      TARGET_VERSION: '0.1.4'
+      TARGET_SHA: '8edaa5414c5e8d110a0ebaa28020bf31e5277c17'
+      TARGET_TREE: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
+      P12_V014_SOURCE: '8edaa5414c5e8d110a0ebaa28020bf31e5277c17'
+      P12_V014_TREE: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
+      P12_V014_PRODUCT_SOURCE_SHA: '8edaa5414c5e8d110a0ebaa28020bf31e5277c17'
+      P12_V014_PRODUCT_TREE_SHA: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
+      P12_V014_ORIGINAL_SOURCE: '443e883a6e6b65c2bdf14982d8a4386c3dd7df81'
+      P12_V014_ORIGINAL_TREE: '5cfc096d7fae886ba90d0cc93625a76cace1c661'
       P12_V014_PHASE: BUILD
     steps:
       # Initialize paths only after a runner exists; runner context is not legal
@@ -247,7 +250,7 @@ jobs:
                            (e["P12_V014_ORIGINAL_SOURCE"],e["P12_V014_ORIGINAL_TREE"])):
               record=json.loads(get("/git/commits/"+sha))
               assert record["sha"]==sha and record["tree"]["sha"]==tree
-          pr=json.loads(get("/pulls/179"))
+          pr=json.loads(get("/pulls/206"))
           assert pr["merged"] is True and pr["merge_commit_sha"]==e["P12_V014_PRODUCT_SOURCE_SHA"]
           assert pr["head"]["sha"]==e["P12_V014_ORIGINAL_SOURCE"] and pr["head"]["repo"]["id"]==1467167002
           old=get("/releases/assets/826975145","application/octet-stream")
@@ -261,7 +264,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: llhzx2018/app-doc
-          ref: 608fd487dce7427384061eb7032840317d0d2b5f
+          ref: 8edaa5414c5e8d110a0ebaa28020bf31e5277c17
           path: .vf-app08-control
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           fetch-depth: 128
@@ -270,7 +273,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: llhzx2018/app-doc
-          ref: a58346e9dd958f3ab2769d72d9693f65585a8373
+          ref: 8edaa5414c5e8d110a0ebaa28020bf31e5277c17
           path: .vf-app08-product
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           fetch-depth: 1
@@ -290,14 +293,12 @@ jobs:
           import os,subprocess
           e=os.environ
           d=subprocess.check_output(["git","-C",e["P12_V014_CONTROL_SOURCE"],"diff","--name-status","--no-renames",e["P12_V014_PRODUCT_SOURCE_SHA"],e["P12_V014_SOURCE"]],text=True)
-          allowed={"scripts/p12-v014-final-package-control.sh",".github/workflows/p12-v014-final-package.yml",
-                   "scripts/p12-v014-old-client-fixture.php","scripts/p12-v014-atomic-from-full.py",
-                   "docs/releases/APP08_v0.1.4_RELEASE_NOTES.md","docs/releases/APP08_v0.1.4_CHANGELOG.md"}
-          assert {line[2:] for line in d.splitlines() if line.startswith("A\t")}==allowed and len(d.splitlines())==len(allowed)
+          assert e["P12_V014_SOURCE"]==e["P12_V014_PRODUCT_SOURCE_SHA"] and e["P12_V014_TREE"]==e["P12_V014_PRODUCT_TREE_SHA"]
+          assert e["P12_V014_ORIGINAL_TREE"]==e["P12_V014_TREE"] and not d
           print("P12_V014_PUBLIC_EXACT_SOURCE_AND_CONTROL_DIFF=PASS")
           PY
           bash -n "$P12_V014_CONTROL_SOURCE/scripts/p12-v014-final-package-control.sh"
-          test "$(git -C "$P12_V014_CONTROL_SOURCE" hash-object scripts/p12-v014-final-package-control.sh)" = 07261f2cd32a8ce6e8a2547e199c74235d443534
+          test "$(git -C "$P12_V014_CONTROL_SOURCE" hash-object scripts/p12-v014-final-package-control.sh)" = b199e050f18839d41307688f67cc3a98a0fe80ad
       - name: Install SHA256-verified Node 24.22.3 and isolated pnpm
         shell: bash
         run: |
