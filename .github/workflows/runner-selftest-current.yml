@@ -190,7 +190,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: '8.4'
-          extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip
+          extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip,posix,pcntl
           tools: composer:v2
           coverage: none
       - name: Verify exact admitted PHP and Composer toolchain
@@ -209,6 +209,17 @@ jobs:
             fi
           done
           composer --version --no-ansi | grep -Eq '^Composer version 2\.'
+          # The unchanged historical-client fixture requires real SIGKILL support.
+          if ! php -r 'exit(function_exists("posix_kill") && defined("SIGKILL") ? 0 : 1);'; then
+            echo P12_V014_SIGKILL_CAPABILITY=FAIL
+            exit 2
+          fi
+          set +e
+          php -r 'posix_kill(getmypid(), SIGKILL); exit(99);' >/dev/null 2>&1
+          signal_rc=$?
+          set -e
+          test "$signal_rc" -eq 137
+          echo P12_V014_SIGKILL_CAPABILITY=PASS
           echo P12_V014_PUBLIC_PHP84_COMPOSER=PASS
       - name: Bind live owning exact main and immutable predecessor using existing Private Read
         shell: bash
@@ -527,6 +538,9 @@ jobs:
           set -e
           grep -E '^P12_V014_(APPROVED_PUBLIC_CMS_LANE|SHARED_LOCK|PHP_84_TOOLCHAIN|RETAINED_PACKAGE_IDENTITY|SQLITE_MIGRATION_AND_OWNER|SEED_DATA_AND_BACKUP|NEW_DATA_ADMIN_TOKEN_CONFIG_ASSET|OLD_DATA_ADMIN_TOKEN_CONFIG_ASSET|SIGKILL137_INDEPENDENT_ROLLBACK|AFTER_RENAME_FAULT_ROLLBACK|ORIGINAL_PHP_CLIENT_ATOMIC_COMMITTED|OFFICIAL_V013_TO_V014_SQLITE_BACKUP_ROLLBACK_ATOMIC|MACHINE_RECEIPT)=PASS$' "$work/verify.log" || true
           if test "$rc" -ne 0; then
+            # Emit only fixed reviewed fixture markers; never emit private log lines.
+            grep -oE 'P12_V014_(POSIX_KILL|SIGKILL_NOT_TRIGGERED|EXACT_PRIVATE_DATA_PRESERVATION|TOKEN_PRESERVED|INTERRUPTED_RESCUE|ROLLBACK_VERSION|SITE_BOOTSTRAP|OLD_BEFORE_APPLY|PRESERVED_VERSION|READ_RECEIPT|ATOMIC_COMMITTED|TARGET_VERSION|APPLY_MODE|ATTACHMENT_EXISTS)=FAIL' "$work/verify.log" | sort -u || true
+            if grep -Eq 'Killed[[:space:]]' "$work/verify.log"; then echo P12_V014_KILL_SIGNAL_OBSERVED; fi
             echo "P12_V014_PUBLIC_VERIFY_STOP_EXIT=$rc"
             exit "$rc"
           fi
