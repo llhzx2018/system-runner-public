@@ -1292,4 +1292,5 @@ if __name__ == "__main__":
         except Exception:print("VF_PHASE_RECEIPT_UNAVAILABLE",flush=True)
         sys.exit(1)
     else:
-        publisher_phase_receipt(sys.argv[1],"PASS","COMPLETED")
+        try:publisher_phase_receipt(sys.argv[1],"PASS","COMPLETED")
+        except Exception:print("VF_PHASE_RECEIPT_UNAVAILABLE",flush=True)

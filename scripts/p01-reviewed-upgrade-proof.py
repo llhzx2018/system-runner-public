@@ -1102,7 +1102,9 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
                 return
             elif not drift_test:
                 raise ValueError("V520_HTTP_NATIVE_INSTALL_FAILED")
-        if not drift_test:
+        if drift_test:
+            need(result.get("ok") is not True,"V520_DRIFT_MUST_REFUSE")
+        else:
             need(not inject and status==200 and actual=="2.47.520" and saved and not atomic_pending
                  and after_j.get("result")=="success" and result.get("result",{}).get("updated") is True,
                  "V520_HTTP_INSTALL_RESULT")
@@ -1755,4 +1757,5 @@ if __name__=="__main__":
         except Exception:print("VF_PHASE_RECEIPT_UNAVAILABLE",flush=True)
         raise SystemExit(1)
     else:
-        emit_phase_receipt("reviewed-upgrade",phase,"PASS","COMPLETED",reviewed_phase_identity())
+        try:emit_phase_receipt("reviewed-upgrade",phase,"PASS","COMPLETED",reviewed_phase_identity())
+        except Exception:print("VF_PHASE_RECEIPT_UNAVAILABLE",flush=True)
