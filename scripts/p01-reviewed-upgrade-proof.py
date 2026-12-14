@@ -213,6 +213,46 @@ def read_inputs():
     build.download_reviewed_predecessor(q,root/"originals")
 
 
+def print_installed_delta_receipt(stdout, q):
+    # Only exact reviewed historical input, strictly structured numeric
+    # ordinals and already-public labels. Never forward raw builder output.
+    if q != build.P01_V516_BOOTSTRAP_REVIEW:
+        return
+    prefix = "P01_REVIEWED_INSTALLED_DELTA="
+    rows = [line[len(prefix):] for line in stdout.decode(errors="replace").splitlines()
+            if line.startswith(prefix)]
+    if len(rows) != 1 or len(rows[0]) > 150000:
+        return
+    try:
+        d = shared.load(rows[0].encode())
+        counts = {"expected", "actual", "tracked_count", "installed_count"}
+        if set(d) != counts | {"unexpected", "missing"} or any(
+                type(d[k]) is not int or not 0 <= d[k] <= 20000 for k in counts):
+            return
+        public = set(q["changes"]) | set(build.VERSION_PATHS) | {
+            "", "release-manifest.json", "FULL-PACKAGE-NOTES.txt"
+        }
+        for field, kind in (("unexpected", "extra"), ("missing", "missing")):
+            if not isinstance(d[field], list) or len(d[field]) > 20000:
+                return
+            for r in d[field]:
+                if (set(r) != {"kind", "tracked_index", "installed_index", "path",
+                               "old_relation", "target_present", "git_changed"}
+                        or r["kind"] != kind or r["path"] not in public
+                        or r["old_relation"] not in ("missing", "untracked", "matches_git", "differs_git")
+                        or any(type(r[k]) is not bool for k in ("target_present", "git_changed"))
+                        or type(r["tracked_index"]) is not int
+                        or not -1 <= r["tracked_index"] < d["tracked_count"]
+                        or type(r["installed_index"]) is not int
+                        or not -1 <= r["installed_index"] < d["installed_count"]):
+                    return
+        if d["actual"] - d["expected"] != len(d["unexpected"]) - len(d["missing"]):
+            return
+        print(prefix + json.dumps(d, separators=(",", ":")), flush=True)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return
+
+
 def run_build(q, candidate, out, inspect=False):
     root=stage()
     review=root/("inspect-review.json" if inspect else "build-review.json")
@@ -229,6 +269,7 @@ def run_build(q, candidate, out, inspect=False):
         cmd.append("--inspect-only")
     result=subprocess.run(cmd,capture_output=True,env=clean_env(),timeout=180)
     if result.returncode:
+        print_installed_delta_receipt(result.stdout, q)
         # Print only known builder guard codes; never product source or raw output.
         err=result.stderr.decode(errors="replace").strip().splitlines()
         last=err[-1] if err else ""
