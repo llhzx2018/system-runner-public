@@ -34,6 +34,18 @@ P01_V516_BOOTSTRAP_PROFILE = {
     "candidate_pr": 1988,
     "source_version": "2.47.516",
     "target_version": "2.47.519",
+    "full": {
+        "id": 766156722,
+        "name": "VF-Start-V2.47.516-FULL.zip",
+        "bytes": 1874648,
+        "sha256": "016edb85c7cfa48bf939d69fce1f0925f6f50647fded286a5b6df3789ca580ce",
+    },
+    "update": {
+        "id": 766156724,
+        "name": "VF_Start_V2.47.516_UPDATE.zip",
+        "bytes": 4058614,
+        "sha256": "962a3b084b5bf2294baa092bb1098b6ea8f52b999bf24dcb92a0064ddad325a8",
+    },
     "source": "ab49e83c4715cc9246c4333679fc5388e554cc98",
     "source_tree": "20820cabb6c018e7e2f34bfa04dcc7e604835de3",
     "target_sha": "da7d71e2a02f861e6015da2edad4ba736f9e2a9d",
@@ -387,11 +399,11 @@ def remote():
          product.get("default_branch")=="main","APP01_READ_SCOPE")
     print("P01_SYS02_REGISTERED_READ_SCOPE=PASS")
     print("P01_APP01_REGISTERED_READ_SCOPE=PASS")
+    env=clean_env()
     if req["remote"]=="legacy":
         profile=legacy_bootstrap_profile(req,q)
         profile_file=root/"legacy-bootstrap-profile.json"
         shared.write_private(profile_file,json.dumps(profile,sort_keys=True).encode())
-        env=clean_env()
         env.update({
             "VF_PRIVATE_READ_TOKEN":os.environ["GH_TOKEN"],
             "VF_TEST_PROFILE_FILE":str(profile_file),
@@ -406,7 +418,8 @@ def remote():
         for line in sorted(markers):
             print(line,flush=True)
         for line in output:
-            if re.fullmatch(r"P01_V516_STOP=[A-Z0-9_]{1,96}",line):
+            if re.fullmatch(r"P01_V516_STOP=[A-Z0-9_]{1,96}",line) or
+               re.fullmatch(r"P01_V516_FAIL_PHASE=[A-Z0-9_]{1,96}",line):
                 print(line,flush=True)
         required={
             "P01_V516_FULL_BYTES=PASS",
@@ -420,6 +433,8 @@ def remote():
             "P01_V516_UPDATECORE_OFFER=PASS",
             "P01_V516_V518_ASSET_IDENTITY=PASS",
             "P01_V516_V518_ASSET_INTEGRITY=PASS",
+            "P01_V516_OFFICIAL_ASSET_CLEANUP=PASS",
+            "P01_V516_OFFICIAL_V518_ASSET_READ=PASS",
             "P01_V516_BOOTSTRAP_ROLLBACK=PASS",
             "P01_V516_INTERRUPTED_APPLY=PASS",
             "P01_V516_INTERRUPTED_RECOVERY=PASS",
@@ -432,7 +447,6 @@ def remote():
              not local_git(CANDIDATE,"status","--porcelain"),"PRODUCT_SOURCE_CHANGED")
         print("P01_V516_BOOTSTRAP_MACHINE_GATE=PASS",flush=True)
         return
-    print("P01_SYS02_REGISTERED_READ_SCOPE=PASS")
     env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
     env["VF_TEST_STAGE"]=str(root)
     env["VF_TEST_MODE"]=req["remote"]
