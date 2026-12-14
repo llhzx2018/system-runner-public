@@ -245,6 +245,38 @@ def verify_legacy_bootstrap_revision(root, q, inspect_only):
         die("reviewed bootstrap checked out bytes mismatch")
 
 
+# Exact v520 maintenance scope: the existing history display is paired with
+# the existing updater's standalone CLI history helper. No general UI or
+# updater path admission expansion, no credential-bearing candidate runtime.
+P01_V520_HISTORY_REVIEW = {
+    "schema": "p01-reviewed-updater-self-upgrade/v1",
+    "source_version": "2.47.519",
+    "version": "2.47.520",
+    "source": "0f017924aa85ad2b469681a5fbd53b87d342f01a",
+    "source_tree": "74405d15a211389ab36f00783df2ca67e8125202",
+    "target_sha": "1cd1229765a3965d9578e2fd8b991c650b555a07",
+    "target_tree": "c8876c2a1a5472ac330edc3ebbbeb69b1c23cfb8",
+    "release_id": 481429158,
+    "full": {
+        "id": 878999226,
+        "bytes": 1892346,
+        "sha256": "57948799941daf04c9fc7e2bba204801638b2149ae5cee72816b0b7439f6f676"
+    },
+    "update": {
+        "id": 878999301,
+        "bytes": 4094111,
+        "sha256": "a1144658444f46d4843b21e84e535e30a0398454766dbefb3f5f3370322e22df"
+    },
+    "changes": {
+        "app/UpdateManager.php": "12f2c41abea4e3fb87ece4933934bcb0ec08406c",
+        "assets/update-core.js": "f31e34f2620dae38f061622db033d344b54ec277"
+    }
+}
+
+def is_v520_history_review(q):
+    return q == P01_V520_HISTORY_REVIEW
+
+
 def reviewed_inputs(path: Path) -> dict:
     q = exact_json(path.read_bytes())
     fields = {
@@ -276,7 +308,7 @@ def reviewed_inputs(path: Path) -> dict:
             "app/CoreUpdates/GitHubMajorReleaseMethods.php" in changes):
         if not is_v516_bootstrap_review(q):
             die("reviewed legacy v516 bootstrap profile mismatch")
-    elif not set(changes) <= SELF_UPGRADE_PATHS:
+    elif not set(changes) <= SELF_UPGRADE_PATHS and not is_v520_history_review(q):
         die("reviewed updater path outside safety boundary")
     if not all(isinstance(v, str) and SHA1.fullmatch(v) for v in changes.values()):
         die("invalid reviewed updater blob")
@@ -648,7 +680,10 @@ def main() -> None:
     rename_exception = False
     if q:
         validate_runtime_delta(q, source_files, target_files, before, after)
-        if set(modified_updaters) != set(q["changes"]):
+        expected_updaters = set(q["changes"])
+        if is_v520_history_review(q):
+            expected_updaters.remove("assets/update-core.js")
+        if set(modified_updaters) != expected_updaters:
             die("reviewed updater mechanism delta mismatch")
     elif modified_updaters:
         legacy = [rel for rel in UPDATER_PATHS if source_files.get(rel) != target_files.get(rel)]
@@ -728,7 +763,8 @@ def main() -> None:
         die("journal-capable Atomic engine unavailable")
     atomic_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(atomic_module)
-    repair = atomic_module.build_repair(source_files, target_files, "")
+    repair = atomic_module.build_repair(source_files, target_files, "",
+                                        standalone_history=bool(q and is_v520_history_review(q)))
     repair = replace_public(repair, "SOURCE_VERSION", args.source_version)
     repair = replace_public(repair, "TARGET_VERSION", args.version)
     repair = replace_public(repair, "TARGET_SCHEMA", old_schema)

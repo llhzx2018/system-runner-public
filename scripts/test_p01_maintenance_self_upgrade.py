@@ -421,4 +421,31 @@ class IssuedChannelScope(unittest.TestCase):
             with self.assertRaises(Exception):proof.issued_manifests(root)
 
 
+class V520HistoryScope(unittest.TestCase):
+    def test_exact_review_no_general_ui_admission(self):
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"q.json"
+            q=copy.deepcopy(m.P01_V520_HISTORY_REVIEW)
+            f.write_text(json.dumps(q));self.assertEqual(m.reviewed_inputs(f),q)
+            for key in ("target_sha","target_tree","source","source_tree","version","source_version"):
+                bad=copy.deepcopy(q);bad[key]="0"*40 if "sha" in key or key in ("source","source_tree","target_tree") else "2.47.521"
+                f.write_text(json.dumps(bad))
+                with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+            bad=copy.deepcopy(q);bad["changes"]["assets/update-core.js"]="a"*40
+            f.write_text(json.dumps(bad))
+            with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+
+    def test_standalone_engine_opt_in_preserves_online_call(self):
+        engine=Path(__file__).with_name("p01-build-release-v2.py")
+        spec=importlib.util.spec_from_file_location("atomic_v520_test",engine)
+        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+        old=mod.build_repair({"VERSION.txt":b"old"},{"VERSION.txt":b"new"},"")
+        new=mod.build_repair({"VERSION.txt":b"old"},{"VERSION.txt":b"new"},"",standalone_history=True)
+        self.assertNotIn("recordStandaloneAtomicHistory",old)
+        self.assertIn("run(string $root,bool $standaloneCli=false)",new)
+        self.assertIn("VfAtomicPackage::run(substr($a,6),true)",new)
+        self.assertIn("if($standaloneCli){require_once",new)
+        self.assertLess(new.index("recordStandaloneAtomicHistory"),new.index("'phase'=>'commit_ready'"))
+
+
 if __name__=="__main__":unittest.main()

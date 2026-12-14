@@ -11,7 +11,7 @@ m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 def b64json(x): return base64.b64encode(json.dumps(x,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode()).decode()
 def sha(b): return hashlib.sha256(b).hexdigest()
 
-def build_repair(source:dict[str,bytes],target:dict[str,bytes],bridge_update_hash:str)->str:
+def build_repair(source:dict[str,bytes],target:dict[str,bytes],bridge_update_hash:str,*,standalone_history:bool=False)->str:
     src_manifest={k:sha(v) for k,v in source.items()}
     target_manifest={k:sha(v) for k,v in target.items() if k!='release-manifest.json'}
     payload={k:base64.b64encode(v).decode() for k,v in target.items()}
@@ -90,6 +90,28 @@ if(defined('VF_ATOMIC_LIBRARY_MODE')&&VF_ATOMIC_LIBRARY_MODE)return;
 if(PHP_SAPI==='cli'){try{if(in_array('--self-test',$argv,true)){echo json_encode(VfAtomicPackage::selfTest(),JSON_UNESCAPED_SLASHES)."\n";exit(0);}foreach($argv as $a){if(strpos($a,'--verify-source=')===0){$r=VfAtomicPackage::verifySource(substr($a,16));echo json_encode($r)."\n";exit($r['ok']?0:1);}if(strpos($a,'--verify-target=')===0){$r=VfAtomicPackage::verifyTarget(substr($a,16));echo json_encode($r)."\n";exit($r['ok']?0:1);}if(strpos($a,'--run=')===0){echo json_encode(VfAtomicPackage::run(substr($a,6)),JSON_UNESCAPED_SLASHES)."\n";exit(0);}}fwrite(STDERR,"Use --self-test, --verify-source=PATH, --verify-target=PATH or --run=PATH\n");exit(2);}catch(Throwable $e){fwrite(STDERR,$e->getMessage()."\n");exit(1);}}
 $root=__DIR__;require_once $root.'/app/bootstrap.php';vf_security_headers(true);header('X-Robots-Tag: noindex,nofollow,noarchive');vf_start_session();if(!vf_is_admin()){http_response_code(403);echo '<!doctype html><meta charset="utf-8"><title>VF Start 升级</title><p>需要管理员登录后再执行升级。</p>';exit;}$csrf=vf_csrf_token();$result=null;$error='';if(($_SERVER['REQUEST_METHOD']??'GET')==='POST'){try{if(!hash_equals($csrf,(string)($_POST['csrf']??'')))throw new RuntimeException('请求已过期。');$result=VfAtomicPackage::run($root);}catch(Throwable $e){$error=$e->getMessage();}}?><!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VF Start V<?=htmlspecialchars(VfAtomicPackage::TARGET_VERSION)?> 升级</title></head><body><main><h1>VF Start 升级</h1><?php if($result):?><h2>升级完成</h2><p>版本：V<?=htmlspecialchars(VfAtomicPackage::TARGET_VERSION)?></p><p><a href="./">打开 VF Start</a></p><?php elseif($error!==''):?><h2>升级失败</h2><p><?=htmlspecialchars($error,ENT_QUOTES,'UTF-8')?></p><?php else:?><p>将从 V<?=htmlspecialchars(VfAtomicPackage::SOURCE_VERSION)?> 升级到 V<?=htmlspecialchars(VfAtomicPackage::TARGET_VERSION)?>。执行前会建立数据库、配置和源码恢复点。</p><form method="post"><input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf,ENT_QUOTES,'UTF-8')?>"><button type="submit">执行原子升级</button></form><p><a href="./">返回 VF Start</a></p><?php endif;?></main></body></html>
 '''
+    if standalone_history:
+        # Only the exact reviewed maintenance builder opts in. The original
+        # online library call remains run($root), never a duplicate SSH row.
+        def exact_replace(text, old, new):
+            if text.count(old) != 1:
+                raise ValueError("Standalone Atomic history anchor mismatch")
+            return text.replace(old,new,1)
+        template=exact_replace(template,
+            "public static function run(string $root): array {",
+            "public static function run(string $root,bool $standaloneCli=false): array {")
+        template=exact_replace(template,
+            "        self::selfTest();$root=",
+            "        if($standaloneCli&&(PHP_SAPI!=='cli'||(defined('VF_ATOMIC_LIBRARY_MODE')&&VF_ATOMIC_LIBRARY_MODE)))throw new RuntimeException('Standalone CLI history mode refused.');$startedAt=gmdate('c');\n        self::selfTest();$root=")
+        template=exact_replace(template,
+            "$dbv=self::dbVerify($db);self::jsonWrite($journal,",
+            "$dbv=self::dbVerify($db);if($standaloneCli){require_once $root.'/app/UpdateManager.php';$historyDb=new PDO('sqlite:'.$db,null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);try{$historyDb->exec('PRAGMA foreign_keys=ON');$historyDb->exec('PRAGMA busy_timeout=5000');VfUpdateManager::recordStandaloneAtomicHistory($historyDb,self::SOURCE_VERSION,self::TARGET_VERSION,$startedAt);}finally{$historyDb=null;}}self::jsonWrite($journal,")
+        template=exact_replace(template,
+            "@unlink($journal);self::removeTree($stage);$stage='';",
+            "if(!@unlink($journal))throw new RuntimeException('Atomic commit journal removal failed.');self::removeTree($stage);$stage='';")
+        template=exact_replace(template,
+            "VfAtomicPackage::run(substr($a,6))",
+            "VfAtomicPackage::run(substr($a,6),true)")
     return template.replace('@@SOURCE_MANIFEST@@',b64json(src_manifest)).replace('@@TARGET_MANIFEST@@',b64json(target_manifest)).replace('@@PAYLOAD@@',b64json(payload)).replace('@@REMOVED@@',b64json(removed)).replace('@@ALTERNATES@@',b64json(alternates))
 
 m.build_repair=build_repair
