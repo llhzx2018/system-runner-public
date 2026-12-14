@@ -187,6 +187,30 @@ jobs:
             printf 'P12_V013_OFFICIAL_FULL=%s\n' "$work/predecessor.zip"
             printf 'P12_V014_ARTIFACT_DIR=%s\n' "$work/originals"
           } >> "$GITHUB_ENV"
+      - name: Provision previously verified Public Runner PHP 8.4 and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.4'
+          extensions: mbstring,pdo_sqlite,pdo_mysql,sqlite3,dom,xml,fileinfo,curl,openssl,zip
+          tools: composer:v2
+          coverage: none
+      - name: Verify exact admitted PHP and Composer toolchain
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          if ! command -v php >/dev/null; then echo P12_V014_PHP_MISSING; exit 2; fi
+          if ! command -v composer >/dev/null; then echo P12_V014_COMPOSER_MISSING; exit 2; fi
+          php -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80500 ? 0 : 1);'
+          modules="$(php -m)"
+          for ext in mbstring pdo_sqlite pdo_mysql sqlite3 dom xml fileinfo curl openssl zip; do
+            if ! printf '%s\n' "$modules" | grep -Eiq "^$ext$"; then
+              echo "P12_V014_REQUIRED_PHP_EXTENSION_MISSING=$ext" >&2
+              exit 2
+            fi
+          done
+          composer --version --no-ansi | grep -Eq '^Composer version 2\.'
+          echo P12_V014_PUBLIC_PHP84_COMPOSER=PASS
       - name: Bind live owning exact main and immutable predecessor using existing Private Read
         shell: bash
         env:
@@ -274,34 +298,6 @@ jobs:
           PY
           bash -n "$P12_V014_CONTROL_SOURCE/scripts/p12-v014-final-package-control.sh"
           test "$(git -C "$P12_V014_CONTROL_SOURCE" hash-object scripts/p12-v014-final-package-control.sh)" = 07261f2cd32a8ce6e8a2547e199c74235d443534
-      - name: Reuse preinstalled PHP 8.4 and Composer (no sudo or network install)
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          set +x
-          umask 077
-          php84="$(realpath -e "$(command -v php8.4)")"
-          composer_bin="$(realpath -e "$(command -v composer)")"
-          test -x "$php84" && test -x "$composer_bin"
-          "$php84" -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80500 ? 0 : 1);'
-          modules="$("$php84" -m)"
-          for ext in mbstring pdo_sqlite pdo_mysql sqlite3 dom xml fileinfo curl openssl zip; do
-            if ! printf '%s\n' "$modules" | grep -Eiq "^${ext}$"; then
-              echo "P12_V014_REQUIRED_PHP_EXTENSION_MISSING=$ext" >&2
-              exit 2
-            fi
-          done
-          php_runtime="$RUNNER_TEMP/p12-v014-php-runtime-$GITHUB_RUN_ID"
-          test ! -e "$php_runtime" && test ! -L "$php_runtime"
-          install -d -m 0700 "$php_runtime"
-          printf '#!/bin/sh\nexec "%s" "$@"\n' "$php84" > "$php_runtime/php"
-          printf '#!/bin/sh\nexport PATH="%s:$PATH"\nexec "%s" "$@"\n' "$php_runtime" "$composer_bin" > "$php_runtime/composer"
-          chmod 0700 "$php_runtime/php" "$php_runtime/composer"
-          export PATH="$php_runtime:$PATH"
-          php -r 'exit(PHP_VERSION_ID >= 80401 && PHP_VERSION_ID < 80500 ? 0 : 1);'
-          composer --version --no-ansi | grep -Eq '^Composer version 2\.'
-          printf '%s\n' "$php_runtime" >> "$GITHUB_PATH"
-          echo P12_V014_PREINSTALLED_PHP84_COMPOSER=PASS
       - name: Install SHA256-verified Node 24.22.3 and isolated pnpm
         shell: bash
         run: |
