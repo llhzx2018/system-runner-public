@@ -49,6 +49,12 @@ PROFILES = {
 INTEGRATION_DIFF_ALLOWLIST = {
     "APP01": frozenset({".github/workflows/vf-native-update.yml"}),
 }
+# APP02 adopted its existing maintenance workflow, not a new file.  Admit
+# only the exact reviewed before/after regular Git blobs from APP02 #276/#277.
+# This is a closed transition, not a general workflow-modification whitelist.
+APP02_REVIEWED_WORKFLOW = ".github/workflows/maintenance-reverify.yml"
+APP02_WORKFLOW_BEFORE = ("blob", "100644", "ebe92c92d8f30ffcf378a603d89a1c6a91ca9627", 1666)
+APP02_WORKFLOW_AFTER = ("blob", "100644", "f7e7638c8f99bb91d4f9b68c48ab3c85a17e608d", 45082)
 INTEGRATION_PROTECTED_PATHS = frozenset({"VERSION", "src/VERSION.txt"})
 INTEGRATION_PROTECTED_PREFIXES = ("docs/authority/",)
 APP01_UPDATE_POINTER_SCHEMA = "vf.shared-publisher.base64-shards-pointer.v1"
@@ -285,7 +291,9 @@ def main_identity(api, repo, q):
         need(integrated_tree == q["tree"], "INTEGRATED_TREE_MISMATCH")
         return
 
-    allowed = INTEGRATION_DIFF_ALLOWLIST.get(q["project"], frozenset())
+    app02_transition = q["project"] == "APP02" and repo == profile("APP02")[0]
+    allowed = (frozenset({APP02_REVIEWED_WORKFLOW}) if app02_transition else
+               INTEGRATION_DIFF_ALLOWLIST.get(q["project"], frozenset()))
     need(bool(allowed), "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
     need(comparison.get("too_large") is not True, "INTEGRATION_DIFF_TRUNCATED")
@@ -305,9 +313,13 @@ def main_identity(api, repo, q):
     need(len(changed) == 1 and changed[0] in allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
     path = changed[0]
     entry = integrated.get(path)
-    need(original.get(path) is None and entry is not None and entry[0] == "blob" and
-         entry[1] == "100644" and entry[3] <= 2 * 1024 * 1024,
-         "INTEGRATION_DIFF_NOT_ADDITION")
+    if app02_transition:
+        need(original.get(path) == APP02_WORKFLOW_BEFORE and
+             entry == APP02_WORKFLOW_AFTER, "APP02_REVIEWED_WORKFLOW_DRIFT")
+    else:
+        need(original.get(path) is None and entry is not None and entry[0] == "blob" and
+             entry[1] == "100644" and entry[3] <= 2 * 1024 * 1024,
+             "INTEGRATION_DIFF_NOT_ADDITION")
 
 
 def tree_entry(api, repo, tree, path):
