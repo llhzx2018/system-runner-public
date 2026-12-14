@@ -103,6 +103,90 @@ class BuilderSafety(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"LEGACY_BOOTSTRAP_REVIEW_IDENTITY"):
             proof.legacy_bootstrap_profile(request,changed)
 
+    def test_dynamic_bootstrap_review_only_allows_exact_three_identity_fields(self):
+        q=copy.deepcopy(m.P01_V516_BOOTSTRAP_REVIEW)
+        q.update(target_sha="1"*40,target_tree="2"*40,bootstrap_script_blob="3"*40)
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"review.json";f.write_text(json.dumps(q))
+            self.assertEqual(m.reviewed_inputs(f),q)
+            profile=proof.legacy_bootstrap_profile(
+                {"remote":"legacy-bootstrap","candidate_pr":1988,"review_comment":1},q)
+            for field in ("target_sha","target_tree","bootstrap_script_blob"):
+                self.assertEqual(profile[field],q[field])
+            for request in (
+                {"remote":"legacy-bootstrap","candidate_pr":1988},
+                {"remote":"legacy-bootstrap","candidate_pr":1988,"review_comment":True},
+                {"remote":"legacy-bootstrap","candidate_pr":1987,"review_comment":1},
+            ):
+                with self.assertRaises(ValueError):
+                    proof.legacy_bootstrap_profile(request,q)
+            for bad in (dict(q,bootstrap_script_blob="bad"),dict(q,version="2.47.520"),
+                        dict(q,changes=dict(q["changes"],**{"app/Auth.php":H})),
+                        dict(q,full=dict(q["full"],sha256="0"*64)),
+                        {k:v for k,v in q.items() if k!="bootstrap_script_blob"}):
+                f.write_text(json.dumps(bad))
+                with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+
+    def test_dynamic_bootstrap_revision_uses_real_complete_git_diff(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def run(*a):return subprocess.check_output(["git","-C",str(root),*a],stderr=subprocess.DEVNULL).decode().strip()
+            run("init","-q");run("config","user.name","fixture");run("config","user.email","fixture@example.invalid")
+            script=root/m.LEGACY_BOOTSTRAP_PATH;script.parent.mkdir()
+            script.write_bytes(OLD);(root/"VERSION").write_text("2.47.519")
+            run("add",".");run("commit","-qm","reviewed anchor")
+            anchor=dict(m.P01_V516_BOOTSTRAP_REVIEW,target_sha=run("rev-parse","HEAD"),
+                        target_tree=run("rev-parse","HEAD^{tree}"))
+            script.write_bytes(NEW);run("add",".");run("commit","-qm","bootstrap only")
+            q=dict(anchor,target_sha=run("rev-parse","HEAD"),target_tree=run("rev-parse","HEAD^{tree}"),
+                   bootstrap_script_blob=m.git_blob(NEW))
+            with mock.patch.object(m,"P01_V516_BOOTSTRAP_REVIEW",anchor),mock.patch.object(m,"LEGACY_BOOTSTRAP_ANCHOR_BLOB",m.git_blob(OLD)):
+                m.verify_legacy_bootstrap_revision(root,q,True)
+                with self.assertRaisesRegex(SystemExit,"inspection only"):
+                    m.verify_legacy_bootstrap_revision(root,q,False)
+                with self.assertRaisesRegex(SystemExit,"script blob mismatch"):
+                    m.verify_legacy_bootstrap_revision(root,dict(q,bootstrap_script_blob=H),True)
+                (root/"VERSION").write_text("2.47.520");run("add",".");run("commit","-qm","unapproved delta")
+                extra=dict(q,target_sha=run("rev-parse","HEAD"),target_tree=run("rev-parse","HEAD^{tree}"))
+                with self.assertRaisesRegex(SystemExit,"outside exact script scope"):
+                    m.verify_legacy_bootstrap_revision(root,extra,True)
+
+    def test_dynamic_bootstrap_owning_record_and_tree_cannot_be_substituted(self):
+        from unittest import mock
+        anchor=m.P01_V516_BOOTSTRAP_REVIEW
+        q=dict(anchor,target_sha="1"*40,target_tree="2"*40,bootstrap_script_blob="3"*40)
+        req={"candidate_pr":1988,"remote":"legacy-bootstrap","review_comment":17}
+        repo=proof.PRODUCT
+        p=proof.shared
+        comment=dict(id=17,user=dict(id=p.OID,login=p.OWNER),author_association="OWNER",
+                     issue_url="https://api.github.com/repos/"+repo+"/issues/1988",
+                     created_at="stamp",updated_at="stamp",
+                     body=("VF-APP01-LEGACY-BOOTSTRAP-REVIEW-V1 SOURCE="+q["target_sha"]+
+                           " TREE="+q["target_tree"]+" BLOB="+q["bootstrap_script_blob"]))
+        path=m.LEGACY_BOOTSTRAP_PATH
+        before={path:("blob","100644",m.LEGACY_BOOTSTRAP_ANCHOR_BLOB,3)}
+        after={path:("blob","100644",q["bootstrap_script_blob"],3)}
+        comparison=dict(status="ahead",merge_base_commit={"sha":anchor["target_sha"]})
+        def check(c,trees,cmp=comparison):
+            with mock.patch.object(p,"get",side_effect=[c,cmp]),mock.patch.object(p,"commit_tree"),mock.patch.object(p,"tree_inventory",side_effect=trees):
+                proof.verify_legacy_owning_review(None,repo,req,q)
+        check(comment,[before,after])
+        for bad in (dict(comment,updated_at="edited"),dict(comment,author_association="MEMBER"),
+                    dict(comment,body=q["target_sha"]),
+                    dict(comment,body="not approved "+comment["body"]),
+                    dict(comment,body=comment["body"]+"\n"+comment["body"]),
+                    dict(comment,issue_url=comment["issue_url"]+"1")):
+            with self.assertRaisesRegex(ValueError,"OWNING_REVIEW_IDENTITY"):
+                check(bad,[before,after])
+        for bad in (dict(after,VERSION=("blob","100644",H,1)),
+                    {path:("blob","120000",q["bootstrap_script_blob"],3)},
+                    {path:("blob","100644",H,3)}):
+            with self.assertRaisesRegex(ValueError,"EXACT_SCRIPT_DELTA"):
+                check(comment,[before,bad])
+        with self.assertRaisesRegex(ValueError,"ANCHOR_ANCESTRY"):
+            check(comment,[before,after],dict(comparison,status="diverged"))
+
     def test_archive_and_digest(self):
         data=zipped("app/safe.php",b"ok")
         self.assertEqual(m.archive_files(data)["app/safe.php"],b"ok")

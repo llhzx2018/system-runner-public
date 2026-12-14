@@ -76,6 +76,39 @@ Formal Release GO remain authoritative. No sealed/retired project, public CLI
 or Pages admission is implied. No new workflow, token, control branch or
 Publisher script is created for ordinary versions.
 
+Existing product windows consume the merged shared Publisher directly through
+its reviewed Owner-request entry. For approved ZIP assets only, the existing
+segmented-base64 transport format is shared across the existing private asset
+profiles: the product's own trusted native job may call
+`prepare_segmented_zip(repo, asset, request, original_bytes)` from the pinned
+Public implementation, retain the returned exact pointer/manifest/chunk members
+on its existing private hold, and submit the ordinary Publisher verify request
+using the ORIGINAL ZIP's bytes/SHA256/Git blob (not the pointer's identity).
+The common reader verifies repository/profile/version/path, complete ordered
+chunk inventory, each Git blob, manifest, original bytes/hash/blob and ZIP
+integrity. This encoder has no remote write or authority-granting capability.
+The original tested files and applicable product acceptance remain mandatory;
+no candidate becomes formal-main or gains release-write authority by transport.
+
+For the existing APP01 v516 legacy-bootstrap reviewed lane, the historical
+assets, runtime delta, payload, staged Manifest and reviewed anchor remain
+fixed. A subsequent script-only correction can be admitted without another
+SYS03 source PR: the product window reviews the actual full delta, records the
+exact Source/Tree/Bootstrap Blob in its private owning Draft PR review record
+(one affirmative exact line `VF-APP01-LEGACY-BOOTSTRAP-REVIEW-V1 SOURCE=<sha> TREE=<tree> BLOB=<blob>`),
+and submits the existing fresh Owner request with `review.target_sha`,
+`review.target_tree`, `review.bootstrap_script_blob` and the top-level
+`review_comment` ID. Live same-repository Owner PR/review identity, anchor
+ancestry, complete tree difference (only the existing regular bootstrap file),
+actual checked-out blob, inspection-only boundary and all original historic
+checks are required; runtime, fixture, VERSION, authority or other path drift
+is refused. The credential-bearing remote probe still loads only the pinned
+installed transport, not the bootstrap. No arbitrary caller command, new
+workflow, token or cross-repository Hyper-V route. Other products continue
+to use their existing reviewed native test entry and common execution engine;
+this lane is not a generic authorization for arbitrary product code.
+
+
 Identity is exact-main by default: original Source/Tree must equal current
 main HEAD/Tree. The separately approved integrated-original mode binds
 Original Source/Tree and Integrated Main Source/Tree independently. Original

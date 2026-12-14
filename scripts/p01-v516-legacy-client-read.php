@@ -54,9 +54,40 @@ try {
     $profile = is_string($profileRaw) ? json_decode($profileRaw, true, 512, JSON_THROW_ON_ERROR) : null;
     if (!is_array($profile)
         || ($profile['source_version'] ?? null) !== '2.47.516'
-        || ($profile['target_sha'] ?? null) !== 'fe8d2567b0bfae188f46274582c988848ff8a144'
-        || ($profile['target_tree'] ?? null) !== 'e5d85c880f2b7c4264d87a65d2e933843db64135') {
+        || !is_string($profile['target_sha'] ?? null) || !preg_match('/^[0-9a-f]{40}$/D', $profile['target_sha'])
+        || !is_string($profile['target_tree'] ?? null) || !preg_match('/^[0-9a-f]{40}$/D', $profile['target_tree'])
+        || !is_string($profile['bootstrap_script_blob'] ?? null) || !preg_match('/^[0-9a-f]{40}$/D', $profile['bootstrap_script_blob'])) {
         p01v516_stop('PROFILE_IDENTITY_INVALID');
+    }
+
+    // Recheck the approved exact checkout locally before loading any client.
+    // Git receives no runtime read credential. The trusted Python wrapper
+    // separately binds this profile to the live Owner request and PR review.
+    $gitEnvironment = ['PATH' => (string)getenv('PATH'), 'HOME' => (string)getenv('HOME'),
+        'LANG' => 'C', 'GIT_CONFIG_NOSYSTEM' => '1', 'GIT_CONFIG_GLOBAL' => '/dev/null'];
+    $checks = [
+        ['HEAD', $profile['target_sha']],
+        ['HEAD^{tree}', $profile['target_tree']],
+        ['HEAD:scripts/p01_v516_repository_id_bootstrap.php', $profile['bootstrap_script_blob']],
+    ];
+    foreach ($checks as [$revision, $expected]) {
+        $proc = proc_open(['git', '-C', $candidate, 'rev-parse', $revision],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $gitEnvironment);
+        if (!is_resource($proc)) p01v516_stop('PROFILE_GIT_PROBE_FAILED');
+        fclose($pipes[0]);
+        $out = stream_get_contents($pipes[1], 256);
+        $err = stream_get_contents($pipes[2], 256);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        if (proc_close($proc) !== 0 || !is_string($out) || trim($out) !== $expected || $err !== '') {
+            p01v516_stop('PROFILE_GIT_IDENTITY_MISMATCH');
+        }
+    }
+    $bootstrapPath = $candidate . '/scripts/p01_v516_repository_id_bootstrap.php';
+    $bootstrapBytes = is_file($bootstrapPath) && !is_link($bootstrapPath) ? file_get_contents($bootstrapPath) : false;
+    if (!is_string($bootstrapBytes) ||
+        sha1('blob ' . strlen($bootstrapBytes) . "\0" . $bootstrapBytes) !== $profile['bootstrap_script_blob']) {
+        p01v516_stop('PROFILE_BOOTSTRAP_BLOB_MISMATCH');
     }
 
     // No full application bootstrap or other product code gets the read token.

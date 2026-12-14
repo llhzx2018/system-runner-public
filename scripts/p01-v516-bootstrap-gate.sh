@@ -35,9 +35,6 @@ test -d "$REL" && test ! -L "$REL"
 test -d "$CANDIDATE" && test ! -L "$CANDIDATE"
 test -f "$PROFILE" && test ! -L "$PROFILE"
 test -d "$STAGE" && test ! -L "$STAGE"
-test "$(git -C "$CANDIDATE" rev-parse HEAD)" = "fe8d2567b0bfae188f46274582c988848ff8a144"
-test "$(git -C "$CANDIDATE" rev-parse 'HEAD^{tree}')" = "e5d85c880f2b7c4264d87a65d2e933843db64135"
-test "$(git -C "$CANDIDATE" rev-parse HEAD:scripts/p01_v516_repository_id_bootstrap.php)" = "a6282c94ac0e76f823521dfb5e7fc61ef4198dca"
 test "$(git -C "$CANDIDATE" rev-parse HEAD:tests/fixtures/v516/P01-516-518.json)" = "42148ce264423b235c33a5d69d56a9627844213a"
 test -z "$(git -C "$CANDIDATE" status --porcelain)"
 test "$(stat -c %s "$FULL")" = "1874648"
@@ -46,14 +43,24 @@ test "$(stat -c %s "$UPDATE")" = "4058614"
 test "$(sha256sum "$UPDATE" | cut -d' ' -f1)" = "962a3b084b5bf2294baa092bb1098b6ea8f52b999bf24dcb92a0064ddad325a8"
 echo P01_V516_FULL_BYTES=PASS
 
-python3 - "$PROFILE" <<'PY'
-import json,sys
+python3 - "$PROFILE" "$CANDIDATE" <<'PY'
+import hashlib,json,pathlib,re,subprocess,sys
 p=json.load(open(sys.argv[1],encoding="utf-8"))
+root=pathlib.Path(sys.argv[2])
+def git(*args):
+    return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+for key in ("target_sha","target_tree","bootstrap_script_blob"):
+    assert re.fullmatch(r"[0-9a-f]{40}",p[key])
+assert git("rev-parse","HEAD")==p["target_sha"]
+assert git("rev-parse","HEAD^{tree}")==p["target_tree"]
+script="scripts/p01_v516_repository_id_bootstrap.php"
+assert git("ls-tree","HEAD","--",script)=="100644 blob "+p["bootstrap_script_blob"]+"\t"+script
+assert not (root/script).is_symlink()
+raw=(root/script).read_bytes()
+assert hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==p["bootstrap_script_blob"]
 assert p["source_version"]=="2.47.516"
 assert p["source"]=="ab49e83c4715cc9246c4333679fc5388e554cc98"
 assert p["source_tree"]=="20820cabb6c018e7e2f34bfa04dcc7e604835de3"
-assert p["target_sha"]=="fe8d2567b0bfae188f46274582c988848ff8a144"
-assert p["target_tree"]=="e5d85c880f2b7c4264d87a65d2e933843db64135"
 assert p["full"]["id"]==766156722 and p["full"]["bytes"]==1874648
 assert p["full"]["sha256"]=="016edb85c7cfa48bf939d69fce1f0925f6f50647fded286a5b6df3789ca580ce"
 assert p["update"]["id"]==766156724 and p["update"]["bytes"]==4058614
@@ -305,6 +312,22 @@ unzip -q "$ZIP" -d "$WORK/official"
 REPAIR="$WORK/official/repair-v2.47.518.php"
 php -l "$REPAIR" >/dev/null
 verify_new_payload "$SUCCESS_SITE"
+# The official v518 package pins original v516 source bytes, not the
+# temporary historical-client download bridge. Retain the verified ZIP,
+# restore this SAME installation through its protected bootstrap rollback,
+# and let the unmodified official source preflight remain authoritative.
+PHASE=V518_RESTORE_ISSUED_SOURCE
+php "$BOOTSTRAP" rollback --site="$SUCCESS_SITE" --confirm=I_APPROVE_P01_V516_REPOSITORY_ID_BOOTSTRAP_ROLLBACK >"$WORK/official-bridge-rollback.log" 2>&1 || fail V518_BRIDGE_ROLLBACK
+grep -Fxq "P01_V516_REPOSITORY_ID_BOOTSTRAP=ROLLED_BACK" "$WORK/official-bridge-rollback.log" || fail V518_BRIDGE_ROLLBACK
+php "$BOOTSTRAP" inspect --site="$SUCCESS_SITE" >"$WORK/official-bridge-inspect.log" 2>&1
+grep -Fxq "P01_V516_REPOSITORY_ID_BOOTSTRAP=ROLLED_BACK" "$WORK/official-bridge-inspect.log"
+verify_original_payload "$SUCCESS_SITE"
+verify_sentinel "$SUCCESS_SITE" "$SUCCESS_ID" "P01 v516 Bootstrap Sentinel"
+snapshot_db "$SUCCESS_SITE" "$WORK/official-before-apply.json"
+compare_snapshots "$WORK/success-before.json" "$WORK/official-before-apply.json"
+verify_cli "$SUCCESS_SITE"
+test "$(stat -c %s "$ZIP")" = "4067215"
+test "$(sha256sum "$ZIP" | cut -d' ' -f1)" = "e704f767b855a0d5fd21516cc36329aa9b5eff4870c45f71b82930a43c4bbe14"
 php "$REPAIR" --verify-source="$SUCCESS_SITE" >"$WORK/official-source.log" 2>&1 || fail V518_SOURCE_PREFLIGHT
 grep -Fq '"ok":true' "$WORK/official-source.log" || fail V518_SOURCE_PREFLIGHT
 PHASE=V518_ATOMIC_ROLLBACK
@@ -320,7 +343,7 @@ php "$REPAIR" --verify-source="$SUCCESS_SITE" >"$WORK/official-restored-source.l
 grep -Fq '"ok":true' "$WORK/official-restored-source.log" || fail V518_RESTORED_SOURCE_PREFLIGHT
 php -r '$r=include $argv[1]."/app/.runtime.php"; if(!is_array($r)||empty($r["data_dir"])||file_exists($r["data_dir"]."/updates/p01-atomic-transaction.json")) exit(1);' "$SUCCESS_SITE" || fail V518_ROLLBACK_JOURNAL_REMAINED
 test "$(tr -d '\r\n ' < "$SUCCESS_SITE/VERSION.txt")" = "2.47.516"
-verify_new_payload "$SUCCESS_SITE"
+verify_original_payload "$SUCCESS_SITE"
 verify_sentinel "$SUCCESS_SITE" "$SUCCESS_ID" "P01 v516 Bootstrap Sentinel"
 snapshot_db "$SUCCESS_SITE" "$WORK/official-after-rollback.json"
 compare_snapshots "$WORK/success-before.json" "$WORK/official-after-rollback.json"
