@@ -118,7 +118,10 @@ Identity is exact-main by default: original Source/Tree must equal current
 main HEAD/Tree. The separately approved integrated-original mode binds
 Original Source/Tree and Integrated Main Source/Tree independently. Original
 Source must be a real ancestor of Integrated Main; the complete recursive Git
-tree inventory must be non-truncated; every changed path must match the
+tree inventory must be non-truncated. APP01 normal Merge Commit may bind a distinct
+Integrated Main commit with the exact same Git Tree and zero inventory delta,
+only after the same actual ancestor, main and complete inventory checks. No
+nonempty diff exception is added. Every changed path must match the
 project's reviewed non-product-file allowlist as an addition only. APP01's
 initial allowlist contains only .github/workflows/vf-native-update.yml.
 VERSION, product source, owning Authority, deletions, renames, mode changes,

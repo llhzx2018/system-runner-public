@@ -222,6 +222,30 @@ class IntegratedIdentityTests(unittest.TestCase):
         api = IntegrationAPI(q)
         p.main_identity(api, p.profile("APP01")[0], q)
 
+    def test_app01_normal_merge_identical_tree(self):
+        q = self.dual()
+        q["integrated_tree"] = q["tree"]
+        api = IntegrationAPI(q)
+        api.after = copy.deepcopy(api.before)
+        p.main_identity(api, p.profile("APP01")[0], q)
+        for field, value, reason in (
+            ("status", "diverged", "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
+            ("main", "9"*40, "MAIN_DRIFT"),
+        ):
+            bad = IntegrationAPI(q)
+            setattr(bad, field, value)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                p.main_identity(bad, p.profile("APP01")[0], q)
+
+    def test_app01_empty_diff_distinct_tree_rejected(self):
+        q = self.dual()
+        api = IntegrationAPI(q)
+        api.after = copy.deepcopy(api.before)
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_DIFF_NOT_WHITELISTED"):
+            p.main_identity(api, p.profile("APP01")[0], q)
+
     def test_unmerged_and_diverged_sources_are_rejected(self):
         q = self.dual()
         api = IntegrationAPI(q)
