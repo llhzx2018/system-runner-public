@@ -28,6 +28,8 @@ function p01v516_same(array $actual, array $expected): bool
 }
 
 $destination = '';
+$tampered = '';
+$verifiedForApply = false;
 try {
     if (PHP_SAPI !== 'cli' || $argc !== 4) {
         p01v516_stop('CLI_ARGUMENTS_REQUIRED');
@@ -57,7 +59,10 @@ try {
         p01v516_stop('PROFILE_IDENTITY_INVALID');
     }
 
-    require_once $site . '/app/bootstrap.php';
+    // No full application bootstrap or other product code gets the read token.
+    if (trim((string)file_get_contents($site . '/VERSION.txt')) !== '2.47.516') {
+        p01v516_stop('INSTALLED_VERSION_MISMATCH');
+    }
     require_once $site . '/app/CoreUpdates/GitHubClient.php';
     require_once $site . '/app/CoreUpdates/UpdateCore.php';
     if (!class_exists('CoreUpdates\\GitHubClient')
@@ -141,11 +146,32 @@ try {
         p01v516_stop('OFFICIAL_V518_ASSET_INTEGRITY_MISMATCH');
     }
     echo "P01_V516_V518_ASSET_INTEGRITY=PASS\n";
-    if (!unlink($destination)) {
-        p01v516_stop('DOWNLOADED_ASSET_CLEANUP_FAILED');
+    // Corrupt a separate synthetic copy, never the official bytes.
+    $tampered = $stageRoot . '/p01-v518-tampered.zip';
+    if (file_exists($tampered) || is_link($tampered)) {
+        p01v516_stop('TAMPER_FIXTURE_EXISTS');
     }
-    $destination = '';
-    echo "P01_V516_OFFICIAL_ASSET_CLEANUP=PASS\n";
+    $raw = file_get_contents($destination);
+    if (!is_string($raw) || strlen($raw) !== $assetProfile['asset_bytes']) {
+        p01v516_stop('TAMPER_FIXTURE_INPUT');
+    }
+    $raw[0] = chr(ord($raw[0]) ^ 1);
+    if (file_put_contents($tampered, $raw, LOCK_EX) !== strlen($raw)
+        || !chmod($tampered, 0600)) {
+        p01v516_stop('TAMPER_FIXTURE_WRITE');
+    }
+    $rejected = $core->verifyPackage($tampered, $manifest);
+    if (($rejected['status'] ?? null) !== 'ASSET_HASH_MISMATCH') {
+        p01v516_stop('TAMPERED_ASSET_NOT_REJECTED');
+    }
+    if (!unlink($tampered)) {
+        p01v516_stop('TAMPER_FIXTURE_CLEANUP');
+    }
+    $tampered = '';
+    echo "P01_V516_TAMPERED_ASSET_REJECTED=PASS\n";
+    // Keep the verified original only in the current private temporary
+    // workspace for the next credential-free Atomic apply step.
+    $verifiedForApply = true;
 } catch (Throwable $error) {
     $message = $error->getMessage();
     $safe = preg_match('/^[A-Z0-9_:-]{3,100}$/D', $message) === 1
@@ -155,7 +181,10 @@ try {
     fwrite(STDERR, "P01_V516_REMOTE_STOP=" . $safe . "\n");
     $exitCode = 1;
 } finally {
-    if ($destination !== '' && is_file($destination) && !is_link($destination)) {
+    if ($tampered !== '' && is_file($tampered) && !is_link($tampered)) {
+        if (!unlink($tampered)) $exitCode = 1;
+    }
+    if (!$verifiedForApply && $destination !== '' && is_file($destination) && !is_link($destination)) {
         if (!unlink($destination)) $exitCode = 1;
     }
 }
