@@ -399,7 +399,6 @@ def remote():
          product.get("default_branch")=="main","APP01_READ_SCOPE")
     print("P01_SYS02_REGISTERED_READ_SCOPE=PASS")
     print("P01_APP01_REGISTERED_READ_SCOPE=PASS")
-    env=clean_env()
     if req["remote"]=="legacy":
         profile=legacy_bootstrap_profile(req,q)
         profile_file=root/"legacy-bootstrap-profile.json"
@@ -409,6 +408,7 @@ def remote():
             "VF_TEST_PROFILE_FILE":str(profile_file),
             "VF_TEST_CANDIDATE":str(CANDIDATE),
             "VF_TEST_REL":str(root/"originals"),
+            "VF_TEST_SOURCE_VERSION":q["source_version"],
             "VF_TEST_STAGE":str(root),
         })
         result=subprocess.run(["bash",str(ROOT/"scripts/p01-v516-bootstrap-gate.sh")],
