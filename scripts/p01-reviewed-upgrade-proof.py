@@ -101,8 +101,44 @@ def legacy_bootstrap_profile(request, q):
     need(request.get("remote") == "legacy-bootstrap" and
          request.get("candidate_pr") == P01_V516_BOOTSTRAP_PROFILE["candidate_pr"],
          "LEGACY_BOOTSTRAP_SCOPE")
-    need(q == build.P01_V516_BOOTSTRAP_REVIEW, "LEGACY_BOOTSTRAP_REVIEW_IDENTITY")
+    need(build.is_v516_bootstrap_review(q), "LEGACY_BOOTSTRAP_REVIEW_IDENTITY")
+    if "bootstrap_script_blob" in q:
+        need(type(request.get("review_comment")) is int and request["review_comment"] > 0,
+             "LEGACY_OWNING_REVIEW_REQUIRED")
+        return dict(P01_V516_BOOTSTRAP_PROFILE, target_sha=q["target_sha"],
+                    target_tree=q["target_tree"], bootstrap_script_blob=q["bootstrap_script_blob"])
+    need("review_comment" not in request, "LEGACY_REVIEW_SCOPE")
     return P01_V516_BOOTSTRAP_PROFILE
+
+
+def verify_legacy_owning_review(api, repo, request, q):
+    # Independent live private PR record, in addition to the fresh public
+    # Owner request. Never execute a command or choose a path from this record.
+    if "bootstrap_script_blob" not in q:
+        return
+    comment = shared.get(api, repo, "/issues/comments/" + str(request["review_comment"]))
+    need(shared.owner(comment.get("user", {})) and comment.get("author_association") == "OWNER" and
+         comment.get("id") == request["review_comment"] and
+         comment.get("issue_url") == "https://api.github.com/repos/" + repo + "/issues/" + str(request["candidate_pr"]) and
+         isinstance(comment.get("created_at"), str) and comment["created_at"] == comment.get("updated_at") and
+         isinstance(comment.get("body"), str) and len(comment["body"]) <= 30000 and
+         all(re.search(r"(?<![0-9a-f])" + q[k] + r"(?![0-9a-f])", comment["body"])
+             for k in ("target_sha", "target_tree", "bootstrap_script_blob")),
+         "LEGACY_OWNING_REVIEW_IDENTITY")
+    anchor = build.P01_V516_BOOTSTRAP_REVIEW
+    shared.commit_tree(api, repo, anchor["target_sha"], anchor["target_tree"])
+    before = shared.tree_inventory(api, repo, anchor["target_tree"])
+    after = shared.tree_inventory(api, repo, q["target_tree"])
+    changes = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    path = build.LEGACY_BOOTSTRAP_PATH
+    need(changes <= {path} and before.get(path, ())[:3] ==
+         ("blob", "100644", build.LEGACY_BOOTSTRAP_ANCHOR_BLOB) and
+         after.get(path, ())[:3] == ("blob", "100644", q["bootstrap_script_blob"]),
+         "LEGACY_EXACT_SCRIPT_DELTA")
+    cmp = shared.get(api, repo, "/compare/" + anchor["target_sha"] + "..." + q["target_sha"])
+    need(cmp.get("status") in ("identical", "ahead") and
+         cmp.get("merge_base_commit", {}).get("sha") == anchor["target_sha"], "LEGACY_ANCHOR_ANCESTRY")
+    print("P01_V516_LIVE_OWNING_REVIEW=PASS")
 
 
 def need(ok, code):
@@ -150,7 +186,8 @@ def admit():
     need(c["body"].startswith(PREFIX) and len(c["body"])<=20000,"REQUEST")
     request=shared.load(c["body"][len(PREFIX):])
     need(isinstance(request,dict) and set(request) in ({"control","gov","owning","candidate_pr","remote","review"},
-                                 {"control","gov","owning","candidate_pr","remote","review","recipient_der"}) and
+                                 {"control","gov","owning","candidate_pr","remote","review","recipient_der"},
+                                 {"control","gov","owning","candidate_pr","remote","review","review_comment"}) and
          request["control"]==os.environ.get("GITHUB_SHA")==os.environ.get("GITHUB_WORKFLOW_SHA") and
          all(isinstance(request[k],str) and re.fullmatch(HEX,request[k]) for k in ("control","gov","owning")),
          "EXACT_CONTROL_REQUEST")
@@ -175,15 +212,16 @@ def admit():
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
     q=build.reviewed_inputs(root/"review.json")
-    need((q==build.P01_V516_BOOTSTRAP_REVIEW)==(request["remote"]=="legacy-bootstrap"),
+    need(build.is_v516_bootstrap_review(q)==(request["remote"]=="legacy-bootstrap"),
          "LEGACY_PROFILE_MODE_BINDING")
     if request["remote"] == "legacy-bootstrap":
         legacy_bootstrap_profile(request,q)
         need("recipient_der" not in request,"LEGACY_NO_HANDOFF_RECIPIENT")
     elif q["version"] != q["source_version"]:
+        need("review_comment" not in request, "REVIEW_COMMENT_SCOPE")
         write_recipient(request.get("recipient_der"),root)
     else:
-        need("recipient_der" not in request,"INSPECT_ONLY_NO_HANDOFF")
+        need("recipient_der" not in request and "review_comment" not in request,"INSPECT_ONLY_NO_HANDOFF")
     shared.write_private(root/"request.json",json.dumps(request).encode())
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:
         f.write("source="+q["target_sha"]+"\nremote="+request["remote"]+"\n")
@@ -209,6 +247,8 @@ def read_inputs():
              pr["head"]["sha"]==q["target_sha"],"LEGACY_PR_MUST_REMAIN_DRAFT")
     shared.commit_tree(api,repo,q["target_sha"],q["target_tree"])
     need(shared.text_at(api,repo,q["target_tree"],"docs/authority/CURRENT.md")[1]==req["owning"],"OWNING_CURRENT")
+    if req["remote"] == "legacy-bootstrap":
+        verify_legacy_owning_review(api, repo, req, q)
     print("P01_LIVE_GOV_AND_OWNING=PASS")
     build.download_reviewed_predecessor(q,root/"originals")
 
@@ -216,7 +256,7 @@ def read_inputs():
 def print_installed_delta_receipt(stdout, q):
     # Only exact reviewed historical input, strictly structured numeric
     # ordinals and already-public labels. Never forward raw builder output.
-    if q != build.P01_V516_BOOTSTRAP_REVIEW:
+    if not build.is_v516_bootstrap_review(q):
         return
     prefix = "P01_REVIEWED_INSTALLED_DELTA="
     rows = [line[len(prefix):] for line in stdout.decode(errors="replace").splitlines()
@@ -278,7 +318,7 @@ def run_build(q, candidate, out, inspect=False):
             print("P01_BUILDER_STOP="+last,flush=True)
         raise ValueError("P01_REVIEWED_BUILDER_FAILED")
     need(b"P01_REVIEWED_UPDATER_INPUTS=PASS;MACHINE_ACCEPTANCE=NOT_RUN" in result.stdout,"BUILDER_RECEIPT")
-    if inspect and q == build.P01_V516_BOOTSTRAP_REVIEW:
+    if inspect and build.is_v516_bootstrap_review(q):
         for marker in ("P01_V516_EXACT_HISTORICAL_OMISSION=PASS",
                        "P01_V516_HISTORICAL_MANIFEST_LINEAGE=PASS"):
             if marker.encode() in result.stdout.splitlines():
@@ -515,6 +555,10 @@ def remote():
     if req["remote"]=="legacy-bootstrap":
         profile=legacy_bootstrap_profile(req,q)
         need(shared.load((root/"legacy-prepared.json").read_bytes())==q,"LEGACY_LOCAL_PREPARE_REQUIRED")
+        profile_file=root/"legacy-bootstrap-profile.json"
+        need(profile_file.is_file() and not profile_file.is_symlink() and
+             shared.load(profile_file.read_bytes())==profile,"LEGACY_PROFILE_DRIFT")
+        build.verify_legacy_bootstrap_revision(CANDIDATE, q, True)
         site=root/"legacy-gate"/"success-site"
         # Only the already-installed reviewed transport receives the existing
         # read credential. Installation, bootstrap, recovery and repair never do.
