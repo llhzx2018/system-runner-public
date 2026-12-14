@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.head_ref != 'temporary/app08-synthetic-cms-capacity-20261214'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -142,3 +143,80 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  synthetic-cms-capacity:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'llhzx2018/system-runner-public' &&
+      github.repository_id == '1334918847' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.actor_id == '211045687' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.head_ref == 'temporary/app08-synthetic-cms-capacity-20261214' &&
+      github.base_ref == 'main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions: {}
+    steps:
+      - name: Seal exact 12 MiB synthetic fixture with existing CMS transport
+        shell: bash
+        env:
+          PUBLIC_RECIPIENT_CERT: 'MIIEQzCCAqugAwIBAgIUPx02sjy125duzDSr/Q7p0BFVslQwDQYJKoZIhvcNAQELBQAwMTEvMC0GA1UEAwwmVkYgQVBQMDggU3ludGhldGljIENhcGFjaXR5IFByb2JlIE9ubHkwHhcNMjYxMjE0MTAwOTAyWhcNMjYxMjE2MTAwOTAyWjAxMS8wLQYDVQQDDCZWRiBBUFAwOCBTeW50aGV0aWMgQ2FwYWNpdHkgUHJvYmUgT25seTCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBAOhJvGu0FDxDnPQWrtIyi/8UIBhF9mLERaXeaCH8VQAqke8IP8vdPFMrEQvn7jwZ57rIaB08IgxG3G01OhnSeZlx8fgshds5U2kPpeZjgXOjYAvFiXHvuj96W6aOvNNJzlWbZ8G3sN7hTYXDMwwXW0zSifDjkoVDCiWjSRqeEhlhkPGqpnq825Lt6tQkvY3n+SihAtx7ldK9QPLcMOlQwL0NKf0YZI18W59M9ui7klhc91tpPtDFmj25LtANkHwaE78qouDRxJtRmZt3P+Es9fR1x2NN4zbzHr9UoKl1GVOwezdikWMnwOzyeW5gOR01zBuBRDgvc9Xl/B17wwdhdynddfZDUkjj7g9RQJRx0kg+6JQavO8ovQDvs9coxRLidkvAW8pkjDJqAc63p17Tugwpko10xYXyM31EBjEptrfhAJhpkyOUUO8EiXfoSbYDTyOMGBTsUxgCz6dFEpULLP0wdBuXlUfyANct6EIdccoezrcke35rY/K8ayeQ/OuDMwIDAQABo1MwUTAdBgNVHQ4EFgQUmDhYzRU1kvNZmP42kdtZuD88N3EwHwYDVR0jBBgwFoAUmDhYzRU1kvNZmP42kdtZuD88N3EwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEA3HN/FAbz/TBbQo3so53kRCi4u3rddvoQ5K/g09I3N3mU0W+JIv5IKqgsV/a/wSg0/nsIK8rGisl5DtPJK/6C2GNk+v6qwsEFval6np0DerFLVnvoZfWM4jZdXKOkg2FqEfdfvCViKB8Yl/WkMPtpWOkHCRzumKAJOcubh0CQ3pKyOWtf4GyRTkXHT+S3w89MqC9OdTrgS6qz3UWxA8T1WBhOl43PGWr44zJQFrUQB0xCxX3NRqkMM0jHCba9S9u2dPyGK81mtE1sOmAJJHPHRx8b0yJ3jMeRuQdq7BCkznqScRBCls1swA2rQRY00yskGkee73YZ0+AYYxbwPD+DD/nEG5erj/qw8RLrv+64d8i5//uYqRmRsZsWJnD8U0wbLAQQyAgO26aRKgabNxOTV7zoOJ8SjvltFKE1xj7QWvTXqHd2Tv8z9hhf9AZmGQ4KXt68HjCZ1tzhp9utvWRiFSbVjc4Ro2lTgJVagjQTFyDvbDbISwsE/lr5NSKgsPYb'
+          RECIPIENT_SHA256: '9f8b8d7ca773f6e91e524019a9b4b06226bac12e88ffead8e5a76f5a47e60ff7'
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          work="$RUNNER_TEMP/app08-synthetic-cms-$GITHUB_RUN_ID"
+          test ! -e "$work" && test ! -L "$work"
+          install -d -m 0700 "$work" "$work/sealed"
+          printf '%s' "$PUBLIC_RECIPIENT_CERT" | base64 -d > "$work/recipient.der"
+          test "$(sha256sum "$work/recipient.der" | cut -d ' ' -f1)" = "$RECIPIENT_SHA256"
+          openssl x509 -inform DER -in "$work/recipient.der" -out "$work/recipient.pem"
+          openssl x509 -in "$work/recipient.pem" -checkend 3600 -noout
+          python3 -I -B - "$work" <<'PY'
+          import os,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          (p/"synthetic.bin").write_bytes(os.urandom(12*1024*1024))
+          PY
+          openssl cms -encrypt -binary -aes-256-cbc -in "$work/synthetic.bin" \
+            -out "$work/sealed/synthetic.bin.cms" -outform DER "$work/recipient.pem"
+          python3 -I -B - "$work" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          plain=(root/"synthetic.bin").read_bytes()
+          sealed=(root/"sealed/synthetic.bin.cms").read_bytes()
+          assert len(plain)==12*1024*1024 and len(sealed)>len(plain)
+          receipt={"schema":"vf.synthetic-cms-capacity/1","synthetic_only":True,
+            "private_source_used":False,"private_secret_used":False,"run_id":int(os.environ["GITHUB_RUN_ID"]),
+            "workflow_sha":os.environ["GITHUB_SHA"],"recipient_sha256":os.environ["RECIPIENT_SHA256"],
+            "plain_bytes":len(plain),"plain_sha256":hashlib.sha256(plain).hexdigest(),
+            "cipher_bytes":len(sealed),"cipher_sha256":hashlib.sha256(sealed).hexdigest()}
+          (root/"sealed/receipt.json").write_text(json.dumps(receipt,sort_keys=True)+"\n")
+          print("SYNTHETIC_CMS_CAPACITY_SOURCE="+json.dumps(receipt,sort_keys=True),flush=True)
+          PY
+          rm -- "$work/synthetic.bin" "$work/recipient.der" "$work/recipient.pem"
+          test "$(find "$work/sealed" -maxdepth 1 -type f | wc -l)" = 2
+      - name: Upload only synthetic CMS ciphertext and public-safe receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: app08-synthetic-cms-capacity-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/app08-synthetic-cms-${{ github.run_id }}/sealed/synthetic.bin.cms
+            ${{ runner.temp }}/app08-synthetic-cms-${{ github.run_id }}/sealed/receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Always clean synthetic probe workspace
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          work="$RUNNER_TEMP/app08-synthetic-cms-$GITHUB_RUN_ID"
+          test ! -L "$work"
+          rm -rf -- "$work"
+          test ! -e "$work"
+          echo SYNTHETIC_CMS_CAPACITY_CLEANUP=PASS
