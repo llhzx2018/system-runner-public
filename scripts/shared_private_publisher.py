@@ -83,6 +83,20 @@ APP08_V015_CONTROL_DIFF = {
         ("blob", "100644", "5e5fc307354e57ba8b918a0a4665f11c2d151dd7", 9856)),
 }
 
+# DEV01 v0.8.5: exact #82 reviewed control merge; original release/hold stays frozen.
+DEV01_V085_SOURCE = "a37512079a826468a5f68e25fc3605fb97cfaae6"
+DEV01_V085_TREE = "68a1dca20c15b77c91201e18a204314b1dedd129"
+DEV01_V085_CONTROL = "41ff8956c8783712a24740aedaf8910d1bd69550"
+DEV01_V085_CONTROL_TREE = "5899c712f6b455c66d0f27379775ff31098c7c81"
+DEV01_V085_CONTROL_DIFF = {
+    ".github/workflows/shared-admission.yml": (
+        ("blob", "100644", "db9ac53dc08e4d67c48889f46423afd43e49d514", 11765),
+        ("blob", "100644", "8cdc114393210f570ad06fe157f123b339532684", 13842)),
+    "scripts/nativeReleaseAdmission.py": (
+        ("blob", "100644", "f14162522e6dc7b835f1b5a44ca3ed7da7743a52", 32802),
+        ("blob", "100644", "3d593bcf9d922af7fd82012e652c1f26698d3d3d", 39111)),
+}
+
 APP01_UPDATE_POINTER_SCHEMA = "vf.shared-publisher.base64-shards-pointer.v1"
 APP01_UPDATE_MANIFEST_SCHEMA = "vf.shared-publisher.base64-shards.v1"
 APP01_UPDATE_LINE_LENGTH = 128
@@ -338,6 +352,12 @@ def main_identity(api, repo, q):
                         and q["tree"] == APP06_TREE and integrated_tree == APP06_INTEGRATED_TREE)
     if app06_transition:
         allowed = frozenset(APP06_CONTROL_DIFF)
+    dev01_transition = (q["project"] == "DEV01" and repo == profile("DEV01")[0]
+                        and q["version"] == "0.8.5" and q["source"] == DEV01_V085_SOURCE
+                        and q["tree"] == DEV01_V085_TREE and integrated_source == DEV01_V085_CONTROL
+                        and integrated_tree == DEV01_V085_CONTROL_TREE)
+    if dev01_transition:
+        allowed = frozenset(DEV01_V085_CONTROL_DIFF)
     need(bool(allowed), "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
     need(comparison.get("too_large") is not True, "INTEGRATION_DIFF_TRUNCATED")
@@ -374,6 +394,12 @@ def main_identity(api, repo, q):
         for path, (before, after) in APP06_CONTROL_DIFF.items():
             need(original.get(path) == before and integrated.get(path) == after,
                  "APP06_REVIEWED_CONTROL_DRIFT")
+        return
+    if dev01_transition:
+        need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
+        for path, (before, after) in DEV01_V085_CONTROL_DIFF.items():
+            need(original.get(path) == before and integrated.get(path) == after,
+                 "DEV01_REVIEWED_CONTROL_DRIFT")
         return
     if app08_transition:
         need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
