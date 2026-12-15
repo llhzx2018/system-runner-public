@@ -207,6 +207,77 @@ class TestOwnerCommentGateway(unittest.TestCase):
         with self.assertRaises(InvalidTask):
             dev02_asset_changes(b"M\0docs/assets/CATALOG.md\0")
 
+    def test_dev02_fixture_checks_real_git_diff_fixed_argv_and_no_inherited_secret(self):
+        # Synthetic Git fixture + mocked phase result, not a private product proof.
+        import contextlib
+        import io
+        import os
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+        from shared_test_execution import PhaseResult
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            runtime = Path(directory) / "runtime"
+            root.mkdir()
+            runtime.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL).decode().strip()
+            git("init", "-q")
+            git("config", "user.name", "Synthetic")
+            git("config", "user.email", "synthetic@example.invalid")
+            git("commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", base)
+            path = root / "src/Storage/Synthetic.php"
+            path.parent.mkdir(parents=True)
+            path.write_text("<?php\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "candidate")
+            head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+            meta = runtime / "vf-dev02-asset-review.json"
+            meta.write_text(json.dumps(dict(base=base, head=head, tree=tree)), encoding="utf-8")
+            calls = []
+            proof = dict(status="EXACT_GIT_INDEPENDENT_CONSUMER_PASS", commit=head,
+                         source_copied=True, remote_runtime_required=False, modules=["STO01"],
+                         sha256=["a"*64], storage_assertions=1)
+            def execute(argv, *, cwd, env, phase, timeout):
+                self.assertEqual(cwd, root)
+                self.assertNotIn("VF_PRIVATE_READ_TOKEN", env)
+                self.assertNotIn("GITHUB_TOKEN", env)
+                self.assertNotIn("GITHUB_ENV", env)
+                self.assertNotIn("SSH_AUTH_SOCK", env)
+                self.assertEqual(timeout, 180)
+                self.assertTrue(Path(env["TMPDIR"]).is_relative_to(runtime))
+                calls.append(argv)
+                return PhaseResult(phase, 0, "EXIT_ZERO",
+                                   json.dumps(proof).encode() if phase == "exact-consumer" else b"")
+            old = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, {"RUNNER_TEMP": str(runtime), "VF_PRIVATE_READ_TOKEN": "synthetic-sentinel"}), \
+                     patch("shared_test_execution.run_trusted_phase", side_effect=execute), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    run_dev02_review()
+                    self.assertEqual(calls, [
+                        ["php", "-l", "src/Storage/Synthetic.php"],
+                        ["php", "tests/evolution/test_second_module.php"],
+                        ["python3", "-B", "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_asset_pack.py", "-v"],
+                        ["python3", "-B", "tests/integration/exact_git_consumer.py"],
+                    ])
+                    self.assertEqual(list(runtime.iterdir()), [meta])
+                    proof["modules"] = ["SEC01"]
+                    with self.assertRaisesRegex(InvalidTask, "DEV02_CONSUMER_IDENTITY"):
+                        run_dev02_review()
+                    self.assertEqual(list(runtime.iterdir()), [meta])
+                    calls.clear()
+                    path.write_text("<?php // uncommitted\n", encoding="utf-8")
+                    with self.assertRaisesRegex(InvalidTask, "DEV02_CHECKOUT_IDENTITY"):
+                        run_dev02_review()
+                    self.assertEqual(calls, [])
+            finally:
+                os.chdir(old)
+
     def test_foreign_actor_and_rerun_actor_refused(self):
         with self.assertRaisesRegex(InvalidTask, "COMMENT_OWNER_NOT_VERIFIED"):
             parse_owner_comment(event(), actor="other", triggering_actor=OWNER)
