@@ -924,18 +924,24 @@ class App06HoldTests(unittest.TestCase):
                 "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
                 "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"] + [
                 "P08_V020_"+engine+"_"+mode+"=PASS" for engine in ("SQLITE","MYSQL","MARIADB")
-                for mode in ("NORMAL","FAULT","KILL")]
+                for mode in ("NORMAL","FAULT","KILL")] + [
+                "P08_V020_RETAINED_ASSET=PASS;NAME="+n+";BYTES=123;SHA256="+"b"*64
+                for n in sorted(p.APP06_PACKAGES)]
 
     def logs(self, rows):
         return "".join("2026-12-15T04:00:00.000Z "+x+"\n" for x in rows).encode()
 
     def test_exact_machine_and_quota_only_classification(self):
         q=self.request(); rows=self.proof_lines()
-        p.app06_log_proof(self.logs(rows), q, "success")
+        self.assertEqual(p.app06_log_proof(self.logs(rows), q, "success"),
+                         {n: {"bytes": 123, "sha256": "b"*64} for n in p.APP06_PACKAGES})
         quota="##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts."
         p.app06_log_proof(self.logs(rows+[quota]), q, "failure")
         for bad, outcome in ((rows[1:], "success"), (rows+["VF_NATIVE_TREE="+H], "success"),
-                             (rows[:-1], "success"), (rows, "failure"),
+                             (rows[:-1], "success"), (rows[:-2], "success"),
+                             (rows+[rows[-1]], "success"),
+                             (rows[:-1]+[rows[-1].replace(";BYTES=123;",";BYTES=0;")], "success"),
+                             (rows, "failure"),
                              (rows+[quota,"##[error]403 permission denied"], "failure"),
                              (rows+["##[error]generic failure"], "failure"),
                              (rows+[quota], "success")):
@@ -994,6 +1000,20 @@ class App06HoldTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"APP06_HOLD_JOB"):
                     p.app06_stage_hold(object(),q,root)
                 stage.assert_not_called()
+                self.assertEqual(list(root.iterdir()),[])
+            original=self.originals(q)
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,"w") as z:
+                for name, raw in original.items():
+                    z.writestr(name,raw)
+            envelope=buf.getvalue()
+            q=dict(q,bytes=len(envelope),sha256=p.sha(envelope))
+            with patch.object(p,"app06_authority",return_value=p.profile("APP06")[0]), \
+                 patch.object(p,"app06_run_proof",return_value={n: {"bytes":1,"sha256":"0"*64} for n in p.APP06_PACKAGES}), \
+                 patch.object(p,"app06_stage_ref",return_value={"sha":H,"size":len(envelope)}), \
+                 patch.object(p,"blob_data",return_value=envelope):
+                with self.assertRaisesRegex(ValueError,"APP06_HOLD_ORIGINAL_BYTE_WITNESS_MISMATCH"):
+                    p.app06_stage_hold(object(),q,root)
                 self.assertEqual(list(root.iterdir()),[])
             with patch.object(p,"app06_staged_originals",side_effect=ValueError("APP06_HOLD_STAGED_BYTES")), \
                  patch.object(p,"app06_authority") as authority:

@@ -1290,6 +1290,22 @@ def app06_log_proof(raw, q, outcome):
              "APP06_HOLD_NOT_PROVEN_QUOTA_ONLY")
     else:
         need(outcome == "success" and not errors, "APP06_HOLD_MACHINE_OUTCOME")
+    # The retained machine receipt is not an independent attestation if it
+    # arrives in the same caller-supplied envelope as the package bytes.
+    # Require an exact byte ledger emitted by the trusted machine run.
+    # Frozen #258 does not yet emit this ledger; missing evidence fails closed.
+    originals = {}
+    prefix = "P08_V020_RETAINED_ASSET="
+    for line in lines:
+        if not line.startswith(prefix):
+            continue
+        row = re.fullmatch(r"P08_V020_RETAINED_ASSET=PASS;NAME=(VF_AdOps_V0\.1\.20_(?:FULL|UPDATE)\.zip);BYTES=([1-9][0-9]*);SHA256=([a-f0-9]{64})", line)
+        need(row is not None, "APP06_HOLD_BYTE_WITNESS_FORMAT")
+        name, size, digest = row.groups()
+        need(name not in originals and int(size) <= APP06_LIMIT, "APP06_HOLD_BYTE_WITNESS_IDENTITY")
+        originals[name] = {"bytes": int(size), "sha256": digest}
+    need(set(originals) == APP06_PACKAGES, "APP06_HOLD_ORIGINAL_BYTE_WITNESS_REQUIRED")
+    return originals
 
 
 def app06_run_proof(api, q, repo):
@@ -1324,7 +1340,7 @@ def app06_run_proof(api, q, repo):
     need(status.get(APP06_ARTIFACT_STEP) == outcome and
          all(v in ("success", "skipped") or (k == APP06_ARTIFACT_STEP and v == "failure")
              for k, v in status.items()), "APP06_HOLD_ARTIFACT_ONLY")
-    app06_log_proof(get(api, repo, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q, outcome)
+    return app06_log_proof(get(api, repo, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q, outcome)
 
 
 def app06_stage_ref(api, q, repo):
@@ -1403,14 +1419,16 @@ def app06_release_members(q, original):
 
 def app06_stage_hold(api, q, root):
     repo = app06_authority(api, q)
-    app06_run_proof(api, q, repo)
+    witness = app06_run_proof(api, q, repo)
     raw = blob_data(api, repo, app06_stage_ref(api, q, repo))
     need(len(raw) == q["bytes"] and sha(raw) == q["sha256"], "APP06_HOLD_STAGE_BYTES")
     original = app07_archive_members(raw, APP06_PACKAGES | APP06_RECEIPTS)
+    need(witness == {n: {"bytes": len(original[n]), "sha256": sha(original[n])} for n in APP06_PACKAGES},
+         "APP06_HOLD_ORIGINAL_BYTE_WITNESS_MISMATCH")
     members = app06_release_members(q, original)
     for name, data in {**members, **{n: original[n] for n in APP06_RECEIPTS}}.items():
         write_private(root / name, data)
-    write_private(root / "transport.json", json.dumps({"request": q,
+    write_private(root / "transport.json", json.dumps({"request": q, "witness": witness,
         "members": {n: {"bytes": len(v), "sha256": sha(v), "blob": blob(v)}
                     for n, v in members.items()}}, sort_keys=True).encode())
     print("SHARED_PUBLISHER_APP06_TRANSPORT=PASS;STAGE=" + q["stage"])
@@ -1419,8 +1437,10 @@ def app06_stage_hold(api, q, root):
 def app06_staged_originals(q, root):
     members = app06_release_members(q, {n: local_file(root, n) for n in APP06_PACKAGES | APP06_RECEIPTS})
     mark = load(local_file(root, "transport.json"))
-    need(mark == {"request": q, "members": {n: {"bytes": len(v), "sha256": sha(v), "blob": blob(v)}
-                                          for n, v in members.items()}} and
+    witness = {n: {"bytes": len(members[n]), "sha256": sha(members[n])} for n in APP06_PACKAGES}
+    need(mark == {"request": q, "witness": witness,
+                  "members": {n: {"bytes": len(v), "sha256": sha(v), "blob": blob(v)}
+                              for n, v in members.items()}} and
          all(local_file(root, n) == v for n, v in members.items()), "APP06_HOLD_STAGED_BYTES")
     return members
 
@@ -1428,6 +1448,9 @@ def app06_staged_originals(q, root):
 def app06_hold_write(api, q, root):
     members = app06_staged_originals(q, root)
     repo = app06_authority(api, q, write=True)
+    witness = app06_run_proof(ReadOnly(), q, repo)
+    need(witness == {n: {"bytes": len(members[n]), "sha256": sha(members[n])} for n in APP06_PACKAGES},
+         "APP06_HOLD_ORIGINAL_BYTE_WITNESS_MISMATCH")
     app06_stage_ref(api, q, repo)
     ref = "/git/ref/heads/" + APP06_HOLD_REF
     existing = get(api, repo, ref, missing=True)
