@@ -92,8 +92,8 @@ jobs:
           if [[ "$VF_PROJECT" == GOV01 || "$VF_TEST" == gov-source-review ]]; then
             [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == GOV01:gov-doc:gov-source-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo 'BLOCKED_GOV_SOURCE_SCOPE'; exit 2; }
           fi
-          if [[ "$VF_PROJECT" == DEV02 || "$VF_TEST" == dev02-asset-review ]]; then
-            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == DEV02:dev-web:dev02-asset-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV02_ASSET_SCOPE'; exit 2; }
+          if [[ "$VF_PROJECT" == DEV02 || "$VF_TEST" == dev02-asset-review || "$VF_TEST" == dev02-architecture-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO" == DEV02:dev-web && ( "$VF_TEST" == dev02-asset-review || "$VF_TEST" == dev02-architecture-review ) && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV02_ASSET_SCOPE'; exit 2; }
           fi
           echo 'APPROVED_SOURCE_INPUT=PASS'
 
@@ -121,12 +121,24 @@ jobs:
         env:
           VF_SHA: ${{ steps.intake.outputs.source_sha }}
           VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_TEST: ${{ steps.intake.outputs.test_id }}
           VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         run: |
           set -euo pipefail
           set +x
           umask 077
           python3 -B scripts/shared_test_comment_request.py --verify-dev02-pr
+
+      - name: Exact current GOV authority checkout for DEV02 architecture only
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'DEV02' && steps.intake.outputs.test_id == 'dev02-architecture-review' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: llhzx2018/gov-doc
+          ref: main
+          path: transient-gov-source
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
 
       - name: Exact private source transient checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,6 +168,7 @@ jobs:
             python-syntax) python3 -m compileall -q . > /dev/null 2>&1 || { echo 'UNRESOLVED_TEST_FAILURE'; exit 1; } ;;
             gov-source-review) python3 -B ../scripts/shared_test_comment_request.py --run-gov-review ;;
             dev02-asset-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-review ;;
+            dev02-architecture-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-architecture-review ;;
             *) echo 'BLOCKED_TEST_ID'; exit 2 ;;
           esac
           echo 'SHARED_PUBLIC_SAFE_TEST=PASS'
@@ -167,7 +180,7 @@ jobs:
         shell: bash
         run: |
           set +x
-          rm -rf -- transient-private-source
+          rm -rf -- transient-private-source transient-gov-source
           rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json"
-          test ! -e transient-private-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json"
+          test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json"
           echo 'TRANSIENT_PRIVATE_CHECKOUT_CLEANUP=PASS'
