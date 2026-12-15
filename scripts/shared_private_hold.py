@@ -11,6 +11,7 @@ import base64
 import os
 from pathlib import Path
 import subprocess
+import stat
 import tempfile
 
 from scripts import shared_private_publisher as p
@@ -162,6 +163,46 @@ def check_reserved(api, project, version, source, tree, main):
     return repo, rid, ref
 
 
+def private_parent(work_parent):
+    parent = Path(work_parent)
+    s = parent.lstat()
+    p.need(stat.S_ISDIR(s.st_mode) and s.st_uid == os.geteuid()
+           and stat.S_IMODE(s.st_mode) == 0o700 and parent.resolve() == parent.absolute(),
+           "HOLD_WORKSPACE")
+    return parent
+
+
+def preflight(api, token, work_parent, *, project, version, source, tree, main,
+              revalidate_admission):
+    """Check the reserved exact ref and ordinary push route before a build.
+
+    The existing owning preflight reserves the ref and rejects previous
+    spools. Dry-run is not a write receipt or a promise of future permission.
+    No remote originals or build are created here.
+    """
+    p.need(callable(revalidate_admission) and isinstance(token, str) and bool(token), "HOLD_ADMISSION")
+    revalidate_admission()
+    repo, _, ref = check_reserved(api, project, version, source, tree, main)
+    remote = "https://github.com/" + repo + ".git"
+    with tempfile.TemporaryDirectory(prefix="vf-private-hold-preflight-", dir=private_parent(work_parent)) as tmp:
+        root = Path(tmp)
+        git = Git(root, token)
+        bare = root / "preflight.git"
+        p.need(git.fetch(bare, remote, ref) == source
+               and git.run(bare, ["rev-parse", source + "^{tree}"]).decode().strip() == tree,
+               "HOLD_SOURCE_TREE")
+        trial = git.run(bare, ["commit-tree", tree, "-p", source, "-m",
+                              "synthetic private hold route preflight"]).decode().strip()
+        p.need(p.match(p.HEX, trial), "HOLD_COMMIT")
+        revalidate_admission()
+        check_reserved(api, project, version, source, tree, main)
+        git.run(bare, ["push", "--dry-run", "--porcelain", remote, trial + ":" + ref],
+                network=True, timeout=180)
+        check_reserved(api, project, version, source, tree, main)
+    return {"repository": repo, "ref": ref, "source": source, "tree": tree,
+            "dry_run": True, "originals_retained": False}
+
+
 def retain(api, token, work_parent, *, project, version, source, tree, main,
            originals, receipt, revalidate_admission):
     """Write only a new child of an admitted source on its reserved hold ref.
@@ -176,8 +217,7 @@ def retain(api, token, work_parent, *, project, version, source, tree, main,
     repo, rid, ref = check_reserved(api, project, version, source, tree, main)
     members, specs = original_members(project, version, source, tree, originals, receipt)
     remote = "https://github.com/" + repo + ".git"
-    parent = Path(work_parent)
-    p.need(parent.is_dir() and not parent.is_symlink(), "HOLD_WORKSPACE")
+    parent = private_parent(work_parent)
     with tempfile.TemporaryDirectory(prefix="vf-private-hold-", dir=parent) as tmp:
         root = Path(tmp)
         git = Git(root, token)
