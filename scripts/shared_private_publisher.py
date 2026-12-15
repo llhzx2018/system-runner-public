@@ -241,6 +241,8 @@ def validate(body):
 
 
 def reviewed_control_request(q):
+    if q.get("project") == "DEV01":
+        return dev01_reviewed_control_request(q)
     r = q.get("reviewed_control")
     need(q.get("project") == "APP03" and q.get("action") in ("verify", "issue") and
          isinstance(r, dict) and set(r) == {"pr", "source", "tree", "merge", "run", "job"} and
@@ -252,6 +254,26 @@ def reviewed_control_request(q):
     proofs = [p for p in q.get("proofs", []) if p.get("repo") == "SYS03" and
               p.get("run") == r["run"] and p.get("job") == r["job"] and
               p.get("attempt") == 1 and p.get("step") == APP03_CONTROL_STEP]
+    need(len(proofs) == 1, "REVIEWED_CONTROL_PROOF_REQUIRED")
+    return r, proofs[0]
+
+
+def dev01_reviewed_control_request(q):
+    """Post-product normal control merge using the existing reviewed-control request."""
+    r = q.get("reviewed_control")
+    need(q.get("project") == "DEV01" and q.get("action") in ("verify", "issue")
+         and q.get("source") == DEV01_V085_SOURCE and q.get("tree") == DEV01_V085_TREE
+         and q.get("version") == "0.8.5"
+         and isinstance(r, dict) and set(r) == {"pr", "source", "tree", "merge", "run", "job"}
+         and all(pos(r[k]) for k in ("pr", "run", "job"))
+         and all(match(HEX, r[k]) for k in ("source", "tree", "merge"))
+         and r["merge"] == q.get("integrated_source") and r["tree"] == q.get("integrated_tree")
+         and len({q["source"], DEV01_V085_CONTROL, r["source"], r["merge"]}) == 4,
+         "REVIEWED_CONTROL_REQUEST")
+    proofs = [p for p in q.get("proofs", []) if p.get("repo") == "OWNING"
+              and p.get("run") == r["run"] and p.get("job") == r["job"]
+              and p.get("head") == r["merge"] and p.get("attempt") == 1
+              and p.get("step") == "DEV01 bounded preflight"]
     need(len(proofs) == 1, "REVIEWED_CONTROL_PROOF_REQUIRED")
     return r, proofs[0]
 
@@ -451,6 +473,79 @@ def app03_control_identity(api, repo, q, original, integrated, changed):
     main_is(api, repo, q["integrated_source"])
 
 
+def dev01_control_identity(api, repo, q, original, integrated, changed):
+    r, proof = reviewed_control_request(q)
+    need(repo == profile("DEV01")[0], "REVIEWED_CONTROL_SCOPE")
+    pr = get(api, repo, "/pulls/" + str(r["pr"]))
+    def same(side):
+        rr = pr.get(side, {}).get("repo", {})
+        return rr.get("id") == profile("DEV01")[1] and rr.get("full_name") == repo and rr.get("private") is True
+    need(pr.get("number") == r["pr"] and pr.get("state") == "closed"
+         and pr.get("merged") is True and owner(pr.get("user", {})) and owner(pr.get("merged_by", {}))
+         and same("head") and same("base") and pr.get("head", {}).get("sha") == r["source"]
+         and pr.get("base", {}).get("ref") == "main" and pr.get("merge_commit_sha") == r["merge"],
+         "REVIEWED_CONTROL_PR")
+    commit_tree(api, repo, r["source"], r["tree"])
+    merge = commit_tree(api, repo, r["merge"], r["tree"])
+    need([p.get("sha") for p in merge.get("parents", [])] == [DEV01_V085_CONTROL, r["source"]],
+         "REVIEWED_CONTROL_NORMAL_MERGE")
+    base = DEV01_V085_CONTROL
+    commit_tree(api, repo, base, DEV01_V085_CONTROL_TREE)
+    relation = get(api, repo, "/compare/" + base + "..." + r["source"])
+    need(relation.get("too_large") is not True and relation.get("status") == "ahead"
+         and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == base,
+         "REVIEWED_CONTROL_BASE_ANCESTRY")
+    before = tree_inventory(api, repo, DEV01_V085_CONTROL_TREE)
+    allowed = set(DEV01_V085_CONTROL_DIFF)
+    previous_delta = {k for k in set(original) | set(before) if original.get(k) != before.get(k)}
+    delta = {k for k in set(before) | set(integrated) if before.get(k) != integrated.get(k)}
+    need(previous_delta == set(changed) == delta == allowed, "REVIEWED_CONTROL_DIFF")
+    rows = get(api, repo, "/pulls/" + str(r["pr"]) + "/files?per_page=100")
+    need(isinstance(rows, list) and len(rows) == pr.get("changed_files") == len(delta)
+         and {x.get("filename") for x in rows} == delta, "REVIEWED_CONTROL_PR_FILES")
+    for path in delta:
+        a, z = before.get(path), integrated.get(path)
+        pinned_original, pinned_control = DEV01_V085_CONTROL_DIFF[path]
+        need(original.get(path) == pinned_original and a == pinned_control
+             and z is not None and z[:2] == ("blob", "100644") and 0 < z[3] <= 2*1024*1024,
+             "REVIEWED_CONTROL_BLOB")
+        row = next(x for x in rows if x.get("filename") == path)
+        need(row.get("status") == "modified" and row.get("sha") == z[2], "REVIEWED_CONTROL_PR_BLOB")
+
+    # Existing owning entry provides independent preflight, package and retain
+    # proofs on the actual adopted control. No status marker or failed run is
+    # accepted. The ordinary Publisher still verifies every original byte.
+    run = get(api, repo, "/actions/runs/" + str(r["run"]))
+    need(run.get("id") == r["run"] and run.get("repository", {}).get("id") == profile("DEV01")[1]
+         and run.get("head_sha") == r["merge"] and run.get("head_branch") == "main"
+         and run.get("path", "").split("@")[0] == ".github/workflows/shared-admission.yml"
+         and run.get("event") == "issue_comment" and run.get("run_attempt") == 1
+         and run.get("status") == "completed" and run.get("conclusion") == "success"
+         and owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})), "REVIEWED_CONTROL_RUN")
+    jobs = get(api, repo, "/actions/runs/" + str(r["run"]) + "/attempts/1/jobs?per_page=100")
+    found = jobs.get("jobs", [])
+    need(jobs.get("total_count", 101) == len(found) <= 100, "REVIEWED_CONTROL_JOB_INVENTORY")
+    phases = {
+        "v085-hold-preflight": ("DEV01 bounded preflight",),
+        "v085-package": ("DEV01 bounded package", "Erase exact source after failed admission"),
+        "v085-retain": ("DEV01 bounded retain",),
+    }
+    for name, steps in phases.items():
+        candidates = [j for j in found if j.get("name") == name]
+        need(len(candidates) == 1, "REVIEWED_CONTROL_JOB")
+        job = candidates[0]
+        actual_steps = {s.get("name") for s in job.get("steps", []) if s.get("conclusion") == "success"}
+        need(job.get("run_id") == r["run"] and job.get("conclusion") == "success"
+             and set(steps) | {"Erase only owned private control checkout"} <= actual_steps,
+             "REVIEWED_CONTROL_JOB")
+        cited = [p for p in q["proofs"] if p.get("repo") == "OWNING" and p.get("run") == r["run"]
+                 and p.get("job") == job.get("id") and p.get("head") == r["merge"]
+                 and p.get("attempt") == 1 and p.get("step") == steps[0]]
+        need(len(cited) == 1 and (name != "v085-hold-preflight" or job.get("id") == proof["job"]),
+             "REVIEWED_CONTROL_PROOF_REQUIRED")
+    main_is(api, repo, q["integrated_source"])
+
+
 def main_identity(api, repo, q):
     integrated_source = q.get("integrated_source", q["source"])
     integrated_tree = q.get("integrated_tree", q["tree"])
@@ -486,7 +581,7 @@ def main_identity(api, repo, q):
     if dev01_transition:
         allowed = frozenset(DEV01_V085_CONTROL_DIFF)
     reviewed = "reviewed_control" in q
-    need(bool(allowed) or (reviewed and q["project"] == "APP03" and repo == profile("APP03")[0]), "INTEGRATION_MODE_NOT_ADOPTED")
+    need(bool(allowed) or (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]), "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
     need(comparison.get("too_large") is not True, "INTEGRATION_DIFF_TRUNCATED")
     need(comparison.get("status") == "ahead" and comparison.get("behind_by") == 0 and
@@ -509,7 +604,10 @@ def main_identity(api, repo, q):
     if any(path.startswith(INTEGRATION_PROTECTED_PREFIXES) for path in changed):
         raise ValueError("INTEGRATION_AUTHORITY_DRIFT")
     if reviewed:
-        app03_control_identity(api, repo, q, original, integrated, changed)
+        if q["project"] == "DEV01":
+            dev01_control_identity(api, repo, q, original, integrated, changed)
+        else:
+            app03_control_identity(api, repo, q, original, integrated, changed)
         return
     if app03_transition:
         need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
