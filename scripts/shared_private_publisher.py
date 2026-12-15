@@ -1195,10 +1195,10 @@ def app07_hold_readback(api, q, root):
 # APP06 v020: one closed product/source/control scope, no general write profile.
 APP06_SOURCE = "222e6fbb1acbad0be5980fb2795e459974ef4c88"
 APP06_TREE = "a24ae96880a5ceac62aac686d8a804a283d7b359"
-APP06_CONTROL = "275ab945cb82187f3b3e723478b652c9035a298f"
-APP06_CONTROL_TREE = "8a380a2ea4a63f5b0eaaead7a8b52135dd402a77"
+APP06_CONTROL = "79791e48b9eda69800157852d0955986de9f6b3c"
+APP06_CONTROL_TREE = "7bf037ef69a4f6089561759c70a6b4db31557ce6"
 APP06_OWNING = "5dda66b28babd31436b06d0e4a1bc287c0a34782"
-APP06_HEAVY_BLOB = "76062683954dc448888859ac7673c82b51057c2c"
+APP06_HEAVY_BLOB = "975f85e29a38bcd1edf661f800be796f620d4608"
 APP06_HOLD_REF = "app06-v0.1.20-original-artifact-hold"
 APP06_ENVELOPE = "APP06-ORIGINAL-HANDOFF.zip"
 APP06_LIMIT = 25 * 1024 * 1024
@@ -1293,7 +1293,8 @@ def app06_log_proof(raw, q, outcome):
     # The retained machine receipt is not an independent attestation if it
     # arrives in the same caller-supplied envelope as the package bytes.
     # Require an exact byte ledger emitted by the trusted machine run.
-    # Frozen #258 does not yet emit this ledger; missing evidence fails closed.
+    # The reviewed owning workflow emits the original byte ledger and the
+    # exact qualified envelope digest; missing or duplicate evidence fails closed.
     originals = {}
     prefix = "P08_V020_RETAINED_ASSET="
     for line in lines:
@@ -1305,6 +1306,9 @@ def app06_log_proof(raw, q, outcome):
         need(name not in originals and int(size) <= APP06_LIMIT, "APP06_HOLD_BYTE_WITNESS_IDENTITY")
         originals[name] = {"bytes": int(size), "sha256": digest}
     need(set(originals) == APP06_PACKAGES, "APP06_HOLD_ORIGINAL_BYTE_WITNESS_REQUIRED")
+    envelope = "P08_V020_HANDOFF=PASS;RUN=" + str(q["run"]) + ";BYTES=" + str(q["bytes"]) + ";SHA256=" + q["sha256"]
+    need([line for line in lines if line.startswith("P08_V020_HANDOFF=")] == [envelope],
+         "APP06_HOLD_ENVELOPE_WITNESS")
     return originals
 
 
