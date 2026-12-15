@@ -1979,6 +1979,10 @@ APP03_V2814_CHANNEL = {
     "channel_tree":"4821759db3166f30bc17619f44242082dc357f23",
 }
 APP03_CHANNEL_BASE="904b348e65dec6b9838791a88946eee1361ed383"
+APP03_CHANNEL_LIVE="5f079c0ca0e2597611e57f97b45293212a718927"
+APP03_CHANNEL_LIVE_TREE="198e993c554acb1367cb54006ede8b6d5bfd6f60"
+APP03_OTHER_PROJECT="projects/VF-DOC-PERMANENT.json"
+APP03_OTHER_BLOB="5e84789c2f6967856551cc5be0fd74015d0f8b99"
 APP03_CHANNEL_BLOB="f446c97c3790f19bacb161bf209b7debf287f47d"
 APP03_LEGACY_BLOB="6943d873d0ef512ad208944c38975dcfdb810809"
 APP03_CHANNEL="llhzx2018/system-updates"
@@ -2022,6 +2026,13 @@ def app03_request(req):
     return req["review"]
 
 
+def app03_live_delta(old,live):
+    need({k for k in set(old)|set(live) if old.get(k)!=live.get(k)}=={APP03_OTHER_PROJECT}
+         and APP03_OTHER_PROJECT not in old
+         and live.get(APP03_OTHER_PROJECT)==("blob","100644",APP03_OTHER_BLOB,1123),
+         "APP03_LIVE_UNRELATED_CHANNEL_DELTA")
+
+
 def app03_channel_inputs(api,req):
     q=app03_request(req)
     shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP03")
@@ -2039,7 +2050,8 @@ def app03_channel_inputs(api,req):
     c=shared.get(api,ch)
     need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
          and c.get("default_branch")=="main","APP03_CHANNEL_SCOPE")
-    shared.main_is(api,ch,APP03_CHANNEL_BASE)
+    shared.main_is(api,ch,APP03_CHANNEL_LIVE)
+    shared.commit_tree(api,ch,APP03_CHANNEL_LIVE,APP03_CHANNEL_LIVE_TREE)
     pr=shared.get(api,ch,"/pulls/1019")
     need(pr.get("state")=="open" and pr.get("draft") is True
          and pr["base"]["sha"]==APP03_CHANNEL_BASE and shared.owner(pr.get("user",{}))
@@ -2049,6 +2061,8 @@ def app03_channel_inputs(api,req):
     need([v["sha"] for v in row["parents"]]==[APP03_CHANNEL_BASE],"APP03_CHANNEL_PARENT")
     base=shared.get(api,ch,"/git/commits/"+APP03_CHANNEL_BASE)["tree"]["sha"]
     old=shared.tree_inventory(api,ch,base); new=shared.tree_inventory(api,ch,q["channel_tree"])
+    live=shared.tree_inventory(api,ch,APP03_CHANNEL_LIVE_TREE)
+    app03_live_delta(old,live)
     path="projects/P04-PERMANENT.json"
     need(path not in old and {k for k in set(old)|set(new) if old.get(k)!=new.get(k)}=={path},
          "APP03_CHANNEL_DIFF")
