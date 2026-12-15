@@ -447,6 +447,121 @@ class IntegratedIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
             p.main_identity(api, p.profile("APP101")[0], q)
 
+    def app03_dual(self):
+        q = req("APP03", "2.8.14")
+        q["source"] = "54a55d76881fd20b211eb847340733cf5487b84d"
+        q["tree"] = "25aff07923ba0d80651c93a38a736ba945d09e66"
+        q["integrated_source"] = "2"*40
+        q["integrated_tree"] = "3"*40
+        api = IntegrationAPI(q)
+        path = ".github/workflows/ci.yml"
+        before = dict(path=path, type="blob", mode="100644",
+                      sha="b3a58d108f7c507e0ff75b3bd31933d5190d45f3", size=13918)
+        after = dict(path=path, type="blob", mode="100644",
+                     sha="fa58ce5a29e435dc70ae72783b8a1f7738773fcb", size=107942)
+        arch_before = dict(path=".github/checks/code_architecture.json", type="blob", mode="100644",
+                           sha="7b59323279c02e8bf94801bba78dcbd39cfaeef7", size=3013)
+        arch_after = dict(path=arch_before["path"], type="blob", mode="100644",
+                          sha="ad263b8387297ab69015459110f30cfd07077334", size=3014)
+        api.after = api.before + [arch_after, after]
+        api.before = api.before + [arch_before, before]
+        return q, api
+
+    def test_app03_exact_reviewed_replacement(self):
+        q, api = self.app03_dual()
+        p.main_identity(api, p.profile("APP03")[0], q)
+
+    def test_app03_rejects_unreviewed_product_and_control_identity(self):
+        for side, field, value, reason in (
+            ("before", "sha", "a"*40, "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("after", "sha", "b"*40, "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("before", "size", 13919, "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("after", "size", 107943, "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("before", "mode", "100755", "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("after", "mode", "120000", "APP03_REVIEWED_WORKFLOW_DRIFT"),
+        ):
+            with self.subTest(side=side, field=field):
+                q, api = self.app03_dual()
+                getattr(api, side)[-1][field] = value
+                with self.assertRaisesRegex(ValueError, reason):
+                    p.main_identity(api, p.profile("APP03")[0], q)
+        for field, value in (("version","2.8.15"),("source","a"*40),("tree","b"*40)):
+            q, _ = self.app03_dual()
+            q[field] = value
+            api = IntegrationAPI(q)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+                p.main_identity(api, p.profile("APP03")[0], q)
+        q, api = self.app03_dual()
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(api, p.profile("APP02")[0], q)
+
+    def test_app03_exact_architecture_manifest_required(self):
+        for side, field, value in (
+            ("before", "sha", "a"*40), ("after", "sha", "b"*40),
+            ("before", "size", 3014), ("after", "size", 3015),
+            ("before", "mode", "100755"), ("after", "mode", "120000"),
+        ):
+            with self.subTest(side=side, field=field):
+                q, api = self.app03_dual()
+                getattr(api, side)[-2][field] = value
+                with self.assertRaisesRegex(ValueError, "APP03_REVIEWED_ARCH_DRIFT"):
+                    p.main_identity(api, p.profile("APP03")[0], q)
+        for change, reason in (("addition", "APP03_REVIEWED_ARCH_DRIFT"),
+                               ("deletion", "APP03_REVIEWED_ARCH_DRIFT"),
+                               ("unchanged", "INTEGRATION_DIFF_NOT_WHITELISTED")):
+            with self.subTest(change=change):
+                q, api = self.app03_dual()
+                if change == "addition":
+                    api.before.pop(-2)
+                elif change == "deletion":
+                    api.after.pop(-2)
+                else:
+                    api.after[-2] = dict(api.before[-2])
+                with self.assertRaisesRegex(ValueError, reason):
+                    p.main_identity(api, p.profile("APP03")[0], q)
+
+    def test_app03_no_addition_deletion_or_other_diff(self):
+        for change, reason in (
+            ("addition", "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("deletion", "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("other_workflow", "INTEGRATION_DIFF_NOT_WHITELISTED"),
+            ("product", "INTEGRATION_DIFF_NOT_WHITELISTED"),
+            ("version", "INTEGRATION_VERSION_DRIFT"),
+            ("authority", "INTEGRATION_AUTHORITY_DRIFT"),
+        ):
+            with self.subTest(change=change):
+                q, api = self.app03_dual()
+                if change == "addition":
+                    api.before.pop()
+                elif change == "deletion":
+                    api.after.pop()
+                elif change == "other_workflow":
+                    api.after.append(dict(path=".github/workflows/other.yml", type="blob",
+                                          mode="100644", sha="9"*40, size=1))
+                else:
+                    path = {"product":"src/app.php", "version":"VERSION",
+                            "authority":"docs/authority/CURRENT.md"}[change]
+                    api.after = [dict(x) for x in api.after]
+                    next(x for x in api.after if x["path"] == path)["sha"] = "9"*40
+                with self.assertRaisesRegex(ValueError, reason):
+                    p.main_identity(api, p.profile("APP03")[0], q)
+
+    def test_app03_ancestry_inventory_and_main_checks_preserved(self):
+        for field, value, reason in (
+            ("status", "diverged", "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("behind_by", 1, "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
+            ("main", "9"*40, "MAIN_DRIFT"),
+        ):
+            with self.subTest(field=field):
+                q, api = self.app03_dual()
+                setattr(api, field, value)
+                with self.assertRaisesRegex(ValueError, reason):
+                    p.main_identity(api, p.profile("APP03")[0], q)
+        q = req("APP03", "2.8.14")
+        p.main_identity(IntegrationAPI(q), p.profile("APP03")[0], q)
+
     def test_original_package_blob_tampering_is_rejected(self):
         q = req("APP01")
         asset = q["assets"][0]

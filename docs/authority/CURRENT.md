@@ -155,6 +155,13 @@ fail closed. Tag, embedded Manifest, Release source identity and original
 FULL/UPDATE bytes always remain bound to Original Source/Tree, while the
 Integrated Main identity is retained as audit metadata. Exact-main remains
 the default for every project and every request without both integrated fields.
+For APP03 v2.8.14 only, the frozen #83 Original Source/Tree may use the reviewed
+#84/#85/#86 replacements of exactly two existing regular blobs: `.github/workflows/ci.yml`
+and `.github/checks/code_architecture.json` (canonical repository-name field only).
+Both exact before/after Git blob and size pins are mandatory in the common
+Publisher. This is not a general workflow or architecture modification allowance. All ancestry, full inventory,
+main, product/VERSION/Authority and original-byte gates remain mandatory; no
+other APP03 candidate or release gains integrated-original permission.
 
 The native main entry verifies the real fresh unedited Owner comment,
 protected main and successful main security job, exact scope, original bytes
