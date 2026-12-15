@@ -2227,6 +2227,223 @@ echo "APP03_ISSUED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
     print("APP03_CHANNEL_PREVIEW=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN",flush=True)
 
 
+# Exact already-issued v2814 native HTTP discovery, after authorized channel activation.
+APP03_LIVE_HTTP=dict(APP03_V2814_CHANNEL,
+    channel_source="e2325491dbe42627a40ca173f722843dc4bb5673",
+    channel_tree="4f08768cdd269a80557b52ded9c662dd80e532cb")
+
+def app03_live_request(req):
+    need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
+         and req["remote"]=="app03-v2814-live-http" and req["candidate_pr"]==83
+         and req["review"]==APP03_LIVE_HTTP,"APP03_EXACT_LIVE_HTTP_PROFILE")
+    return req["review"]
+
+def app03_live_inputs(api,req):
+    q=app03_live_request(req)
+    shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP03")
+    repo=shared.scope(api,"APP03")
+    shared.main_identity(api,repo,dict(q,project="APP03",version="2.8.14"))
+    pr=shared.get(api,repo,"/pulls/83")
+    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
+         and pr["head"]["sha"]==q["source"] and shared.owner(pr.get("user",{}))
+         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1332742228,
+         "APP03_LIVE_EXACT_MERGE")
+    need(shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"],
+         "APP03_LIVE_OWNING")
+    ch=shared.get(api,APP03_CHANNEL)
+    need(ch.get("id")==1334867234 and ch.get("full_name")==APP03_CHANNEL
+         and ch.get("private") is True and ch.get("default_branch")=="main","APP03_LIVE_CHANNEL_SCOPE")
+    shared.main_is(api,APP03_CHANNEL,q["channel_source"])
+    shared.commit_tree(api,APP03_CHANNEL,q["channel_source"],q["channel_tree"])
+    pr=shared.get(api,APP03_CHANNEL,"/pulls/1019")
+    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["channel_source"]
+         and pr["head"]["sha"]==APP03_V2814_CHANNEL["channel_source"]
+         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1334867234
+         and shared.owner(pr.get("user",{})),"APP03_LIVE_ACTIVATED_PR")
+    raw,pin=shared.text_at(api,APP03_CHANNEL,q["channel_tree"],"projects/P04-PERMANENT.json")
+    need(pin==APP03_CHANNEL_BLOB and build.git_blob(raw.encode())==pin
+         and shared.text_at(api,APP03_CHANNEL,q["channel_tree"],"projects/P04.json")[1]==APP03_LEGACY_BLOB,
+         "APP03_LIVE_CHANNEL_BLOB")
+    shared.tag_identity(api,repo,"v2.8.14",q["source"])
+    shared.commit_tree(api,repo,q["source"],q["tree"])
+    rel=shared.get(api,repo,"/releases/482815618")
+    need(rel.get("id")==482815618 and rel.get("tag_name")=="v2.8.14"
+         and rel.get("draft") is False and rel.get("prerelease") is False,"APP03_LIVE_RELEASE")
+    spec=APP03_FULLS["2.8.14"][3]
+    for name,s in (("VF_Infra_V2.8.14_FULL.zip",spec),("VF_Infra_V2.8.14_UPDATE.zip",APP03_UPDATE)):
+        rows=[r for r in rel["assets"] if r.get("name")==name]
+        need(len(rows)==1,"APP03_LIVE_ASSET_UNIQUE")
+        shared.asset_receipt(rows[0],name,s,s["id"])
+    return raw
+
+def app03_live_read(root,req):
+    api=shared.ReadOnly()
+    raw=app03_live_inputs(api,req)
+    shared.write_private(root/"app03-live-channel.json",raw.encode())
+    spec=APP03_FULLS["2.8.14"][3]
+    shared.write_private(root/"app03-live-full.zip",shared.remote_bytes(api,APP03_REPO,spec["id"],spec))
+    print("APP03_LIVE_HTTP_EXACT_INPUTS=PASS;WRITES=0",flush=True)
+
+def app03_live_inspect(root,req):
+    app03_live_request(req)
+    need(build.git_blob(shared.local_file(root,"app03-live-channel.json"))==APP03_CHANNEL_BLOB,"APP03_LIVE_CHANNEL_PIN")
+    files=build.archive_files(build.checked_archive(root/"app03-live-full.zip",APP03_FULLS["2.8.14"][3]))
+    need(files.get("VERSION.txt",b"").strip()==b"2.8.14","APP03_LIVE_FULL_VERSION")
+    manifest=shared.load(files["release-manifest.json"])
+    rows=manifest["files"]
+    need(manifest["version"]=="2.8.14" and int(manifest["target_schema"])==14
+         and manifest["file_count"]==len(rows) and len({r["path"] for r in rows})==len(rows)
+         and set(files)=={r["path"] for r in rows}|{"release-manifest.json"},"APP03_LIVE_FULL_INVENTORY")
+    for row in rows:
+        raw=files[row["path"]]
+        need(len(raw)==row["size"] and hashlib.sha256(raw).hexdigest()==row["sha256"],"APP03_LIVE_FULL_MEMBER")
+    for path,pin in APP03_TRANSPORT["2.8.14"].items():
+        need(build.git_blob(files[path])==pin,"APP03_LIVE_TRANSPORT_PIN")
+    work=root/"app03-live-http";work.mkdir(mode=0o700);site=work/"site";site.mkdir(mode=0o700)
+    for path,raw in files.items():
+        dest=site/path;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        shared.write_private(dest,raw);dest.chmod(0o640)
+    shared.write_private(root/"app03-live-inspected.json",json.dumps(req).encode())
+    print("APP03_LIVE_HTTP_UNMODIFIED_FULL=PASS",flush=True)
+
+def app03_live_http(root,req):
+    import contextlib,html,http.cookiejar,socket,sqlite3,time,urllib.error,urllib.parse,urllib.request
+    app03_live_request(req)
+    need(shared.load(shared.local_file(root,"app03-live-inspected.json"))==req,"APP03_LIVE_INSPECT_REQUIRED")
+    need(app03_live_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"app03-live-channel.json"),"APP03_LIVE_CHANNEL_DRIFT")
+    files=build.archive_files(build.checked_archive(root/"app03-live-full.zip",APP03_FULLS["2.8.14"][3]))
+    work=root/"app03-live-http";site=work/"site"
+    need(all((site/k).is_file() and not (site/k).is_symlink() and (site/k).read_bytes()==v for k,v in files.items()),"APP03_LIVE_RUNTIME_DRIFT")
+    sessions=work/"sessions";sessions.mkdir(mode=0o700)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1",0));port=probe.getsockname()[1]
+    base="http://127.0.0.1:"+str(port)
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    op=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect(),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    def request(path,form=None,raw=None,headers=None):
+        need(path.startswith("/") and not path.startswith("//"),"APP03_LIVE_HTTP_PATH")
+        h={"Origin":base,"Sec-Fetch-Site":"same-origin"}
+        if headers:h.update(headers)
+        if form is not None:raw=urllib.parse.urlencode(form).encode();h["Content-Type"]="application/x-www-form-urlencoded"
+        req=urllib.request.Request(base+path,data=raw,headers=h)
+        try:
+            with op.open(req,timeout=120) as r:return r.status,r.read(8*1024*1024)
+        except urllib.error.HTTPError as r:return r.code,r.read(8*1024*1024)
+    def csrf(body):
+        m=re.search(rb'name="csrf"\s+value="([^"]+)"',body);need(m is not None,"APP03_LIVE_CSRF")
+        return html.unescape(m[1].decode())
+    @contextlib.contextmanager
+    def fpm_server(auth):
+        need(os.geteuid()!=0,"APP03_LIVE_NONROOT")
+        php_ver=command(["php","-r","echo PHP_MAJOR_VERSION,'.',PHP_MINOR_VERSION;"]).decode()
+        need(re.fullmatch(r"[0-9]+\.[0-9]+",php_ver),"APP03_LIVE_PHP_VERSION")
+        fpm=shutil.which("php-fpm"+php_ver) or "/usr/sbin/php-fpm"+php_ver
+        nginx=shutil.which("nginx") or "/usr/sbin/nginx"
+        need(Path(fpm).is_file() and Path(nginx).is_file(),"APP03_LIVE_FPM_RUNTIME")
+        server=work/"fpm";server.mkdir(mode=0o700,exist_ok=True)
+        sock=server/"php.sock"
+        if sock.exists():sock.unlink()
+        for name in ("client-body","fastcgi-temp"):(server/name).mkdir(mode=0o700,exist_ok=True)
+        fc=server/"php-fpm.conf";nc=server/"nginx.conf"
+        fc.write_text("[global]\ndaemonize = no\nerror_log = "+str(server/"php-fpm.log")+
+          "\npid = "+str(server/"php-fpm.pid")+"\n[isolated]\nlisten = "+str(sock)+
+          "\nlisten.mode = 0600\npm = static\npm.max_children = 2\nclear_env = yes\n"
+          "security.limit_extensions = .php\nrequest_terminate_timeout = 150s\n"
+          "php_admin_flag[display_errors] = off\nphp_admin_flag[log_errors] = on\n"
+          "php_admin_value[session.save_path] = "+str(sessions)+"\n"+
+          ("env[VF_PRIVATE_READ_TOKEN] = $VF_PRIVATE_READ_TOKEN\n" if auth else ""))
+        nc.write_text("worker_processes 1;\npid "+str(server/"nginx.pid")+";\nerror_log "+str(server/"nginx.log")+
+          ";\nevents { worker_connections 32; }\nhttp { access_log off; client_body_temp_path "+str(server/"client-body")+
+          "; fastcgi_temp_path "+str(server/"fastcgi-temp")+"; server { listen 127.0.0.1:"+str(port)+
+          "; server_name 127.0.0.1; root "+str(site)+
+          "; location ~ ^/(setup|login|index|api|system-info)\.php$ { include /etc/nginx/fastcgi_params;"
+          " fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; fastcgi_pass unix:"+str(sock)+
+          "; fastcgi_read_timeout 150s; } location / { return 404; } } }\n")
+        fc.chmod(0o600);nc.chmod(0o600);env=clean_env()
+        if auth:env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
+        with (server/"process.log").open("ab") as log:
+            procs=[]
+            try:
+                procs.append(subprocess.Popen([fpm,"-F","-y",str(fc)],env=env,cwd=site,stdout=log,stderr=log))
+                for _ in range(80):
+                    need(procs[0].poll() is None,"APP03_LIVE_FPM_EXIT")
+                    if sock.exists():break
+                    time.sleep(.15)
+                else:raise ValueError("APP03_LIVE_FPM_SOCKET")
+                procs.append(subprocess.Popen([nginx,"-c",str(nc),"-p",str(server),"-g","daemon off;"],env=clean_env(),cwd=site,stdout=log,stderr=log))
+                for _ in range(80):
+                    need(all(p.poll() is None for p in procs),"APP03_LIVE_NGINX_EXIT")
+                    try:
+                        if request("/setup.php")[0] in (200,302,303):break
+                    except OSError:pass
+                    time.sleep(.15)
+                else:raise ValueError("APP03_LIVE_HTTP_START")
+                yield
+            finally:
+                for p in reversed(procs):
+                    if p.poll() is None:p.terminate()
+                    try:p.wait(timeout=10)
+                    except subprocess.TimeoutExpired:p.kill();p.wait()
+    password="APP03-Synthetic-Http-Witness!2026"
+    marker="APP03 original HTTP witness"
+    def login():
+        status,body=request("/login.php");need(status==200,"APP03_LIVE_LOGIN_GET")
+        status,_=request("/login.php",{"csrf":csrf(body),"password":password,"return":"index.php"})
+        need(status in (302,303),"APP03_LIVE_LOGIN_POST")
+        status,body=request("/api.php?action=bootstrap")
+        obj=shared.load(body);need(status==200 and obj.get("ok") is True and obj.get("version")=="2.8.14","APP03_LIVE_BOOTSTRAP")
+        return obj["csrf"]
+    def check(csrf_value):
+        status,body=request("/api.php?action=update_check",raw=b'{"automatic":false}',headers={"Content-Type":"application/json","X-CSRF-Token":csrf_value})
+        obj=shared.load(body);need(status==200 and obj.get("ok") is True,"APP03_LIVE_UPDATE_HTTP")
+        return obj["update"]
+    db=work/".vfinfra-data/database/vf-domain.sqlite"
+    def log_category():
+        need(db.is_file() and not db.is_symlink(),"APP03_LIVE_DB")
+        with contextlib.closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as p:
+            row=p.execute("SELECT details_json FROM security_logs WHERE event_type='update_check' AND success=0 ORDER BY id DESC LIMIT 1").fetchone()
+            need(row is not None,"APP03_LIVE_FAILURE_LOG")
+            reason=shared.load(row[0]).get("reason","")
+            codes={"统一私有读取凭据未配置。":"AUTH_MISSING","REPOSITORY_ID_LOOKUP_FAILED":"REPO_ACCESS_UNVERIFIED",
+                   "正式更新仓库 API 读取失败。":"NETWORK_TLS","REPOSITORY_CANONICAL_DRIFT":"IDENTITY_DRIFT",
+                   "正式公共更新模块缺失。":"MODULE_MISSING","正式公共更新模块不完整。":"MODULE_INCOMPLETE"}
+            if reason in codes:return codes[reason]
+            if re.fullmatch(r"REPOSITORY_RESOURCE_READ_FAILED: HTTP [1-5][0-9]{2}",reason):return "HTTP_"+reason[-3:]
+            return "OTHER_REDACTED"
+    with fpm_server(False):
+        status,body=request("/setup.php");need(status==200,"APP03_LIVE_SETUP_GET")
+        status,_=request("/setup.php",{"csrf":csrf(body),"site_name":marker,"password":password,"password_confirm":password})
+        need(status in (302,303),"APP03_LIVE_SETUP_POST")
+        x=login()
+        status,body=request("/api.php?action=project_save",raw=json.dumps({"name":marker,"description":"synthetic"}).encode(),headers={"Content-Type":"application/json","X-CSRF-Token":x})
+        need(status==200 and shared.load(body).get("ok") is True,"APP03_LIVE_SENTINEL")
+        denied=check(x)
+        need(denied.get("status")=="check_failed" and denied.get("can_update") is False and log_category()=="AUTH_MISSING","APP03_LIVE_NO_AUTH_FAIL_CLOSED")
+        print("APP03_V2814_NATIVE_HTTP_WITHOUT_AUTH=EXPECTED_CHECK_FAILED;REASON=AUTH_MISSING",flush=True)
+    cfg=site/"config.php";cfg_before=cfg.read_bytes()
+    need(all((site/k).read_bytes()==v for k,v in files.items()),"APP03_LIVE_INSTALLED_SOURCE_DRIFT")
+    with fpm_server(True):
+        x=login();state=check(x)
+        if state.get("status")=="check_failed":
+            print("APP03_V2814_NATIVE_HTTP_FAILURE="+log_category(),flush=True)
+            raise ValueError("APP03_LIVE_AUTHENTICATED_DISCOVERY_FAILED")
+        need(state.get("status")=="up_to_date" and state.get("current_version")==state.get("latest_version")=="2.8.14"
+             and state.get("identity_mode")=="permanent-v1" and state.get("channel_repository_id")==1334867234
+             and state.get("repository_id")==1332742228 and state.get("asset_id")==883843069
+             and state.get("release_id")==482815618 and state.get("can_update") is False,
+             "APP03_LIVE_DISCOVERY_IDENTITY")
+        print("APP03_V2814_NATIVE_HTTP_LIVE_DISCOVERY=PASS;SAME_VERSION_NO_REPEAT=PASS",flush=True)
+    with contextlib.closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as p:
+        need(p.execute("PRAGMA integrity_check").fetchone()==("ok",) and not p.execute("PRAGMA foreign_key_check").fetchall()
+             and p.execute("SELECT value FROM settings WHERE key='installed_version'").fetchone()==("2.8.14",)
+             and p.execute("SELECT COUNT(*) FROM projects WHERE name=?",(marker,)).fetchone()==(1,)
+             and p.execute("SELECT COUNT(*) FROM update_history").fetchone()==(0,),"APP03_LIVE_DATA_PRESERVED")
+    need(cfg.read_bytes()==cfg_before and app03_live_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"app03-live-channel.json"),
+         "APP03_LIVE_CONFIG_OR_CHANNEL_DRIFT")
+    print("APP03_V2814_ORIGINAL_FPM_HTTP=PASS;LIVE_MAIN=YES;PRODUCT_APPLY=NOT_RUN;DATA_CONFIG_PRESERVED=YES",flush=True)
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -2267,10 +2484,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel","app03-v2814-channel"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel","app03-v2814-channel","app03-v2814-live-http"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"]=="app03-v2814-live-http":
+        q=app03_live_request(request)
+        shared.write_private(root/"request.json",json.dumps(request).encode())
+        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+            f.write("source="+q["integrated_source"]+"\nremote=app03-v2814-live-http\nhistory_fpm=yes\n")
+        print("APP03_LIVE_REVIEWED_REQUEST=PASS")
+        return
     if request["remote"]=="app03-v2814-channel":
         q=app03_request(request)
         shared.write_private(root/"request.json",json.dumps(request).encode())
@@ -2336,6 +2560,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app03-v2814-live-http":
+        return app03_live_read(root,req)
     if req["remote"]=="app03-v2814-channel":
         return app03_read(root,req)
     if req["remote"]=="app08-v015-channel":
@@ -2447,6 +2673,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app03-v2814-live-http":
+        return app03_live_inspect(root,req)
     if req["remote"]=="app03-v2814-channel":
         return app03_inspect(root,req)
     if req["remote"]=="app08-v015-channel":
@@ -2693,6 +2921,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app03-v2814-live-http":
+        return app03_live_http(root,req)
     if req["remote"]=="app03-v2814-channel":
         return app03_remote(root,req)
     if req["remote"]=="app08-v015-channel":
@@ -2782,7 +3012,7 @@ def reviewed_phase_identity():
     if not path.is_file():return {}
     req=shared.load(shared.local_file(path.parent,path.name))
     q=req["review"]
-    if req["remote"]=="app03-v2814-channel":
+    if req["remote"] in ("app03-v2814-channel","app03-v2814-live-http"):
         return {k:q[k] for k in ("source","tree","integrated_source","integrated_tree","channel_source","channel_tree")}
     if req["remote"]=="app01-v521-channel":
         return {k:q[k] for k in ("source","tree","integrated_source","channel_source","channel_tree")}
