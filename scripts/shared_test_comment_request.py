@@ -24,7 +24,7 @@ OWNER = "llhzx2018"
 CONTROL_PR = 4475
 PREFIX = "VFTEST_REQUEST_V1\n"
 MAX_BODY_BYTES = 3000
-TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "dev01-page-review"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "p04-control-review", "dev01-page-review"}
 PROJECT_REPOS = {
     "P11": {"vf-startnew"},
     "P12": {"vf-doc"},
@@ -643,6 +643,18 @@ def main() -> int:
             return 0
         if sys.argv[1:] == ["--run-dev01-review"]:
             run_dev01_page_review()
+            return 0
+        if sys.argv[1:] == ["--verify-p04-control"]:
+            from shared_test_actions_bridge import GithubApiHTTPS
+            from p04_control_review import metadata, review_file
+            meta = metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")), os.environ["VF_SHA"], os.environ["VF_TREE"])
+            with review_file().open("x", encoding="utf-8") as f:
+                json.dump(meta, f)
+            print("P04_CONTROL_EXACT_OWNER_PR=PASS")
+            return 0
+        if sys.argv[1:] == ["--run-p04-control"]:
+            from p04_control_review import review
+            review()
             return 0
         if sys.argv[1:] == ["--verify-p04-structure"]:
             from shared_test_actions_bridge import GithubApiHTTPS

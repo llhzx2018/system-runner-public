@@ -1,0 +1,314 @@
+"""Read-only exact APP03 owning control PR review, not a product test or writer."""
+import ast
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from unittest import mock
+import zipfile
+
+REPO = "llhzx2018/app-cloud"
+RID = 1332742228
+GOV = "llhzx2018/gov-doc"
+GOV_ID = 1334777792
+OID = 211045687
+OWNER = "llhzx2018"
+SHA = r"[0-9a-f]{40}"
+FLOW = ".github/workflows/ci.yml"
+
+
+def need(ok, code):
+    if not ok:
+        raise ValueError(code)
+
+
+def metadata(api, source, tree):
+    # Reuse the current Publisher's exact owning control path and complete
+    # Git inventory rules; no request-supplied paths or executable commands.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts import shared_private_publisher as p
+    class Read:
+        def call(self, path, method="GET", **kw):
+            need(method == "GET" and not kw, "CONTROL_READ_ONLY")
+            return api("GET", "/" + path)
+    r = Read()
+    root = "/repos/" + REPO
+    def get(path):
+        return api("GET", root + path)
+    def same(x):
+        return (x.get("id"), x.get("full_name"), x.get("private")) == (RID, REPO, True)
+    need(re.fullmatch(SHA, source) and re.fullmatch(SHA, tree), "CONTROL_SOURCE")
+    repo = get("")
+    need(same(repo) and repo.get("default_branch") == "main", "CONTROL_REPO")
+    base = get("/git/ref/heads/main").get("object", {}).get("sha")
+    need(isinstance(base, str) and re.fullmatch(SHA, base) and base != source, "CONTROL_MAIN")
+    pulls = get("/commits/" + source + "/pulls?per_page=100")
+    need(isinstance(pulls, list) and len(pulls) < 100, "CONTROL_PR_LOOKUP")
+    candidates = [x for x in pulls if x.get("state") == "open" and x.get("head",{}).get("sha") == source
+                  and x.get("base",{}).get("ref") == "main"]
+    need(len(candidates) == 1 and type(candidates[0].get("number")) is int and candidates[0]["number"] > 0, "CONTROL_PR_UNIQUE")
+    n = candidates[0]["number"]
+    pr = get("/pulls/" + str(n))
+    need(pr.get("number") == n and pr.get("state") == "open" and
+         pr.get("user",{}).get("id") == OID and pr.get("user",{}).get("login") == OWNER and
+         pr.get("head",{}).get("sha") == source and pr.get("base",{}).get("sha") == base and
+         pr.get("base",{}).get("ref") == "main" and same(pr["head"]["repo"]) and same(pr["base"]["repo"]),
+         "CONTROL_EXACT_PR")
+    p.commit_tree(r, REPO, source, tree)
+    relation = get("/compare/" + base + "..." + source + "?per_page=1")
+    need(relation.get("status") == "ahead" and relation.get("behind_by") == 0 and
+         relation.get("merge_base_commit",{}).get("sha") == base and relation.get("too_large") is not True,
+         "CONTROL_ANCESTRY")
+    b = get("/git/commits/" + base)
+    need(b.get("sha") == base and re.fullmatch(SHA, b.get("tree",{}).get("sha","")), "CONTROL_BASE_TREE")
+    old = p.tree_inventory(r, REPO, b["tree"]["sha"])
+    new = p.tree_inventory(r, REPO, tree)
+    delta = {x for x in set(old)|set(new) if old.get(x) != new.get(x)}
+    need(bool(delta) and delta <= p.APP03_CONTROL_FILES, "CONTROL_ONLY_DIFF")
+    files = get("/pulls/" + str(n) + "/files?per_page=100")
+    need(isinstance(files,list) and len(files) == pr.get("changed_files") == len(delta) and
+         {x.get("filename") for x in files} == delta, "CONTROL_PR_DIFF")
+    for row in files:
+        path = row["filename"]
+        a,z = old.get(path),new.get(path)
+        need(z is not None and z[:2] == ("blob","100644") and 0 < z[3] <= 2*1024*1024 and
+             (a is None or a[:2] == ("blob","100644")) and row.get("sha") == z[2] and
+             row.get("status") == ("added" if a is None else "modified"), "CONTROL_REGULAR_BLOB")
+    gr = api("GET", "/repos/" + GOV)
+    need((gr.get("id"),gr.get("full_name"),gr.get("private"),gr.get("default_branch")) ==
+         (GOV_ID,GOV,True,"main"), "CONTROL_GOV_REPO")
+    gov = api("GET", "/repos/" + GOV + "/git/ref/heads/main").get("object",{}).get("sha")
+    need(isinstance(gov,str) and re.fullmatch(SHA,gov), "CONTROL_GOV_MAIN")
+    return dict(base=base,head=source,tree=tree,gov_main=gov,paths=sorted(delta),pr=n)
+
+
+def review_file():
+    return Path(os.environ["RUNNER_TEMP"])/"vf-p04-control-review.json"
+
+
+def check_workflow(old_text, new_text, env, root):
+    import yaml
+    old, new = yaml.safe_load(old_text), yaml.safe_load(new_text)
+    need(set(old["jobs"]) == set(new["jobs"]) and old.get(True,old.get("on")) == new.get(True,new.get("on")),
+         "CONTROL_WORKFLOW_SURFACE")
+    j = new["jobs"]
+    pre, native, write = (j[x] for x in ("p04-retain-preflight","native-p04-update-contract","p04-retain-write"))
+    need(all(x["runs-on"] == ["vf-p04"] for x in (pre,native,write)), "CONTROL_WORKFLOW_RUNNER")
+    need(pre["permissions"] == write["permissions"] == {"contents":"write","pull-requests":"read"} and
+         native["permissions"] == {"contents":"read","pull-requests":"read"}, "CONTROL_WRITE_ISOLATION")
+    need(native["needs"] == "p04-retain-preflight" and
+         set(write["needs"]) == {"p04-retain-preflight","native-p04-update-contract"} and
+         all("needs."+x+".result == 'success'" in write["if"] for x in write["needs"]), "CONTROL_REQUIRED_PHASES")
+    for job,mode in ((pre,"preflight"),(write,"write")):
+        gate = job["if"]
+        for term in ("github.event_name == 'issue_comment'","github.repository_id == '1332742228'",
+                     "github.actor == 'llhzx2018'","github.triggering_actor == 'llhzx2018'",
+                     "github.event.sender.id == 211045687","github.event.comment.author_association == 'OWNER'",
+                     "github.run_attempt == 1","github.ref == 'refs/heads/main'",
+                     "github.event.action == 'created'","TEST=p04-historical-transition"):
+            need(term in gate, "CONTROL_WRITE_EVENT")
+        checkouts = [s for s in job["steps"] if "uses" in s]
+        need(len(checkouts)==1 and checkouts[0]["with"]["ref"] == "$"+"{{ github.sha }}" and
+             checkouts[0]["with"]["persist-credentials"] is False, "CONTROL_TRUSTED_CHECKOUT")
+        h = [s for s in job["steps"] if s.get("id")=="hold"]
+        need(len(h)==1 and h[0]["env"].get("VF_HOLD_MODE")==mode and
+             h[0]["env"].get("VF_HOLD_TOKEN")=="$"+"{{ github.token }}" and
+             'test "$(git -C "$control" rev-parse HEAD)" = "$GITHUB_SHA"' in h[0]["run"] and
+             'python3 -I -B "$control/.github/checks/p04_native_hold.py"' in h[0]["run"],
+             "CONTROL_TRUSTED_HOLD")
+        need(any(s.get("if")=="always()" and "P04_CONTROL_CLEANUP=PASS" in s.get("run","")
+                 for s in job["steps"]), "CONTROL_ALWAYS_CLEANUP")
+    need(set(pre["outputs"])=={"source","tree","previous","version","ancestor"}, "CONTROL_PREFLIGHT_OUTPUTS")
+    phases=[s for s in native["steps"] if s.get("name")=="Existing FIFO and exact APP03 update acceptance"]
+    need(len(phases)==1 and all("TOKEN" not in key and "SECRET" not in key for key in phases[0].get("env",{}))
+         and 'engine.run_trusted_phase(args,cwd=root,env=env' in phases[0]["run"] and
+         'env={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":tmp,"TMPDIR":tmp,"LANG":"C.UTF-8"}' in phases[0]["run"] and
+         "P04_HISTORICAL_HTTP_ATOMIC_GATE=PASS" in phases[0]["run"], "CONTROL_CANDIDATE_CREDENTIAL_BOUNDARY")
+    need(all(s.get("with",{}).get("persist-credentials") is False for s in native["steps"] if
+             str(s.get("uses","")).startswith("actions/checkout@")), "CONTROL_NO_PERSISTED_CREDENTIAL")
+    count = 0
+    # Actual changed job shell blocks and their Python here-doc bodies are
+    # parsed, never executed with a production event or credential.
+    for name in ("p04-retain-preflight","native-p04-update-contract","p04-retain-write","repository-health"):
+        for step in j[name]["steps"]:
+            text = step.get("run")
+            if not isinstance(text,str):
+                continue
+            text = re.sub(r"\$\{\{.*?\}\}", "VF_FIXTURE", text, flags=re.S)
+            result = subprocess.run(["bash","-n"],input=text.encode(),cwd=root,env=env,capture_output=True,timeout=10)
+            need(result.returncode==0,"CONTROL_SHELL_SYNTAX")
+            lines = text.splitlines()
+            for i,line in enumerate(lines):
+                m=re.search(r"\bpython3\b.*<<['\"]?(PY[A-Z0-9_]*)['\"]?\s*$",line)
+                if not m:
+                    continue
+                delimiter=m.group(1)
+                try:
+                    end=lines.index(delimiter,i+1)
+                except ValueError:
+                    raise ValueError("CONTROL_HEREDOC_END") from None
+                compile("\n".join(lines[i+1:end]),"<control-python>","exec")
+                count+=1
+    need(count>=6,"CONTROL_INLINE_PYTHON_COVERAGE")
+
+
+def load_candidate(root, name):
+    path=root/".github/checks"/(name+".py")
+    need(path.is_file() and not path.is_symlink(),"CONTROL_MODULE_PATH")
+    spec=importlib.util.spec_from_file_location(name,path)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fixture_checks(root):
+    """New wrapper/receipt/phase tests, not the previously accepted 24."""
+    for name in ("p04_native_hold","test_p04_native_hold","p04_native_fixture","p04_native_successor"):
+        path=root/".github/checks"/(name+".py")
+        compile(path.read_text(encoding="utf-8"),"<control-module>","exec")
+    m=load_candidate(root,"p04_native_hold")
+    h=load_candidate(root,"p04_native_successor")
+    with tempfile.TemporaryDirectory(prefix="vf-p04-control-fixture-") as td:
+        work=Path(td)
+        # Read the exact public common implementation via the owning pinned
+        # loader (only public code, no credential). Exercise the real pure
+        # byte-ledger API but no remote Git or private API calls.
+        common,p=m.load_common(work)
+        source,tree,main="a"*40,"b"*40,"c"*40
+        version="9.8.7";prior="9.8.6";spool=work/"spool"
+        admission=dict(source=source,tree=tree,main=main,ancestor=main,previous=prior,version=version,pr=88,spool=spool)
+        ref=common.identity("APP03",version,source,tree)[2]
+        class Fake:
+            def __init__(self):
+                self.reserved=None
+                self.posts=[]
+            def get(self,path="",**kw):
+                if kw.get("method")=="POST":
+                    need(path=="/git/refs" and kw["data"]=={"ref":ref,"sha":source},"FIXTURE_WRITE_SCOPE")
+                    self.posts.append(path);self.reserved={"object":{"sha":source}}
+                    return self.reserved
+                need(path=="/git/ref/"+ref.removeprefix("refs/"),"FIXTURE_READ_SCOPE")
+                return self.reserved
+        api=Fake()
+        output=work/"output"
+        def preflight(*args,**kw):
+            need(api.reserved is not None and kw["source"]==source and kw["tree"]==tree and kw["main"]==main
+                 and not spool.exists(),"FIXTURE_PREFLIGHT_ORDER")
+            kw["revalidate_admission"]()
+        def retain(*args,**kw):
+            kw["revalidate_admission"]()
+            _,specs=common.original_members(kw["project"],kw["version"],kw["source"],kw["tree"],kw["originals"],kw["receipt"])
+            return dict(hold="d"*40,hold_tree="e"*40,assets=specs)
+        def execute(mode, bad=None):
+            with mock.patch.dict(os.environ,{"VF_HOLD_TOKEN":"synthetic-fixture","VF_HOLD_MODE":mode,
+                    "GITHUB_WORKSPACE":str(work),"GITHUB_OUTPUT":str(output)},clear=True), \
+                 mock.patch.object(m,"API",return_value=api),mock.patch.object(m,"admit",return_value=admission), \
+                 mock.patch.object(m,"load_common",return_value=(common,p)), \
+                 mock.patch.object(common,"preflight",side_effect=preflight) as pf, \
+                 mock.patch.object(common,"retain",side_effect=retain) as rt,contextlib.redirect_stdout(io.StringIO()):
+                if bad is None:m.main()
+                else:
+                    try:m.main()
+                    except (ValueError,RuntimeError) as e:need(bad in str(e),"FIXTURE_EXPECTED_FAILURE")
+                    else:raise ValueError("FIXTURE_FALSE_PASS")
+                return pf.call_count,rt.call_count
+        need(execute("preflight")== (1,0) and len(api.posts)==1 and not spool.exists() and
+             "source="+source in output.read_text(),"FIXTURE_PREFLIGHT")
+        need(execute("preflight","HOLD_ALREADY_RESERVED_NO_REBUILD")== (0,0) and len(api.posts)==1,"FIXTURE_NO_REPEAT")
+        def package():
+            stream=io.BytesIO()
+            with zipfile.ZipFile(stream,"w") as z:z.writestr("fixture.txt","synthetic only")
+            return stream.getvalue()
+        def spool_files(reject=None):
+            spool.mkdir();out=spool/"originals";out.mkdir()
+            full,update="VF_Infra_V"+version+"_FULL.zip","VF_Infra_V"+version+"_UPDATE.zip"
+            raw={full:package(),update:package()}
+            raw["SHA256SUMS"]="".join(p.sha(raw[n])+"  "+n+"\n" for n in (full,update)).encode()
+            raw["RELEASE_PROVENANCE.json"]=json.dumps(dict(source=source,tree=tree,version=version,
+                historical_http_atomic=True,permanent_remote_online_apply="NOT_PROVEN",provider_authority="READ_ONLY_FIRST",
+                migration="NONE",authorization_http=True,history_reconciled=True,rollback=reject!="proof",preissue_online_fixture=True)).encode()
+            ledger={n:dict(bytes=len(v),sha256=p.sha(v),blob=p.blob(v)) for n,v in raw.items()}
+            for n,v in raw.items():(out/n).write_bytes(v)
+            build={n:ledger[n] for n in (full,update)}
+            if reject=="build":build[full]=dict(build[full],sha256="0"*64)
+            (spool/"build-receipt.json").write_text(json.dumps(dict(source=source,tree=tree,files=build)))
+            (spool/"transition-receipt.json").write_text(json.dumps(dict(source=source,tree=tree,files=ledger)))
+            if reject=="bytes":(out/update).write_bytes(raw[update]+b"tampered")
+        import shutil
+        for kind,reason in (("proof","SUCCESSOR_RUNTIME_PROOF_REQUIRED"),("build","BUILD_BYTES_DRIFT"),("bytes","SHA256SUMS")):
+            spool_files(kind)
+            need(execute("write",reason)==(0,0) and spool.exists(),"FIXTURE_REJECT_RETAINS")
+            shutil.rmtree(spool)
+        spool_files()
+        need(execute("write")== (0,1) and not spool.exists() and len(api.posts)==1,"FIXTURE_RETAIN_CLEANUP")
+        # Verify the actual successor wrapper's manual upload and handoff
+        # assertion with synthetic bytes. No PHP app or actual build runs.
+        path=work/"VF_Infra_V9.8.7_UPDATE.zip";path.write_bytes(package())
+        site=work/"site";site.mkdir()
+        with mock.patch.object(h,"upload",return_value=(302,{"Location":"repair-v"+version+".php"},b"")) as up, \
+             mock.patch.object(h,"prepare_repair",return_value="synthetic-csrf") as prep, \
+             mock.patch.object(h,"apply",return_value=(200,{},"升级完成".encode())) as apply, \
+             mock.patch.object(h,"manifest") as manifest:
+            h.manual(object(),"http://127.0.0.1",site,path,version)
+            need(up.call_args.args[-1]==h.sha(path.read_bytes()) and prep.call_args.args[-1]==version and
+                 apply.call_args.args[-2:]==(version,"synthetic-csrf") and manifest.call_args.args==(site,version),"FIXTURE_MANUAL_HANDOFF")
+            apply.return_value=(200,{},b"not success")
+            try:h.manual(object(),"http://127.0.0.1",site,path,version)
+            except h.GateError as e:need(str(e)=="HTTP_ATOMIC_APPLY","FIXTURE_MANUAL_DENIAL")
+            else:raise ValueError("FIXTURE_MANUAL_FALSE_PASS")
+    print("P04_CONTROL_WRAPPER_RECEIPTS=PASS")
+    print("P04_CONTROL_SUCCESSOR_HANDOFF_FIXTURE=PASS")
+
+
+def review():
+    from shared_test_execution import run_trusted_phase
+    meta=json.loads(review_file().read_text(encoding="utf-8"))
+    root=Path.cwd();gov=root.parent/"transient-gov-source"
+    need(set(meta)=={"base","head","tree","gov_main","paths","pr"} and
+         all(re.fullmatch(SHA,meta[k]) for k in ("base","head","tree","gov_main")) and
+         root.is_dir() and not root.is_symlink() and gov.is_dir() and not gov.is_symlink(),"CONTROL_METADATA")
+    with tempfile.TemporaryDirectory(prefix="vf-p04-control-",dir=os.environ["RUNNER_TEMP"]) as tmp:
+        env={"PATH":os.environ.get("PATH",os.defpath),"HOME":tmp,"TMPDIR":tmp,"LANG":"C.UTF-8",
+             "PYTHONDONTWRITEBYTECODE":"1","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+        def git(where,*args):
+            return subprocess.check_output(["git","-C",str(where),*args],env=env,stderr=subprocess.DEVNULL,timeout=30).decode().strip()
+        def clean(where):
+            return not git(where,"status","--porcelain","--untracked-files=all")
+        need(git(root,"rev-parse","HEAD")==meta["head"] and git(root,"rev-parse","HEAD^{tree}")==meta["tree"] and
+             git(root,"rev-parse","refs/remotes/origin/main")==meta["base"] and git(root,"merge-base",meta["base"],meta["head"])==meta["base"] and
+             git(root,"remote","get-url","origin") in {"https://github.com/"+REPO,"https://github.com/"+REPO+".git"} and
+             git(gov,"rev-parse","HEAD")==meta["gov_main"] and git(gov,"remote","get-url","origin") in {"https://github.com/"+GOV,"https://github.com/"+GOV+".git"}
+             and clean(root) and clean(gov),"CONTROL_EXACT_CHECKOUT")
+        need(sorted(git(root,"diff","--name-only",meta["base"],meta["head"]).splitlines())==meta["paths"],"CONTROL_EXACT_DIFF")
+        check_workflow(git(root,"show",meta["base"]+":"+FLOW),(root/FLOW).read_text(),env,root)
+        print("P04_CONTROL_WORKFLOW_AND_INLINE_SYNTAX=PASS",flush=True)
+        cmds=[
+            ("P04_CONTROL_ARCHITECTURE_ACTUAL_DIFF",["python3","-B",".github/checks/architecture_gate.py","--manifest",str(root/".github/checks/code_architecture.json"),"--gov-root",str(gov),"--git-root",str(root),"--base-sha",meta["base"],"--head-sha",meta["head"]],["PROJECT_ARCHITECTURE=STRUCTURAL_PASS;"]),
+            ("P04_CONTROL_NEW_FIXTURES",["python3","-I","-B",str(Path(__file__).resolve()),"--fixtures",str(root)],["P04_CONTROL_WRAPPER_RECEIPTS=PASS","P04_CONTROL_SUCCESSOR_HANDOFF_FIXTURE=PASS"]),
+        ]
+        for phase,argv,markers in cmds:
+            result=run_trusted_phase(argv,cwd=root,env=env,phase=phase,timeout=300)
+            if not result.ok or not all(any(line.startswith(x.encode()) for line in result.private_output.splitlines()) for x in markers):
+                # Never expose private source or exception text.
+                print(phase+"=FAIL;REASON="+result.reason,flush=True)
+                raise ValueError("CONTROL_REVIEW_FAILED")
+            print(phase+"=PASS",flush=True)
+        need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
+        print("P04_CONTROL_EXACT_SOURCE="+meta["head"]+";TREE="+meta["tree"]+";BASE="+meta["base"],flush=True)
+    print("P04_CONTROL_REVIEW=PASS;PRODUCT_HTTP=NOT_PROVEN;HOLD_WRITE=NO",flush=True)
+
+
+if __name__=="__main__":
+    try:
+        need(len(sys.argv)==3 and sys.argv[1]=="--fixtures","CONTROL_ARGS")
+        fixture_checks(Path(sys.argv[2]))
+    except Exception:
+        print("P04_CONTROL_FIXTURE_FAILED",flush=True)
+        raise SystemExit(1) from None
