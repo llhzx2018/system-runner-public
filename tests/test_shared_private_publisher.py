@@ -896,5 +896,138 @@ class SegmentedUpdateTests(unittest.TestCase):
         self.assertEqual(result, original)
 
 
+
+class App06HoldTests(unittest.TestCase):
+    def request(self):
+        return dict(action="preserve", project="APP06", version="0.1.20",
+                    source=p.APP06_SOURCE, tree=p.APP06_TREE, gov=H, owning=p.APP06_OWNING,
+                    control=H, run=123, job=456, stage=H, bytes=100, sha256="a"*64)
+
+    def test_exact_preserve_only_not_generic_write(self):
+        q=self.request()
+        self.assertEqual(parse(q), q)
+        for changes in (dict(action="hold-preflight"), dict(project="APP08"),
+                        dict(version="0.1.21"), dict(source=H), dict(tree=H),
+                        dict(owning=H), dict(run=True), dict(bytes=p.APP06_LIMIT+1),
+                        dict(stage="bad"), dict(ref="main")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                parse(dict(q, **changes))
+        old=dict(q, project="APP07", version="0.1.5", source=H, tree=H, owning=H)
+        self.assertEqual(parse(old), old)
+        self.assertEqual(parse(dict(old, action="hold-preflight"))["action"], "hold-preflight")
+        with self.assertRaises(ValueError):
+            parse(dict(old, version="0.1.6"))
+
+    def proof_lines(self):
+        return ["VF_NATIVE_SOURCE="+p.APP06_SOURCE, "VF_NATIVE_TREE="+p.APP06_TREE,
+                "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=123;NO_REBUILD",
+                "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
+                "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS",
+                "P08_V020_HANDOFF=PASS;RUN=123;BYTES=100;SHA256="+"a"*64] + [
+                "P08_V020_"+engine+"_"+mode+"=PASS" for engine in ("SQLITE","MYSQL","MARIADB")
+                for mode in ("NORMAL","FAULT","KILL")] + [
+                "P08_V020_RETAINED_ASSET=PASS;NAME="+n+";BYTES=123;SHA256="+"b"*64
+                for n in sorted(p.APP06_PACKAGES)]
+
+    def logs(self, rows):
+        return "".join("2026-12-15T04:00:00.000Z "+x+"\n" for x in rows).encode()
+
+    def test_exact_machine_and_quota_only_classification(self):
+        q=self.request(); rows=self.proof_lines()
+        self.assertEqual(p.app06_log_proof(self.logs(rows), q, "success"),
+                         {n: {"bytes": 123, "sha256": "b"*64} for n in p.APP06_PACKAGES})
+        handoff=next(row for row in rows if row.startswith("P08_V020_HANDOFF="))
+        for invalid in ([row for row in rows if row!=handoff], rows+[handoff],
+                        [row.replace(";RUN=123;",";RUN=124;") if row==handoff else row for row in rows],
+                        [row.replace(";BYTES=100;",";BYTES=101;") if row==handoff else row for row in rows],
+                        [row.replace("a"*64,"f"*64) if row==handoff else row for row in rows]):
+            with self.assertRaisesRegex(ValueError,"APP06_HOLD_ENVELOPE_WITNESS"):
+                p.app06_log_proof(self.logs(invalid),q,"success")
+        quota="##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts."
+        p.app06_log_proof(self.logs(rows+[quota]), q, "failure")
+        for bad, outcome in ((rows[1:], "success"), (rows+["VF_NATIVE_TREE="+H], "success"),
+                             (rows[:-1], "success"), (rows[:-2], "success"),
+                             (rows+[rows[-1]], "success"),
+                             (rows[:-1]+[rows[-1].replace(";BYTES=123;",";BYTES=0;")], "success"),
+                             (rows, "failure"),
+                             (rows+[quota,"##[error]403 permission denied"], "failure"),
+                             (rows+["##[error]generic failure"], "failure"),
+                             (rows+[quota], "success")):
+            with self.assertRaises(ValueError):
+                p.app06_log_proof(self.logs(bad), q, outcome)
+
+    def originals(self, q):
+        files={}
+        for n in p.APP06_PACKAGES:
+            full=n.endswith("_FULL.zip")
+            m=dict(project_id="P08",repository="llhzx2018/vf-adops",target_version="0.1.20")
+            if full:
+                m.update(type="CLEAN_FULL_ONLY",source_sha=p.APP06_SOURCE,data_included=False,owner_setup_completed=False)
+            else:
+                m.update(type="P08_ATOMIC_CODE_ONLY_V1",source_version="0.1.19",source_sha=p.APP06_PREDECESSOR,
+                         source_full_manifest_sha256=p.APP06_ISSUED_MANIFEST,target_sha=p.APP06_SOURCE,schema_changes=False)
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,"w") as z:
+                z.writestr("FULL_MANIFEST.json" if full else "ATOMIC_MANIFEST.json",json.dumps(m))
+                z.writestr("VERSION","0.1.20\n")
+            files[n]=buf.getvalue()
+        a={n:dict(bytes=len(v),sha256=p.sha(v)) for n,v in files.items()}
+        files["package-receipt.json"]=json.dumps(dict(source=p.APP06_SOURCE,tree=p.APP06_TREE,version="0.1.20",
+            issued_full_sha256=p.APP06_ISSUED_FULL,issued_manifest_sha256=p.APP06_ISSUED_MANIFEST,assets=a)).encode()
+        files["machine-receipt.json"]=json.dumps(dict(repository=p.profile("APP06")[0],
+            repository_id=p.profile("APP06")[1],run_id=str(q["run"]),source=p.APP06_SOURCE,tree=p.APP06_TREE,
+            version="0.1.20",assets=a,status="HTTP_AND_RECOVERY_PASS")).encode()
+        return files
+
+    def test_original_pair_and_metadata_are_bound(self):
+        q=self.request(); original=self.originals(q)
+        out=p.app06_release_members(q,original)
+        self.assertEqual(set(out),p.names("APP06","0.1.20"))
+        for n in p.APP06_PACKAGES:
+            self.assertEqual(out[n],original[n])
+        self.assertFalse(p.load(out["RELEASE_PROVENANCE.json"])["formal_release"])
+        for key in ("status","run_id","source","repository_id"):
+            bad=dict(original); receipt=p.load(bad["machine-receipt.json"]);receipt[key]="wrong"
+            bad["machine-receipt.json"]=json.dumps(receipt).encode()
+            with self.assertRaises(ValueError):
+                p.app06_release_members(q,bad)
+        bad=dict(original);bad[next(iter(p.APP06_PACKAGES))]+=b"modified"
+        with self.assertRaisesRegex(ValueError,"APP06_HOLD_PACKAGE_RECEIPT"):
+            p.app06_release_members(q,bad)
+        bad=dict(original);bad["extra"]=b"bad"
+        with self.assertRaises(ValueError):
+            p.app06_release_members(q,bad)
+
+    def test_stage_and_writer_have_no_unqualified_fallback(self):
+        q=self.request()
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            with patch.object(p,"app06_authority",return_value=p.profile("APP06")[0]), \
+                 patch.object(p,"app06_run_proof",side_effect=ValueError("APP06_HOLD_JOB")), \
+                 patch.object(p,"app06_stage_ref") as stage:
+                with self.assertRaisesRegex(ValueError,"APP06_HOLD_JOB"):
+                    p.app06_stage_hold(object(),q,root)
+                stage.assert_not_called()
+                self.assertEqual(list(root.iterdir()),[])
+            original=self.originals(q)
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,"w") as z:
+                for name, raw in original.items():
+                    z.writestr(name,raw)
+            envelope=buf.getvalue()
+            q=dict(q,bytes=len(envelope),sha256=p.sha(envelope))
+            with patch.object(p,"app06_authority",return_value=p.profile("APP06")[0]), \
+                 patch.object(p,"app06_run_proof",return_value={n: {"bytes":1,"sha256":"0"*64} for n in p.APP06_PACKAGES}), \
+                 patch.object(p,"app06_stage_ref",return_value={"sha":H,"size":len(envelope)}), \
+                 patch.object(p,"blob_data",return_value=envelope):
+                with self.assertRaisesRegex(ValueError,"APP06_HOLD_ORIGINAL_BYTE_WITNESS_MISMATCH"):
+                    p.app06_stage_hold(object(),q,root)
+                self.assertEqual(list(root.iterdir()),[])
+            with patch.object(p,"app06_staged_originals",side_effect=ValueError("APP06_HOLD_STAGED_BYTES")), \
+                 patch.object(p,"app06_authority") as authority:
+                with self.assertRaises(ValueError):
+                    p.app06_hold_write(object(),q,root)
+                authority.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
