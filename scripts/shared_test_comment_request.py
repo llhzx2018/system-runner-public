@@ -313,10 +313,24 @@ def run_dev02_review() -> None:
                 raise InvalidTask("DEV02_ASSET_TEST_FAILED")
             if phase == "exact-consumer":
                 proof = json.loads(result.private_output)
+                expected_modules = {"Storage": "STO01", "Security": "SEC01", "Observability": "OBS01"}
+                required = {expected_modules[p.split("/")[1]] for p in paths if DEV02_ASSET_SOURCE.fullmatch(p)}
+                if not isinstance(proof, dict):
+                    raise InvalidTask("DEV02_CONSUMER_IDENTITY")
+                modules, digests = proof.get("modules"), proof.get("sha256")
                 if (proof.get("status") != "EXACT_GIT_INDEPENDENT_CONSUMER_PASS"
                         or proof.get("commit") != head or proof.get("source_copied") is not True
-                        or proof.get("remote_runtime_required") is not False):
+                        or proof.get("remote_runtime_required") is not False
+                        or not isinstance(modules, list) or not all(isinstance(m, str) for m in modules)
+                        or len(modules) != len(set(modules)) or not required <= set(modules)
+                        or not isinstance(digests, list) or len(digests) != len(modules)
+                        or not all(isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for d in digests)):
                     raise InvalidTask("DEV02_CONSUMER_IDENTITY")
+                if "STO01" in required:
+                    count = proof.get("storage_assertions")
+                    if type(count) is not int or not 1 <= count <= 1000:
+                        raise InvalidTask("DEV02_STORAGE_ASSERTIONS_MISSING")
+                    print("DEV02_STORAGE_ASSERTIONS=" + str(count))
             print("DEV02_ASSET_STEP_" + str(number) + "=PASS", flush=True)
         if not clean():
             raise InvalidTask("DEV02_ASSET_TEST_DIRTY_CHECKOUT")
