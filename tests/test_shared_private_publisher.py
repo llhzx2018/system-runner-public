@@ -1150,6 +1150,7 @@ class App06HoldTests(unittest.TestCase):
                 "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
                 "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS",
                 "P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS",
+                "P08_V020_RECOVERY_PREREQUISITE=PASS;RUN="+str(p.APP06_RECOVERY_RUN),
                 "P08_V020_HANDOFF=PASS;RUN=123;BYTES=100;SHA256="+"a"*64] + [
                 "P08_V020_"+engine+"_"+mode+"=PASS" for engine in ("SQLITE","MYSQL","MARIADB")
                 for mode in ("NORMAL","FAULT","KILL")] + [
@@ -1163,10 +1164,15 @@ class App06HoldTests(unittest.TestCase):
         q=self.request(); rows=self.proof_lines()
         self.assertEqual(p.app06_log_proof(self.logs(rows), q, "success"),
                          {n: {"bytes": 123, "sha256": "b"*64} for n in p.APP06_PACKAGES})
-        for marker in ("P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS"):
+        recovery="P08_V020_RECOVERY_PREREQUISITE=PASS;RUN="+str(p.APP06_RECOVERY_RUN)
+        for marker in ("P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS", recovery):
             for invalid in ([row for row in rows if row != marker], rows+[marker]):
                 with self.assertRaisesRegex(ValueError,"APP06_HOLD_MACHINE_MARKERS"):
                     p.app06_log_proof(self.logs(invalid),q,"success")
+        for invalid in (rows+[recovery.replace(str(p.APP06_RECOVERY_RUN), "1")],
+                        [recovery.replace(str(p.APP06_RECOVERY_RUN), "1") if row==recovery else row for row in rows]):
+            with self.assertRaisesRegex(ValueError,"APP06_HOLD_MACHINE_MARKERS"):
+                p.app06_log_proof(self.logs(invalid),q,"success")
         handoff=next(row for row in rows if row.startswith("P08_V020_HANDOFF="))
         for invalid in ([row for row in rows if row!=handoff], rows+[handoff],
                         [row.replace(";RUN=123;",";RUN=124;") if row==handoff else row for row in rows],

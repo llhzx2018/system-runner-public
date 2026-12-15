@@ -1259,9 +1259,11 @@ APP06_ORIGINAL_SOURCE = "222e6fbb1acbad0be5980fb2795e459974ef4c88"
 APP06_PREVIOUS_CONTROL = "79791e48b9eda69800157852d0955986de9f6b3c"
 APP06_SOURCE = "184a835d7f14a9ace01fb3d1cfe7a8199805d3ca"
 APP06_TREE = "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d"
-APP06_CONTROL = "5a6eb5f54a7195575e131b2cf400c0898068f5ef"
-APP06_CONTROL_TREE = "812d2f5a1c885eb767307a3de444528363ef4643"
-APP06_INTEGRATED_TREE = "d8087337e2d79a06e4db20381853d050e8d5f1bc"
+APP06_V020_STATUS_CONTROL = "5a6eb5f54a7195575e131b2cf400c0898068f5ef"
+APP06_CONTROL = "09b8c16158882dff0aa7277f9656f7dc4708c729"
+APP06_CONTROL_TREE = "9210302e80dcaea126b103c3a0f0ecf9205c4ecd"
+APP06_INTEGRATED_TREE = "7137f2f1909fd36f83b6225dccc846a1e2b0acaf"
+APP06_RECOVERY_RUN = 49519064635
 # Only this exact v020 candidate and the nine reviewed non-runtime control changes.
 # The integrated main commit must independently prove the original source ancestry.
 APP06_CONTROL_DIFF = {
@@ -1274,18 +1276,18 @@ APP06_CONTROL_DIFF = {
     ".github/checks/p08_v020_http_acceptance.py": (None,
         ("blob", "100644", "8d027e1430bd6ef0b5faac16145c46d150c0ab05", 25317)),
     ".github/workflows/vf-native-heavy.yml": (("blob", "100644", "62f59b2ec73beff7f3f85eb720fa988771967ced", 236486),
-        ("blob", "100644", "4f3edb4fd3054b11a428139746412a1c6e10bbfb", 260417)),
+        ("blob", "100644", "12a4127ad3be70b99959e4ec70f27592d9710788", 267777)),
     ".github/workflows/vf-native-light.yml": (("blob", "100644", "c6486eda241771ae6f3ee817808953e3682630a9", 21910),
         ("blob", "100644", "af163a7d766d50c889138d938fd6308729099c74", 22772)),
     "tests/fixtures/p08-v018-build-atomic.py.txt": (None,
         ("blob", "100644", "e29dfb4f4169231cf8f40caa4dfcefbef2c90a9a", 11810)),
     "tests/test_native_heavy_workflow.py": (("blob", "100644", "b1554b894e26c35abde17e2c95f88769d22d3123", 101031),
-        ("blob", "100644", "cd22ada6aaf748c4ebbe08a566f7fb58f3781145", 114635)),
+        ("blob", "100644", "d1850147264ad4df97ba44a302a19368a5665cab", 120399)),
     "tests/test_v020_acceptance_inputs.py": (None,
         ("blob", "100644", "8ea59d51079a4555a3a7911123093f4c5843a3a3", 5924)),
 }
 APP06_OWNING = "5dda66b28babd31436b06d0e4a1bc287c0a34782"
-APP06_HEAVY_BLOB = "4f3edb4fd3054b11a428139746412a1c6e10bbfb"
+APP06_HEAVY_BLOB = "12a4127ad3be70b99959e4ec70f27592d9710788"
 APP06_HOLD_REF = "app06-v0.1.20-original-artifact-hold"
 APP06_ENVELOPE = "APP06-ORIGINAL-HANDOFF.zip"
 APP06_LIMIT = 25 * 1024 * 1024
@@ -1334,15 +1336,17 @@ def app06_authority(api, q, write=False):
          text_at(api, repo, APP06_TREE, "docs/authority/CURRENT.md")[1] == APP06_OWNING,
          "APP06_HOLD_IDENTITY")
     app06_ancestor(api, repo, APP06_ORIGINAL_SOURCE, APP06_SOURCE)
-    app06_ancestor(api, repo, APP06_PREVIOUS_CONTROL, APP06_CONTROL)
-    for number, source in ((256, APP06_SOURCE), (258, APP06_PREVIOUS_CONTROL), (262, APP06_CONTROL)):
+    app06_ancestor(api, repo, APP06_PREVIOUS_CONTROL, APP06_V020_STATUS_CONTROL)
+    app06_ancestor(api, repo, APP06_V020_STATUS_CONTROL, APP06_CONTROL)
+    for number, source in ((256, APP06_SOURCE), (258, APP06_PREVIOUS_CONTROL),
+                           (262, APP06_V020_STATUS_CONTROL), (263, APP06_CONTROL)):
         pr = get(api, repo, "/pulls/" + str(number))
         need(pr.get("number") == number and owner(pr.get("user", {})) and
              pr.get("head", {}).get("sha") == source and pr.get("base", {}).get("ref") == "main" and
              all(pr.get(k, {}).get("repo", {}).get("id") == profile("APP06")[1] and
                  pr.get(k, {}).get("repo", {}).get("full_name") == repo for k in ("head", "base")),
              "APP06_HOLD_PR")
-        if number in (258, 262):
+        if number in (258, 262, 263):
             need(pr.get("state") == "closed" and pr.get("merged") is True and
                  match(HEX, pr.get("merge_commit_sha")), "APP06_HOLD_CONTROL_NOT_ADOPTED")
         else:
@@ -1365,11 +1369,13 @@ def app06_log_proof(raw, q, outcome):
                 "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=" + str(q["run"]) + ";NO_REBUILD",
                 "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
                 "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"}
-    required |= {"P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS"}
+    recovery = "P08_V020_RECOVERY_PREREQUISITE=PASS;RUN=" + str(APP06_RECOVERY_RUN)
+    required |= {"P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS", recovery}
     required |= {"P08_V020_" + engine + "_" + mode + "=PASS"
                  for engine in ("SQLITE", "MYSQL", "MARIADB") for mode in ("NORMAL", "FAULT", "KILL")}
     need(required <= set(lines) and
-         all(lines.count(marker) == 1 for marker in ("P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS")) and
+         all(lines.count(marker) == 1 for marker in ("P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS", recovery)) and
+         [x for x in lines if x.startswith("P08_V020_RECOVERY_PREREQUISITE=")] == [recovery] and
          [x for x in lines if x.startswith("VF_NATIVE_SOURCE=")] == ["VF_NATIVE_SOURCE=" + APP06_SOURCE] and
          [x for x in lines if x.startswith("VF_NATIVE_TREE=")] == ["VF_NATIVE_TREE=" + APP06_TREE],
          "APP06_HOLD_MACHINE_MARKERS")
