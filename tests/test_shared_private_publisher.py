@@ -755,6 +755,131 @@ class Fake:
         return a
 
 
+class ReviewedApp03ControlTests(unittest.TestCase):
+    def fixture(self):
+        q = req("APP03", "9.8.7")
+        q.update(integrated_source="2"*40, integrated_tree="3"*40)
+        r = dict(pr=88, source="8"*40, tree="9"*40, merge="0"*40, run=12, job=13)
+        proof = dict(repo="SYS03", run=12, job=13, head="1"*40, attempt=1, step=p.APP03_CONTROL_STEP)
+        q.update(reviewed_control=r, proofs=[proof])
+        repo, rid, _, _ = p.profile("APP03")
+        base, bt = "4"*40, "5"*40
+        owner = dict(id=p.OID,login=p.OWNER)
+        rr = dict(id=rid, full_name=repo, private=True)
+        path = ".github/workflows/ci.yml"
+        newpath = ".github/checks/p04_native_hold.py"
+        def entry(path, digest, size=100, mode="100644"):
+            return dict(path=path,sha=digest,type="blob",mode=mode,size=size)
+        b = [entry("VERSION","6"*40),entry("src/app.php","7"*40),entry(path,"a"*40)]
+        original = [b[0],entry("src/app.php","b"*40),b[2]]
+        ctl = b[:2]+[entry(path,"c"*40),entry(newpath,"d"*40)]
+        integrated = original[:2]+ctl[2:]
+        def commit(head, tree, parents=()):
+            return dict(sha=head,tree=dict(sha=tree),parents=[dict(sha=x) for x in parents])
+        def inventory(tree, entries):
+            return dict(sha=tree,truncated=False,tree=entries)
+        def compare(ancestor,status="ahead"):
+            return dict(status=status,behind_by=0,ahead_by=1,merge_base_commit=dict(sha=ancestor))
+        prefix = "repos/"+repo
+        public = "repos/"+p.REPO
+        comment_id=1234
+        jobsteps = ["Admit exact Owner comment (no command or secret in request)",
+                    "Verify exact APP03 control PR before checkout","Exact private source transient checkout",
+                    p.APP03_CONTROL_STEP,"Remove temporary private checkout"]
+        rows={
+            prefix+"/git/ref/heads/main":dict(object=dict(sha=q["integrated_source"])),
+            prefix+"/git/commits/"+q["source"]:commit(q["source"],q["tree"]),
+            prefix+"/git/commits/"+q["integrated_source"]:commit(q["integrated_source"],q["integrated_tree"],[r["merge"],q["source"]]),
+            prefix+"/git/commits/"+base:commit(base,bt),
+            prefix+"/git/commits/"+r["source"]:commit(r["source"],r["tree"]),
+            prefix+"/git/commits/"+r["merge"]:commit(r["merge"],r["tree"],[base,r["source"]]),
+            prefix+"/compare/"+q["source"]+"..."+q["integrated_source"]:compare(q["source"]),
+            prefix+"/compare/"+base+"..."+q["source"]:compare(base),
+            prefix+"/compare/"+base+"..."+r["source"]:compare(base),
+            prefix+"/git/trees/"+bt+"?recursive=1":inventory(bt,b),
+            prefix+"/git/trees/"+q["tree"]+"?recursive=1":inventory(q["tree"],original),
+            prefix+"/git/trees/"+q["integrated_tree"]+"?recursive=1":inventory(q["integrated_tree"],integrated),
+            prefix+"/git/trees/"+r["tree"]+"?recursive=1":inventory(r["tree"],ctl),
+            prefix+"/pulls/88":dict(number=88,state="closed",merged=True,user=owner,merged_by=owner,
+                 head=dict(sha=r["source"],repo=rr),base=dict(ref="main",repo=rr),
+                 merge_commit_sha=r["merge"],changed_files=2),
+            prefix+"/pulls/88/files?per_page=100":[dict(filename=path,status="modified",sha="c"*40),
+                 dict(filename=newpath,status="added",sha="d"*40)],
+            public+"/actions/runs/12":dict(id=12,repository=dict(id=p.RID),head_sha=proof["head"],head_branch="main",
+                 path=".github/workflows/shared-test-on-demand.yml",event="issue_comment",run_attempt=1,
+                 status="completed",conclusion="success",actor=owner,triggering_actor=owner,
+                 display_title="VF Shared comment-1234  ",created_at="2026-12-15T08:02:00Z"),
+            public+"/compare/"+proof["head"]+"..."+q["control"]:compare(proof["head"],"identical"),
+            public+"/issues/comments/1234":dict(id=comment_id,user=owner,author_association="OWNER",
+                 created_at="2026-12-15T08:00:00Z",updated_at="2026-12-15T08:00:00Z",
+                 issue_url="https://api.github.com/repos/"+p.REPO+"/issues/4475",
+                 body="VFTEST_REQUEST_V1\n"+json.dumps(dict(project="P04",test_id=p.APP03_CONTROL_TEST,kind="lint",
+                     privacy="PUBLIC_SAFE",profile="light",allow_public_ephemeral=False,
+                     source=dict(repo=repo,sha=r["source"],tree_sha=r["tree"])))),
+            public+"/actions/runs/12/attempts/1/jobs?per_page=100":dict(total_count=1,jobs=[
+                dict(id=13,run_id=12,name="public-safe",conclusion="success",
+                     steps=[dict(name=x,conclusion="success") for x in jobsteps])]),
+        }
+        class API:
+            def call(self,path,**kw):
+                if kw.get("method","GET") != "GET":
+                    raise AssertionError("write not permitted")
+                return rows[path]
+        return q,API(),rows,prefix,public
+
+    def test_reviewed_control_version_independent(self):
+        q,api,_,_,_=self.fixture()
+        self.assertEqual(parse(q),q)
+        p.main_identity(api,p.profile("APP03")[0],q)
+        q["version"]="2.8.15"
+        q["assets"]=req("APP03","2.8.15")["assets"]
+        self.assertEqual(parse(q),q)
+        p.main_identity(api,p.profile("APP03")[0],q)
+
+    def test_review_requires_exact_control_and_successful_review(self):
+        for change,reason in (
+            ("unmerged","REVIEWED_CONTROL_PR"),("wrong_head","REVIEWED_CONTROL_PR"),
+            ("not_normal_merge","REVIEWED_CONTROL_NORMAL_MERGE"),("wrong_product_merge","REVIEWED_CONTROL_PRODUCT_MERGE"),
+            ("product_drift","REVIEWED_CONTROL_DIFF"),("unreviewed_path","REVIEWED_CONTROL_DIFF"),
+            ("control_blob","REVIEWED_CONTROL_BLOB"),("file_list","REVIEWED_CONTROL_PR_FILES"),
+            ("bad_run","REVIEWED_CONTROL_RUN"),("edited_comment","REVIEWED_CONTROL_COMMENT"),
+            ("wrong_source","REVIEWED_CONTROL_TEST_IDENTITY"),("zero_steps","REVIEWED_CONTROL_JOB"),
+            ("cleanup_fail","REVIEWED_CONTROL_JOB"),("main_drift","MAIN_DRIFT"),
+            ("bad_ancestry","ORIGINAL_SOURCE_NOT_MERGED"),("truncated","INTEGRATION_DIFF_TRUNCATED"),
+        ):
+            q,api,rows,a,b=self.fixture()
+            r=q["reviewed_control"]
+            pr=rows[a+"/pulls/88"]
+            final=rows[a+"/git/trees/"+q["integrated_tree"]+"?recursive=1"]
+            if change=="unmerged":pr["merged"]=False
+            elif change=="wrong_head":pr["head"]["sha"]="e"*40
+            elif change=="not_normal_merge":rows[a+"/git/commits/"+r["merge"]]["parents"].pop()
+            elif change=="wrong_product_merge":rows[a+"/git/commits/"+q["integrated_source"]]["parents"].reverse()
+            elif change=="product_drift":final["tree"][1]=dict(final["tree"][1],sha="e"*40)
+            elif change=="unreviewed_path":final["tree"].append(dict(path=".github/workflows/other.yml",sha="e"*40,type="blob",mode="100644",size=1))
+            elif change=="control_blob":final["tree"][-1]=dict(final["tree"][-1],sha="e"*40)
+            elif change=="file_list":rows[a+"/pulls/88/files?per_page=100"].pop()
+            elif change=="bad_run":rows[b+"/actions/runs/12"]["conclusion"]="failure"
+            elif change=="edited_comment":rows[b+"/issues/comments/1234"]["updated_at"]="edited"
+            elif change=="wrong_source":
+                c=rows[b+"/issues/comments/1234"]
+                c["body"]=c["body"].replace(r["source"],"e"*40)
+            elif change=="zero_steps":rows[b+"/actions/runs/12/attempts/1/jobs?per_page=100"]["jobs"][0]["steps"]=[]
+            elif change=="cleanup_fail":rows[b+"/actions/runs/12/attempts/1/jobs?per_page=100"]["jobs"][0]["steps"][-1]["conclusion"]="failure"
+            elif change=="main_drift":rows[a+"/git/ref/heads/main"]["object"]["sha"]="e"*40
+            elif change=="bad_ancestry":rows[a+"/compare/"+q["source"]+"..."+q["integrated_source"]]["status"]="diverged"
+            elif change=="truncated":final["truncated"]=True
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,reason):
+                p.main_identity(api,p.profile("APP03")[0],q)
+
+    def test_review_request_cannot_expand_scope(self):
+        q,_,_,_,_=self.fixture()
+        for change in (dict(project="APP02"),dict(proofs=[]),dict(reviewed_control={}),
+                       dict(integrated_source=q["source"]),dict(action="resume")):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                parse(dict(q,**change))
+
+
 class PublishTests(unittest.TestCase):
     def setup_stage(self,root,q):
         p.write_private(root/"verified.json",json.dumps(q).encode())

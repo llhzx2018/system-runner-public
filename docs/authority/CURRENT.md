@@ -168,7 +168,24 @@ and `.github/checks/code_architecture.json` (canonical repository-name field onl
 Both exact before/after Git blob and size pins are mandatory in the common
 Publisher. This is not a general workflow or architecture modification allowance. All ancestry, full inventory,
 main, product/VERSION/Authority and original-byte gates remain mandatory; no
-other APP03 candidate or release gains integrated-original permission.
+other APP03 candidate or release gains integrated-original permission from that
+historical exception.
+
+For subsequent APP03 maintenance releases the separate `reviewed_control`
+mode is version-independent, but not an arbitrary workflow allowance. It
+requires the actual same-private-repository Owner control PR, exact control
+Source/Tree, normal control merge and normal product merge with the original
+tested Source as second parent. Complete inventories must prove that the
+integrated delta is exactly the reviewed control-only delta, confined to the
+fixed owning CI and four native review/hold helper paths. Regular blob mode,
+before/after bytes identity, original ancestry, VERSION, Authority and
+product source protection remain mandatory. The request references a
+successful independent SYS03 `p04-control-review` run/job bound to the
+exact unedited Owner test request and cleanup; zero-step jobs, wrong
+candidates or unrelated successful tests are rejected. Other projects and
+historical exceptions retain their existing gates. No release-write, channel
+or Production permission is added; existing Formal Release GO and original
+retained bytes remain independently mandatory.
 
 The native main entry verifies the real fresh unedited Owner comment,
 protected main and successful main security job, exact scope, original bytes
