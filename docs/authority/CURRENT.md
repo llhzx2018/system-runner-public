@@ -131,6 +131,14 @@ The existing reviewed entry may run the exact `p01-v520-drift-diagnostic/v1` neg
 
 The existing APP01 reviewed self-upgrade builder admits the exact v520 history maintenance scope, including its pinned existing update history display path and updater helper. Standalone CLI Atomic records the actual successful transition in the existing update history inside the existing rollback boundary after verification; the ordinary native online library call does not create a duplicate SSH row. No fabricated online package hashes, no historical backfill, no extra schema, and no change to permanent transport or any previous issued package. Exact source, original v519 predecessor, scoped PHP/UI tests, real Atomic history/idempotency/rollback/interruption and history-write-failure proof remain mandatory. This is a read-only build/test with the existing encrypted original handoff, not release or channel authorization.
 
+APP08 v0.1.5 only: the exact #208 normal Merge Commit may bind the original
+tested Source/Tree to its reviewed Integrated Main Source/Tree. Only the
+three actual regular test-control file replacements are allowed, with exact
+before/after blob and size pins in the common Publisher. No other candidate,
+product or version is admitted by this exception. All ancestry, complete
+tree inventory, live main, original asset, VERSION/Authority, evidence,
+permission and independent issuance authorization checks remain mandatory.
+
 Identity is exact-main by default: original Source/Tree must equal current
 main HEAD/Tree. The separately approved integrated-original mode binds
 Original Source/Tree and Integrated Main Source/Tree independently. Original
