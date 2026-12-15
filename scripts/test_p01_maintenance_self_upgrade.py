@@ -561,4 +561,17 @@ class App03IssuedChannelScope(unittest.TestCase):
         self.assertNotIn("legacy_apply(",block)
         self.assertNotIn("run_build(",block)
 
+class App03LiveHttpScope(unittest.TestCase):
+    def test_only_exact_activated_original(self):
+        q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":83,
+           "remote":"app03-v2814-live-http","review":copy.deepcopy(proof.APP03_LIVE_HTTP)}
+        self.assertEqual(proof.app03_live_request(q),proof.APP03_LIVE_HTTP)
+        for key in q["review"]:
+            bad=copy.deepcopy(q);bad["review"][key]="0"*40
+            with self.assertRaisesRegex(ValueError,"APP03_EXACT_LIVE_HTTP_PROFILE"):
+                proof.app03_live_request(bad)
+        for bad in (dict(q,candidate_pr=87),dict(q,remote="app03-v2814-channel"),dict(q,recipient_der="bad")):
+            with self.assertRaisesRegex(ValueError,"APP03_EXACT_LIVE_HTTP_PROFILE"):
+                proof.app03_live_request(bad)
+
 if __name__=="__main__":unittest.main()
