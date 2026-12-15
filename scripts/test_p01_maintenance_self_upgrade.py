@@ -421,6 +421,39 @@ class IssuedChannelScope(unittest.TestCase):
             with self.assertRaises(Exception):proof.issued_manifests(root)
 
 
+class V521Scope(unittest.TestCase):
+    def test_exact_profile_and_whole_source_ledgers(self):
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"q.json";q=copy.deepcopy(m.P01_V521_REVIEW)
+            f.write_text(json.dumps(q));self.assertEqual(m.reviewed_inputs(f),q)
+            bad=copy.deepcopy(q);bad["changes"]["app/Platform/Barrier.php"]="a"*40
+            f.write_text(json.dumps(bad))
+            with self.assertRaises(SystemExit):m.reviewed_inputs(f)
+        engine=Path(__file__).with_name("p01-build-release-v2.py")
+        spec=importlib.util.spec_from_file_location("atomic_v521_test",engine)
+        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+        source={"VERSION.txt":b"2.47.520\n","asset.js":b"520"}
+        older={"VERSION.txt":b"2.47.519\n","asset.js":b"519"}
+        target={"VERSION.txt":b"2.47.521\n","asset.js":b"521"}
+        profiles={"2.47.519":{k:mod.sha(v) for k,v in older.items()}}
+        php=mod.build_repair(source,target,"",standalone_history=True,source_profiles=profiles)
+        php=m.replace_public(php,"SOURCE_VERSION","2.47.520")
+        php=m.replace_public(php,"TARGET_VERSION","2.47.521")
+        php=m.replace_private(php,"SOURCE_ALTERNATES",{})
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);repair=root/"repair.php";repair.write_text(php)
+            subprocess.run(["php","-l",str(repair)],check=True,capture_output=True)
+            subprocess.run(["php",str(repair),"--self-test"],check=True,capture_output=True)
+            for files in (source,older):
+                for k,v in files.items():(root/k).write_bytes(v)
+                subprocess.run(["php",str(repair),"--verify-source="+str(root)],check=True,capture_output=True)
+            (root/"asset.js").write_bytes(source["asset.js"])
+            self.assertNotEqual(subprocess.run(["php",str(repair),"--verify-source="+str(root)],capture_output=True).returncode,0)
+        self.assertIn("session_write_close()",php)
+        self.assertIn("upgrade-intent.lock",php)
+        self.assertIn("globalExclusive(true)",php)
+
+
 class V520HistoryScope(unittest.TestCase):
     def test_lock_profile_is_exact(self):
         q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":1989,

@@ -1373,6 +1373,7 @@ def admit():
     shared.write_private(root/"request.json",json.dumps(request).encode())
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:
         f.write("source="+q["target_sha"]+"\nremote="+request["remote"]+"\n")
+        if build.is_v521_review(q):f.write("history_fpm=yes\n")
     print("P01_REVIEWED_REQUEST=PASS")
 
 
@@ -1405,6 +1406,7 @@ def read_inputs():
         verify_legacy_owning_review(api, repo, req, q)
     print("P01_LIVE_GOV_AND_OWNING=PASS")
     build.download_reviewed_predecessor(q,root/"originals")
+    if build.is_v521_review(q):build.download_reviewed_predecessor(build.P01_V521_OLDER,root/"older-originals")
 
 
 def print_installed_delta_receipt(stdout, q):
@@ -1536,6 +1538,10 @@ def prove():
             result=command(argv,cwd=CANDIDATE,timeout=90)
             need(marker.encode() in result,"P01_V520_SCOPED_TEST")
         print("P01_V520_SCOPED_UNIT_AND_UI=PASS")
+    if build.is_v521_review(q):
+        for argv,marker in ((["php","tests/unit/p01_update_interrupted_install_fail_closed.php"],"P01_MAINTENANCE_INTENT_AND_FAILURE_CLASSIFICATION=PASS"),(["node","tests/unit/p01_ia6_update_oneclick_modal_return_native.cjs"],"P01_HTTP_FAILURE_HISTORY_REFRESH=PASS")):
+            need(marker.encode() in command(argv,cwd=CANDIDATE,timeout=90),"P01_V521_SCOPED_UNIT")
+        print("P01_V521_SCOPED_UNIT=PASS")
     target=CANDIDATE
     out=root/"built"
     run_build(q,target,out)
@@ -1557,6 +1563,9 @@ def prove():
     if build.is_v520_history_review(q):
         required |= {"P01_V520_SSH_HISTORY_IDEMPOTENT=PASS","P01_V520_SSH_HISTORY_ROLLBACK=PASS","P01_V520_SSH_HISTORY_INTERRUPTED_RECOVERY=PASS","P01_V520_SSH_HISTORY_WRITE_FAILURE_ROLLBACK=PASS"}
     need(result.returncode==0 and required<=markers,"P01_REAL_ATOMIC_GATE")
+    if build.is_v521_review(q):
+        # Do not let existing single-source CLI gate authorize handoff of a dual-source HTTP candidate.
+        raise ValueError("V521_CONCURRENT_HTTP_GATE_NOT_YET_IMPLEMENTED")
     need(local_git(CANDIDATE,"rev-parse","HEAD")==req["review"]["target_sha"] and
          not local_git(CANDIDATE,"status","--porcelain"),"PRODUCT_SOURCE_CHANGED")
     receipt=shared.load((out/"P01_MAINTENANCE_ARTIFACT_RECEIPT.json").read_bytes())
