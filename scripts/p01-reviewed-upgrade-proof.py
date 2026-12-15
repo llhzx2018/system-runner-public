@@ -1760,6 +1760,216 @@ echo "P01_V521_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
     print("P01_V521_DUAL_CHANNEL_PREVIEW=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN")
 
 
+
+# APP08 v0.1.4 -> already-issued v0.1.5: independent read-only transport
+# qualification, NOT the earlier v0.1.3 Bootstrap/HTTP deployment operation.
+APP08_V015_CHANNEL = {
+    "source": "75bf6dc2738a96bcdbc8e01b639a5445d4a72845",
+    "tree": "1b473da38b7b034fdc69058de30744c8a9f734aa",
+    "integrated_source": "d067084071a123a5d176a5e5b66417af6ab9d9bc",
+    "integrated_tree": "a6476c1ee219e15716c5811d1fadd85f298b6a6b",
+    "channel_source": "d5898bfe3f51aace31df4c20ccd9a4f5ebb5ebab",
+    "channel_tree": "198e993c554acb1367cb54006ede8b6d5bfd6f60",
+}
+APP08_CHANNEL_BASE = "904b348e65dec6b9838791a88946eee1361ed383"
+APP08_CHANNEL_BLOB = "5e84789c2f6967856551cc5be0fd74015d0f8b99"
+APP08_LEGACY_BLOB = "5f6420d0b7ece6b42586e06a5292d939a3292b94"
+APP08_V014_SOURCE = "8edaa5414c5e8d110a0ebaa28020bf31e5277c17"
+APP08_V014_TREE = "5cfc096d7fae886ba90d0cc93625a76cace1c661"
+APP08_V014_FULL = {"id":880549020,"bytes":8300648,"sha256":"91a8f9b0bb7fc4b7ad26303ad6ed64b0fc7f53adfcacf3ef357174101fe7a0ac"}
+APP08_V015_ATOMIC = {"id":883823842,"bytes":40088,"sha256":"8922b03cb9b506cc133560201001b32285f33fcf2236969bcd067778b4fab1cb"}
+APP08_V014_TRANSPORT = {
+    "app/Update/OfficialUpdateClient.php":"0f854a1c3000fac0494d84384021eaa4d29b57d1",
+    "app/Update/OfficialUpdateIdentity.php":"a54f04d462df62601201987ef1a528ed89da84e4",
+    "vendor/GitHubClient.php":"d68c767338417ab17e7868aba6f8d3f288ed11f7",
+    "vendor/RepositoryIdentity.php":"07a30f845a70a53c1b1e9b19827f925392b6c542",
+}
+
+def app08_request(req):
+    need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
+         and req["remote"]=="app08-v015-channel" and req["candidate_pr"]==208
+         and req["review"]==APP08_V015_CHANNEL, "APP08_EXACT_READ_PROFILE")
+    return req["review"]
+
+def app08_channel_inputs(api,req):
+    q=app08_request(req)
+    shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP08")
+    repo=shared.scope(api,"APP08")
+    shared.main_identity(api,repo,dict(q,project="APP08",version="0.1.5"))
+    pr=shared.get(api,repo,"/pulls/208")
+    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
+         and pr["head"]["sha"]==q["source"] and shared.owner(pr.get("user",{}))
+         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1467167002
+         and pr["base"]["ref"]=="main","APP08_EXACT_MERGE")
+    need(shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()=="0.1.5"
+         and shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"],
+         "APP08_OWNING_CURRENT")
+    ch="llhzx2018/system-updates"
+    c=shared.get(api,ch)
+    need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
+         and c.get("default_branch")=="main","APP08_CHANNEL_SCOPE")
+    shared.main_is(api,ch,APP08_CHANNEL_BASE)
+    pr=shared.get(api,ch,"/pulls/1018")
+    need(pr.get("state")=="open" and pr.get("draft") is True
+         and pr["base"]["sha"]==APP08_CHANNEL_BASE and shared.owner(pr.get("user",{}))
+         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1334867234
+         and pr["base"]["ref"]=="main" and pr["head"]["sha"]==q["channel_source"],"APP08_CHANNEL_DRAFT")
+    row=shared.commit_tree(api,ch,q["channel_source"],q["channel_tree"])
+    need([v["sha"] for v in row["parents"]]==[APP08_CHANNEL_BASE],"APP08_CHANNEL_PARENT")
+    base=shared.get(api,ch,"/git/commits/"+APP08_CHANNEL_BASE)["tree"]["sha"]
+    old=shared.tree_inventory(api,ch,base); new=shared.tree_inventory(api,ch,q["channel_tree"])
+    path="projects/VF-DOC-PERMANENT.json"
+    need(path not in old and {k for k in set(old)|set(new) if old.get(k)!=new.get(k)}=={path},
+         "APP08_CHANNEL_DIFF")
+    need(shared.text_at(api,ch,base,"projects/VF-DOC.json")[1]==APP08_LEGACY_BLOB
+         and shared.text_at(api,ch,q["channel_tree"],"projects/VF-DOC.json")[1]==APP08_LEGACY_BLOB,
+         "APP08_LEGACY_PRESERVE")
+    raw,pin=shared.text_at(api,ch,q["channel_tree"],path)
+    need(pin==APP08_CHANNEL_BLOB and build.git_blob(raw.encode())==pin,"APP08_CHANNEL_BLOB")
+    expected={"schema_version":"1.0","project_id":"VF-DOC","component_id":"APP","enabled":True,
+        "current_version":"0.1.4","target_version":"0.1.5","from_versions":["0.1.4"],
+        "update_type":"ATOMIC","schema_from":"schema-neutral","schema_to":"schema-neutral",
+        "repository":repo,"release_tag":"v0.1.5","release_id":482810441,
+        "asset_id":883823842,"asset_name":"vf-doc-0.1.5-atomic.zip","asset_bytes":40088,
+        "asset_sha256":APP08_V015_ATOMIC["sha256"],"identity_mode":"permanent-v1",
+        "channel_repository_id":1334867234,"repository_id":1467167002,
+        "release_product_commit":q["source"],"release_product_tree":q["tree"],
+        "backup_required":True,"rollback_supported":True}
+    m=shared.load(raw)
+    need(all(type(m.get(k)) is type(v) and m[k]==v for k,v in expected.items()),"APP08_CHANNEL_POLICY")
+    return raw
+
+def app08_read(root,req):
+    q=app08_request(req); api=shared.ReadOnly()
+    raw=app08_channel_inputs(api,req)
+    shared.write_private(root/"app08-channel.json",raw.encode())
+    repo=shared.scope(api,"APP08")
+    for version,source,tree,rid,name,spec in (
+        ("0.1.4",APP08_V014_SOURCE,APP08_V014_TREE,481933851,"VF_Doc_V0.1.4_FULL.zip",APP08_V014_FULL),
+        ("0.1.5",q["source"],q["tree"],482810441,"vf-doc-0.1.5-atomic.zip",APP08_V015_ATOMIC)):
+        shared.tag_identity(api,repo,"v"+version,source)
+        shared.commit_tree(api,repo,source,tree)
+        rel=shared.get(api,repo,"/releases/tags/v"+version)
+        need(rel.get("id")==rid and rel.get("tag_name")=="v"+version
+             and rel.get("draft") is False and rel.get("prerelease") is False,"APP08_ISSUED_RELEASE")
+        rows=[r for r in rel.get("assets",[]) if r.get("name")==name]
+        need(len(rows)==1,"APP08_ASSET_UNIQUE")
+        shared.asset_receipt(rows[0],name,spec,spec["id"])
+        if version=="0.1.4":
+            shared.write_private(root/"app08-full.zip",shared.remote_bytes(api,repo,spec["id"],spec))
+    print("APP08_ISSUED_CHANNEL_INPUTS=PASS;WRITES=0",flush=True)
+
+def app08_extract(root):
+    import io,zipfile,stat
+    raw=build.checked_archive(root/"app08-full.zip",APP08_V014_FULL)
+    transport=root/"app08-transport"; transport.mkdir(mode=0o700)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        infos=z.infolist()
+        need(0<len(infos)<=40000,"APP08_FULL_INVENTORY")
+        for path,pin in {"VERSION":None,**APP08_V014_TRANSPORT}.items():
+            members=[v for v in infos if v.filename==path]
+            need(len(members)==1,"APP08_FULL_MEMBER")
+            item=members[0]
+            need(not item.is_dir() and not item.flag_bits&1
+                 and stat.S_IFMT(item.external_attr>>16) in (0,stat.S_IFREG)
+                 and 0<item.file_size<=1024*1024,"APP08_FULL_MEMBER_TYPE")
+            data=z.read(item)
+            need(len(data)==item.file_size and (data.strip()==b"0.1.4" if pin is None else
+                 build.git_blob(data)==pin),"APP08_ISSUED_TRANSPORT_DRIFT")
+            if pin is not None:
+                dest=transport/path; dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                shared.write_private(dest,data)
+    print("APP08_V014_ISSUED_TRANSPORT=PASS",flush=True)
+
+def app08_inspect(root,req):
+    app08_request(req)
+    need(build.git_blob(shared.local_file(root,"app08-channel.json"))==APP08_CHANNEL_BLOB,"APP08_CHANNEL_BLOB")
+    app08_extract(root)
+    shared.write_private(root/"app08-inspected.json",json.dumps(req).encode())
+
+def app08_remote(root,req):
+    import zipfile
+    app08_request(req)
+    need(shared.load(shared.local_file(root,"app08-inspected.json"))==req,"APP08_INSPECT_REQUIRED")
+    transport=root/"app08-transport"
+    for path,pin in APP08_V014_TRANSPORT.items():
+        need(build.git_blob(shared.local_file(transport,path))==pin,"APP08_TRANSPORT_DRIFT")
+    api=shared.ReadOnly()
+    need(app08_channel_inputs(api,req).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
+    # Only the exact issued transport and four pinned regular files execute
+    # with the already registered read-only token. No Laravel application,
+    # install, apply, shell command from a caller, or historical bootstrap.
+    download=root/"storage/app/private/atomic-downloads"
+    download.mkdir(parents=True,mode=0o700)
+    issued_php(root,r'''
+namespace CoreUpdates {
+    function curl_init($url=null) {
+        if (($GLOBALS["vf_app08_preview"]??false) &&
+            $url==="https://api.github.com/repositories/1334867234/contents/projects/VF-DOC-PERMANENT.json?ref=main") {
+            if (++$GLOBALS["vf_app08_replays"]!==1) throw new \RuntimeException("APP08_REPLAY_COUNT");
+            $url="https://api.github.com/repositories/1334867234/contents/projects/VF-DOC-PERMANENT.json?ref=d5898bfe3f51aace31df4c20ccd9a4f5ebb5ebab";
+        }
+        return \curl_init($url);
+    }
+}
+namespace {
+function ok($v,$code){if(!$v)throw new \RuntimeException($code);}
+function denied($f,$code){try{$f();}catch(\RuntimeException $e){return;}throw new \RuntimeException($code);}
+function storage_path($rel=""){return $GLOBALS["vf_app08_root"]."/storage".($rel===""?"":"/".$rel);}
+function preview($client,$token,$version) {
+    $GLOBALS["vf_app08_preview"]=true;$GLOBALS["vf_app08_replays"]=0;
+    try{$r=$client->check($token,$version);}
+    finally{$GLOBALS["vf_app08_preview"]=false;}
+    ok($GLOBALS["vf_app08_replays"]===1,"APP08_REPLAY_COUNT");
+    return $r;
+}
+try {
+    $GLOBALS["vf_app08_root"]=$argv[1];
+    require $argv[2]."/app/Update/OfficialUpdateIdentity.php";
+    require $argv[2]."/app/Update/OfficialUpdateClient.php";
+    $m=json_decode(file_get_contents($argv[3]),true,512,JSON_THROW_ON_ERROR);
+    $token=getenv("VF_PRIVATE_READ_TOKEN");ok(is_string($token)&&$token!=="","APP08_READ_TOKEN");
+    $i=new App\Update\OfficialUpdateIdentity();
+    $c=new App\Update\OfficialUpdateClient($i);
+    ok($c->check($token,"0.1.4")===null,"APP08_LIVE_CHANNEL_DRIFT");
+    $offer=preview($c,$token,"0.1.4");
+    ok(is_array($offer)&&$offer["identity_mode"]==="permanent-v1"&&$offer["repository_id"]===1467167002
+       &&$offer["channel_repository_id"]===1334867234&&$offer["current_version"]==="0.1.4"
+       &&$offer["target_version"]==="0.1.5"&&$offer["release_id"]===482810441&&$offer["asset_id"]===883823842
+       &&$offer["release_product_commit"]===$m["release_product_commit"]&&$offer["release_product_tree"]===$m["release_product_tree"]
+       &&$offer["bytes"]===40088&&$offer["sha256"]===$m["asset_sha256"]&&$offer["asset_name"]===$m["asset_name"],"APP08_AVAILABLE");
+    foreach(["0.1.3","0.1.2","0.1.6"] as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
+    foreach(["repository_id"=>1332761996,"channel_repository_id"=>1,"schema_to"=>"wrong",
+             "from_versions"=>["0.1.3"],"backup_required"=>false,"rollback_supported"=>false] as $k=>$v) {
+        $bad=$m;$bad[$k]=$v;denied(fn()=>$i->validateOffer($bad,"0.1.4"),"APP08_INVALID_OFFER");
+    }
+    $bad=$m;unset($bad["identity_mode"]);denied(fn()=>$i->validateOffer($bad,"0.1.4"),"APP08_DOWNGRADE");
+    $fresh=new App\Update\OfficialUpdateClient($i);
+    denied(fn()=>$fresh->download($token,$offer),"APP08_FRESH_INSTANCE");
+    $bad=$offer;$bad["sha256"]=str_repeat("0",64);
+    denied(fn()=>$c->download($token,$bad),"APP08_MUTATED_OFFER");
+    $path=$c->download($token,$offer);
+    ok(is_file($path)&&filesize($path)===40088&&hash_file("sha256",$path)===$m["asset_sha256"],"APP08_REMOTE_BYTES");
+    denied(fn()=>$c->download($token,$offer),"APP08_REPLAY_DOWNLOAD");
+    $latest=preview(new App\Update\OfficialUpdateClient($i),$token,"0.1.5");
+    ok($latest["status"]==="UP_TO_DATE","APP08_NO_REPEAT");
+    ok((new App\Update\OfficialUpdateClient($i))->check($token,"0.1.4")===null,"APP08_LIVE_CHANNEL_DRIFT");
+    echo "APP08_V014_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
+}catch(\Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^APP08_[A-Z0-9_]{1,80}$/D',$m)?$m:"APP08_REMOTE_FAILURE")."\n";exit(1);}
+}
+''',[root,transport,root/"app08-channel.json"],"APP08_V014_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS",credential=True,timeout=300)
+    files=list(download.iterdir())
+    need(len(files)==1 and files[0].is_file() and not files[0].is_symlink(),"APP08_DOWNLOAD_INVENTORY")
+    raw=build.checked_archive(files[0],APP08_V015_ATOMIC)
+    with zipfile.ZipFile(files[0]) as z:
+        need(z.testzip() is None,"APP08_ATOMIC_ZIP")
+        m=shared.load(z.read("atomic-manifest.json"))
+        need(m.get("source_version")=="0.1.4" and m.get("target_version")=="0.1.5"
+             and m.get("project")=="VF-DOC","APP08_ATOMIC_MANIFEST")
+    need(app08_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
+    print("APP08_V015_STAGED_CHANNEL=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN",flush=True)
+
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -1800,10 +2010,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"]=="app08-v015-channel":
+        q=app08_request(request)
+        shared.write_private(root/"request.json",json.dumps(request).encode())
+        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+            f.write("source="+q["integrated_source"]+"\nremote=app08-v015-channel\n")
+        print("APP08_REVIEWED_REQUEST=PASS")
+        return
     if request["remote"]=="app01-v521-channel":
         q=v521_request(request)
         shared.write_private(root/"request.json",json.dumps(request).encode())
@@ -1855,6 +2072,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app08-v015-channel":
+        return app08_read(root,req)
     if req["remote"]=="app01-v521-channel":
         return v521_read(root,req)
     if req["remote"]=="app01-v520-channel":
@@ -1962,6 +2181,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app08-v015-channel":
+        return app08_inspect(root,req)
     if req["remote"]=="app01-v521-channel":
         return v521_inspect(root,req)
     if req["remote"]=="app01-v520-channel":
@@ -2204,6 +2425,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app08-v015-channel":
+        return app08_remote(root,req)
     if req["remote"]=="app01-v521-channel":
         return v521_remote(root,req)
     if req["remote"]=="app01-v520-channel":

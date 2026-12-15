@@ -502,4 +502,31 @@ class V520HistoryScope(unittest.TestCase):
         self.assertLess(new.index("recordStandaloneAtomicHistory"),new.index("'phase'=>'commit_ready'"))
 
 
+
+class App08IssuedChannelScope(unittest.TestCase):
+    def test_exact_read_only_profile(self):
+        q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":208,
+           "remote":"app08-v015-channel","review":copy.deepcopy(proof.APP08_V015_CHANNEL)}
+        self.assertEqual(proof.app08_request(q),proof.APP08_V015_CHANNEL)
+        for key in q["review"]:
+            bad=copy.deepcopy(q);bad["review"][key]="0"*40
+            with self.assertRaisesRegex(ValueError,"APP08_EXACT_READ_PROFILE"):
+                proof.app08_request(bad)
+        for bad in (dict(q,candidate_pr=207),dict(q,remote="legacy-bootstrap"),
+                    dict(q,recipient_der="bad"),dict(q,review_comment=1)):
+            with self.assertRaisesRegex(ValueError,"APP08_EXACT_READ_PROFILE"):
+                proof.app08_request(bad)
+
+    def test_only_pinned_issued_transport_and_no_bootstrap(self):
+        self.assertEqual(set(proof.APP08_V014_TRANSPORT),{
+            "app/Update/OfficialUpdateClient.php","app/Update/OfficialUpdateIdentity.php",
+            "vendor/GitHubClient.php","vendor/RepositoryIdentity.php"})
+        self.assertEqual(proof.APP08_V015_ATOMIC["id"],883823842)
+        self.assertEqual(proof.APP08_V014_FULL["id"],880549020)
+        source=PROOF.read_text()
+        block=source.split("def app08_remote(root,req):",1)[1].split("def admit():",1)[0]
+        self.assertNotIn("AtomicUpgradeService",block)
+        self.assertNotIn("legacy_apply",block)
+        self.assertIn("PRODUCT_APPLY=NOT_RUN",block)
+
 if __name__=="__main__":unittest.main()
