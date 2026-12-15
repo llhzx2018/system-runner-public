@@ -95,7 +95,10 @@ def review_file():
 
 def check_workflow(old_text, new_text, env, root):
     import yaml
-    old, new = yaml.safe_load(old_text), yaml.safe_load(new_text)
+    try:
+        old, new = yaml.safe_load(old_text), yaml.safe_load(new_text)
+    except Exception:
+        raise ValueError("CONTROL_YAML_PARSE") from None
     need(set(old["jobs"]) == set(new["jobs"]) and old.get(True,old.get("on")) == new.get(True,new.get("on")),
          "CONTROL_WORKFLOW_SURFACE")
     j = new["jobs"]
@@ -154,7 +157,10 @@ def check_workflow(old_text, new_text, env, root):
                     end=lines.index(delimiter,i+1)
                 except ValueError:
                     raise ValueError("CONTROL_HEREDOC_END") from None
-                compile("\n".join(lines[i+1:end]),"<control-python>","exec")
+                try:
+                    compile("\n".join(lines[i+1:end]),"<control-python>","exec")
+                except (SyntaxError,ValueError):
+                    raise ValueError("CONTROL_INLINE_PYTHON_SYNTAX") from None
                 count+=1
     need(count>=6,"CONTROL_INLINE_PYTHON_COVERAGE")
 
@@ -227,7 +233,7 @@ def fixture_checks(root):
             with zipfile.ZipFile(stream,"w") as z:z.writestr("fixture.txt","synthetic only")
             return stream.getvalue()
         def spool_files(reject=None):
-            spool.mkdir();out=spool/"originals";out.mkdir()
+            spool.mkdir(mode=0o700);out=spool/"originals";out.mkdir(mode=0o700)
             full,update="VF_Infra_V"+version+"_FULL.zip","VF_Infra_V"+version+"_UPDATE.zip"
             raw={full:package(),update:package()}
             raw["SHA256SUMS"]="".join(p.sha(raw[n])+"  "+n+"\n" for n in (full,update)).encode()
@@ -263,8 +269,69 @@ def fixture_checks(root):
             try:h.manual(object(),"http://127.0.0.1",site,path,version)
             except h.GateError as e:need(str(e)=="HTTP_ATOMIC_APPLY","FIXTURE_MANUAL_DENIAL")
             else:raise ValueError("FIXTURE_MANUAL_FALSE_PASS")
+        # Control-only synthetic responses exercise the real successor
+        # assertions, including the corrupt-asset refusal and rollback
+        # fault cleanup. They are not a product HTTP or browser PASS.
+        repair="repair-v"+version+".php"
+        with zipfile.ZipFile(path,"w") as z:z.writestr(repair,"synthetic repair")
+        full=work/"fixture-full.zip"
+        with zipfile.ZipFile(full,"w") as z:z.writestr("release-manifest.json",json.dumps({"files":[{"path":"new.php"}]}))
+        js_tree=ast.parse((root/".github/checks/p04_native_successor.py").read_text())
+        browser_fn=next(n for n in js_tree.body if isinstance(n,ast.FunctionDef) and n.name=="browser")
+        js=next(n.value.value for n in browser_fn.body if isinstance(n,ast.Assign) and
+                any(isinstance(x,ast.Name) and x.id=="js" for x in n.targets) and isinstance(n.value,ast.Constant))
+        node=subprocess.run(["node","--input-type=module","--check"],input=js.encode(),capture_output=True,timeout=15)
+        need(node.returncode==0,"FIXTURE_BROWSER_JS_SYNTAX")
+        def online_case(case, bad=None):
+            fs={"state":{"corrupt":False}};state={"version":prior,"rows":[]}
+            repair_path=site/repair
+            def call(op,base,action,data,csrf):
+                need(csrf=="synthetic-csrf","FIXTURE_CSRF_BINDING")
+                if action=="update_check":
+                    status="up_to_date" if state["version"]==version else "update_available"
+                    return 200,{"update":{"status":status,"latest_version":version,"can_update":status=="update_available"}}
+                need(action=="update_prepare","FIXTURE_NATIVE_ACTION")
+                if fs["state"]["corrupt"]:
+                    return (200,{"ok":True}) if bad=="corrupt" else (400,{"ok":False})
+                repair_path.write_bytes(b"synthetic repair")
+                return 200,{"ok":True,"prepared":{"from_version":prior,"to_version":version,"handoff_url":repair,
+                    "handoff_field":"vf_online_handoff","handoff_token":"f"*64,"recovery_backup_id":1}}
+            def apply(op,base,target,csrf):
+                need(target==version and csrf=="synthetic-csrf","FIXTURE_APPLY_BINDING")
+                if case=="rollback":
+                    need((site/"new.php").is_dir(),"FIXTURE_ROLLBACK_FAULT")
+                    result="rolled_back";message="升级失败，已自动回滚"
+                else:
+                    result="success";message="升级完成";state["version"]=version
+                repair_path.unlink()
+                state["rows"]=[dict(from_version=prior,to_version=version,update_package_sha256=h.sha(path.read_bytes()),
+                                    result="failed" if bad=="history" else result)]
+                return 200,{},message.encode()
+            with mock.patch.multiple(h,PREVIOUS=prior,TARGET=version), \
+                 mock.patch.object(h,"api_post",side_effect=call), \
+                 mock.patch.object(h,"info",side_effect=lambda *_:dict(csrf="synthetic-csrf",version=state["version"])), \
+                 mock.patch.object(h,"req",return_value=(200,{},b"handoff")) as handoff, \
+                 mock.patch.object(h,"csrf",return_value="synthetic-csrf"), \
+                 mock.patch.object(h,"dbcheck",return_value=1),mock.patch.object(h,"manifest") as manifest, \
+                 mock.patch.object(h,"clean") as clean,mock.patch.object(h,"history",side_effect=lambda *_:state["rows"]), \
+                 mock.patch.object(h,"apply",side_effect=apply):
+                if bad is None:
+                    h.online(site,"http://127.0.0.1",object(),fs,path,full,"fixture",case)
+                    expected=prior if case=="rollback" else version
+                    need(manifest.call_args.args==(site,expected) and clean.call_count==1 and
+                         handoff.call_args.args[-1]=={"vf_online_handoff":"f"*64},"FIXTURE_NATIVE_RESULT")
+                else:
+                    try:h.online(site,"http://127.0.0.1",object(),fs,path,full,"fixture",case)
+                    except h.GateError as e:need(str(e)==("CORRUPT_ASSET_REJECT" if bad=="corrupt" else "ONLINE_HISTORY"),"FIXTURE_NATIVE_DENIAL")
+                    else:raise ValueError("FIXTURE_NATIVE_FALSE_PASS")
+            need(not (site/"new.php").exists() and not repair_path.exists() and not fs["state"]["corrupt"],"FIXTURE_NATIVE_CLEANUP")
+        online_case("success")
+        online_case("rollback")
+        online_case("success","corrupt")
+        online_case("success","history")
     print("P04_CONTROL_WRAPPER_RECEIPTS=PASS")
     print("P04_CONTROL_SUCCESSOR_HANDOFF_FIXTURE=PASS")
+    print("P04_CONTROL_ONLINE_ASSERTION_FIXTURES=PASS")
 
 
 def review():
@@ -291,7 +358,7 @@ def review():
         print("P04_CONTROL_WORKFLOW_AND_INLINE_SYNTAX=PASS",flush=True)
         cmds=[
             ("P04_CONTROL_ARCHITECTURE_ACTUAL_DIFF",["python3","-B",".github/checks/architecture_gate.py","--manifest",str(root/".github/checks/code_architecture.json"),"--gov-root",str(gov),"--git-root",str(root),"--base-sha",meta["base"],"--head-sha",meta["head"]],["PROJECT_ARCHITECTURE=STRUCTURAL_PASS;"]),
-            ("P04_CONTROL_NEW_FIXTURES",["python3","-I","-B",str(Path(__file__).resolve()),"--fixtures",str(root)],["P04_CONTROL_WRAPPER_RECEIPTS=PASS","P04_CONTROL_SUCCESSOR_HANDOFF_FIXTURE=PASS"]),
+            ("P04_CONTROL_NEW_FIXTURES",["python3","-I","-B",str(Path(__file__).resolve()),"--fixtures",str(root)],["P04_CONTROL_WRAPPER_RECEIPTS=PASS","P04_CONTROL_SUCCESSOR_HANDOFF_FIXTURE=PASS","P04_CONTROL_ONLINE_ASSERTION_FIXTURES=PASS"]),
         ]
         for phase,argv,markers in cmds:
             result=run_trusted_phase(argv,cwd=root,env=env,phase=phase,timeout=300)
