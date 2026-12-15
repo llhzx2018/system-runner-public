@@ -1249,6 +1249,32 @@ class App06HoldTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.app06_log_proof(self.logs(bad), q, outcome)
 
+    def test_exact_continuation_reuses_original_proofs_without_artifact(self):
+        q=self.request()
+        rows=[x for x in self.proof_lines() if not x.startswith("P08_V020_RETAINED_ASSET=")
+              and x!="P08_V020_STATUS_UNIT=PASS"]
+        chain=[
+            "P08_V020_STATUS_UNIT_REUSED=PASS;RUN="+str(p.APP06_BUILD_RUN),
+            "P08_V020_RESUME_ADMISSION=PASS;RUN="+str(p.APP06_BUILD_RUN),
+            "P08_V020_CONTINUATION_ADMISSION=PASS;RUN="+str(p.APP06_CONTINUATION_RUN),
+            "P08_V020_RESUME_NO_PACKAGE_REBUILD=PASS;RUN="+str(p.APP06_BUILD_RUN),
+            "P08_V020_RESUME_FINAL_ORIGINAL_BYTES=PASS;RUN="+str(p.APP06_BUILD_RUN),
+            "P08_V020_ISOLATED_RUNTIME_PROBE=PASS","P08_V020_REAL_FPM_SAPI=PASS;PHP=80513"]
+        rows+=chain+["P08_V020_RETAINED_ASSET=PASS;NAME="+n+";BYTES="+str(x["bytes"])+";SHA256="+x["sha256"]
+                     for n,x in sorted(p.APP06_ORIGINAL_BYTES.items())]
+        self.assertEqual(p.app06_log_proof(self.logs(rows),q,"success",continuation=True),p.APP06_ORIGINAL_BYTES)
+        for marker in chain:
+            for invalid in ([x for x in rows if x!=marker],rows+[marker]):
+                with self.assertRaises(ValueError):
+                    p.app06_log_proof(self.logs(invalid),q,"success",continuation=True)
+        for invalid in (rows+["P08_V020_STATUS_UNIT=PASS"],
+                        [x.replace(";BYTES=8759587;",";BYTES=8759588;") for x in rows],
+                        rows+["##[error]Failed to CreateArtifact: Artifact storage quota has been hit."]):
+            with self.assertRaises(ValueError):
+                p.app06_log_proof(self.logs(invalid),q,"success",continuation=True)
+        with self.assertRaises(ValueError):
+            p.app06_log_proof(self.logs(rows),q,"failure",continuation=True)
+
     def originals(self, q):
         files={}
         for n in p.APP06_PACKAGES:
