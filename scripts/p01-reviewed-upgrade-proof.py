@@ -649,6 +649,7 @@ V518_UPDATE = {"id":840603822,"bytes":4067215,"sha256":"e704f767b855a0d5fd21516c
 V520_CHANNEL_MERGED = "c2672a032d3cb42bb10f08720fa801e430c01349"
 # A targeted negative continuation, not a re-run of the two existing PASSes.
 V520_DRIFT = {**V520_CHANNEL, "schema":"p01-v520-drift-diagnostic/v1"}
+V520_LOCK = {**V520_CHANNEL, "schema":"p01-v520-lock-contention/v1"}
 V520_DIAGNOSTIC_SOURCE = "e534a2892987ae4b3052dcf4a28654ae79dd6ee7"
 V520_DIAGNOSTIC_TREE = "57368bd5e2bac9423cac0ee6b8d5f1fd690b282d"
 V520_DIAGNOSTIC_FILES = {
@@ -660,7 +661,7 @@ V520_DIAGNOSTIC_FILES = {
 def v520_request(req):
     need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
          and req["remote"]=="app01-v520-channel" and req["candidate_pr"]==1989
-         and req["review"] in (V520_CHANNEL,V520_HTTP,V520_HISTORY_FPM,V520_DRIFT),"V520_EXACT_PROFILE")
+         and req["review"] in (V520_CHANNEL,V520_HTTP,V520_HISTORY_FPM,V520_DRIFT,V520_LOCK),"V520_EXACT_PROFILE")
     return req["review"]
 
 def v520_channel_inputs(api, req):
@@ -681,7 +682,7 @@ def v520_channel_inputs(api, req):
     need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
          and c.get("default_branch")=="main","V520_CHANNEL_SCOPE")
     pr=shared.get(api,ch,"/pulls/1014")
-    if q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT):
+    if q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT,V520_LOCK):
         shared.main_is(api,ch,V520_CHANNEL_MERGED)
         merged=shared.commit_tree(api,ch,V520_CHANNEL_MERGED,q["channel_tree"])
         need(pr.get("merged") is True and pr.get("merge_commit_sha")==V520_CHANNEL_MERGED
@@ -814,11 +815,12 @@ def v520_http_failure(message):
 def v520_http_case(root,req,inject=False):
     import http.cookiejar,urllib.request,urllib.parse,urllib.error,time,sqlite3,contextlib,stat
     q=v520_request(req)
-    need(q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT),"V520_HTTP_SCOPE")
+    need(q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT,V520_LOCK),"V520_HTTP_SCOPE")
     historical=q==V520_HISTORY_FPM
     drift_test=q==V520_DRIFT
-    need(not (historical or drift_test) or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
-    suffix="drift" if drift_test else ("history-fpm" if historical else ("rollback" if inject else "normal"))
+    lock_test=q==V520_LOCK
+    need(not (historical or drift_test or lock_test) or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
+    suffix="lock" if lock_test else ("drift" if drift_test else ("history-fpm" if historical else ("rollback" if inject else "normal")))
     site=root/("http-"+suffix)
     site.mkdir(mode=0o700)
     original=build.archive_files(build.checked_archive(root/"history-full.zip",P01_V516_BOOTSTRAP_PROFILE["full"])) if historical else build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
@@ -956,7 +958,7 @@ def v520_http_case(root,req,inject=False):
                     except subprocess.TimeoutExpired:p.kill();p.wait()
 
     pw="ReleaseGate!18512"
-    run_server=fpm_server if historical else server
+    run_server=fpm_server if historical or lock_test else server
     with run_server():
         code,html=request("/setup.php")
         token=re.search(rb'name="setup_csrf"\s+value="([^"]+)"',html)
@@ -1065,7 +1067,35 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
         if drift_test:
             need((missing,drift,unwritable)==(0,1,0),"V520_DRIFT_PRECONDITION")
         print("P01_V520_HTTP_PREPARE=PASS;BYTES="+str(V520_UPDATE["bytes"])+";SHA256="+V520_UPDATE["sha256"],flush=True)
-        status,result=api("update_install",{"operation_id":op},csrf)
+        if lock_test:
+            # Same issued Barrier, separate non-root process, no credential,
+            # same root and real flock. Only in the disposable test instance.
+            import select
+            lock_php=r'''
+define("VF_ROOT",$argv[1]);
+require VF_ROOT."/app/Platform/Barrier.php";
+$lease=VfMaintenanceBarrier::globalShared();
+echo "LOCK_READY\n";flush();
+fgets(STDIN);
+$lease->release();
+'''
+            holder=subprocess.Popen(["php","-r",lock_php,str(site)],cwd=site,
+                                    env=clean_env(),stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            try:
+                need(bool(select.select([holder.stdout],[],[],10)[0]) and
+                     holder.stdout.readline()==b"LOCK_READY\n" and holder.poll() is None,
+                     "V520_LOCK_HOLDER_NOT_READY")
+                status,result=api("update_install",{"operation_id":op},csrf)
+                need(holder.poll() is None,"V520_LOCK_HOLDER_EXITED_EARLY")
+            finally:
+                if holder.stdin:holder.stdin.close()
+                try:holder.wait(timeout=8)
+                except subprocess.TimeoutExpired:holder.kill();holder.wait()
+                if holder.stdout:holder.stdout.close()
+            need(holder.returncode==0,"V520_LOCK_NORMAL_RELEASE")
+        else:
+            status,result=api("update_install",{"operation_id":op},csrf)
         after_j=shared.load(shared.local_file(journal.parent,journal.name))
         actual=(site/"VERSION.txt").read_text().strip()
         saved=business()
@@ -1093,6 +1123,35 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
                 need(after_code==200 and len(matches)==1 and matches[0].get("result")=="failed_rolled_back",
                      "V520_DRIFT_LEGACY_HISTORY")
                 print("P01_V520_DRIFT_LEGACY_FALSE_RECOVERY_LABEL=OBSERVED",flush=True)
+            elif lock_test:
+                need(status==409 and code=="MAINTENANCE_LOCK"
+                     and "Atomic 维护锁等待超时" in str(after_j.get("error",""))
+                     and restored and after_j.get("result")=="failed_rolled_back",
+                     "V520_LOCK_TIMEOUT_SAFE_REFUSAL")
+                need(after_code==200 and len(matches)==1 and matches[0].get("result")=="failed_rolled_back",
+                     "V520_LOCK_FAILURE_HISTORY")
+                failed_op=op
+                print("P01_V520_LOCK_EXACT_TIMEOUT_AND_SOURCE_INTACT=PASS",flush=True)
+                # No automatic retry in product. The test driver exercises a
+                # separate explicit Owner action after ordinary lock release.
+                require_api("update_check",{},csrf)
+                ready=require_api("update_status")["status"]
+                need(ready["current_version"]=="2.47.519" and ready["can_update"] is True
+                     and ready["install_recovery"]["required"] is False,"V520_LOCK_RETRY_READY")
+                prep=require_api("update_prepare",{},csrf)["result"]
+                op=prep.get("operation_id")
+                need(isinstance(op,str) and re.fullmatch(r"[0-9]{14}-[a-f0-9]{16}",op)
+                     and op!=failed_op and prep.get("update_package_sha256")==V520_UPDATE["sha256"]
+                     and prep.get("update_package_bytes")==V520_UPDATE["bytes"]
+                     and all(prep.get("checks",{}).get(k)=="pass" for k in
+                         ("manifest_identity","release_tag","release_asset","bytes","sha256","atomic_self_test","recovery_point")),
+                     "V520_LOCK_FRESH_PREPARE")
+                journal=private/"updates"/"journals"/(op+".json")
+                status,result=api("update_install",{"operation_id":op},csrf)
+                after_j=shared.load(shared.local_file(journal.parent,journal.name))
+                actual=(site/"VERSION.txt").read_text().strip()
+                saved=business()
+                atomic_pending=(private/"updates"/"p01-atomic-transaction.json").exists()
             elif inject:
                 need(code=="INJECTED_AFTER_APPLY" and restored and after_j.get("result")=="failed_rolled_back",
                      "V520_HTTP_INJECTED_RECOVERY")
@@ -1105,6 +1164,7 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
         if drift_test:
             need(result.get("ok") is not True,"V520_DRIFT_MUST_REFUSE")
         else:
+            if lock_test:need("failed_op" in locals(),"V520_LOCK_TIMEOUT_NOT_OBSERVED")
             need(not inject and status==200 and actual=="2.47.520" and saved and not atomic_pending
                  and after_j.get("result")=="success" and result.get("result",{}).get("updated") is True,
                  "V520_HTTP_INSTALL_RESULT")
@@ -1116,6 +1176,10 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
                  and current["notification_pending"] is False and current["credential_configured"] is True
                  and current["install_recovery"]["required"] is False and len(rows)==1
                  and rows[0].get("result")=="success","V520_HTTP_POST_UPDATE_HISTORY")
+            if lock_test:
+                failed=[x for x in current.get("history",[]) if x.get("operation_id")==failed_op]
+                need(len(failed)==1 and failed[0].get("result")=="failed_rolled_back","V520_LOCK_HISTORY_PRESERVED")
+                print("P01_V520_LOCK_FRESH_OWNER_HTTP_RETRY=PASS;SAPI=FPM_FCGI;DATA=PASS;NO_REPEAT=PASS",flush=True)
     if drift_test:
         # Original authenticated HTTP worker is stopped. Reproduce a missing
         # history row only in the disposable DB, then run the exact candidate's
@@ -1143,14 +1207,14 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
         print("P01_V520_DIAGNOSTIC_HTTP_HISTORY=PASS;CANDIDATE_SOURCE="+V520_DIAGNOSTIC_SOURCE+";CANDIDATE_TREE="+V520_DIAGNOSTIC_TREE,flush=True)
         print("P01_V520_DRIFT_NEGATIVE=PASS;SITE_CAUSE=NOT_PROVEN;CANDIDATE_UPGRADE=NOT_RUN",flush=True)
         return
-    print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI="+("FPM_FCGI" if historical else "CLI_SERVER"),flush=True)
+    print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI="+("FPM_FCGI" if historical or lock_test else "CLI_SERVER"),flush=True)
 
 def v520_http(root,req):
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_HTTP_INSPECT_REQUIRED")
     need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
          "V520_HTTP_CHANNEL_DRIFT")
     v520_http_case(root,req)
-    if v520_request(req)==V520_DRIFT:
+    if v520_request(req) in (V520_DRIFT,V520_LOCK):
         return
     if v520_request(req)!=V520_HISTORY_FPM:
         v520_http_case(root,req,inject=True)
@@ -1158,7 +1222,7 @@ def v520_http(root,req):
 
 
 def v520_remote(root,req):
-    if v520_request(req) in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT):
+    if v520_request(req) in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT,V520_LOCK):
         return v520_http(root,req)
     v520_request(req)
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_INSPECT_REQUIRED")
