@@ -295,6 +295,45 @@ class IntegratedIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INTEGRATION_DIFF_NOT_WHITELISTED"):
             p.main_identity(api, p.profile("APP01")[0], q)
 
+    def app06_dual(self):
+        q = req("APP06", "0.1.20")
+        q.update(source=p.APP06_SOURCE, tree=p.APP06_TREE,
+                 integrated_source="2"*40, integrated_tree=p.APP06_INTEGRATED_TREE)
+        api=IntegrationAPI(q)
+        api.after=copy.deepcopy(api.before)
+        for path,(before,after) in p.APP06_CONTROL_DIFF.items():
+            if before is not None:
+                api.before.append(dict(path=path,type=before[0],mode=before[1],sha=before[2],size=before[3]))
+            api.after.append(dict(path=path,type=after[0],mode=after[1],sha=after[2],size=after[3]))
+        return q,api
+
+    def test_app06_exact_final_candidate_control_diff(self):
+        q,api=self.app06_dual()
+        p.main_identity(api,p.profile("APP06")[0],q)
+        for field,value,reason in (("status","diverged","ORIGINAL_SOURCE_NOT_MERGED"),
+                ("behind_by",1,"ORIGINAL_SOURCE_NOT_MERGED"),
+                ("truncated",True,"INTEGRATION_DIFF_TRUNCATED"),
+                ("main","9"*40,"MAIN_DRIFT")):
+            q,api=self.app06_dual()
+            setattr(api,field,value)
+            with self.subTest(field=field),self.assertRaisesRegex(ValueError,reason):
+                p.main_identity(api,p.profile("APP06")[0],q)
+        for path in p.APP06_CONTROL_DIFF:
+            for field,value in (("sha","9"*40),("mode","100755"),("size",1)):
+                q,api=self.app06_dual()
+                row=next(x for x in api.after if x["path"]==path)
+                row[field]=value
+                with self.subTest(path=path,field=field),self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_DRIFT"):
+                    p.main_identity(api,p.profile("APP06")[0],q)
+        q,api=self.app06_dual()
+        next(x for x in api.after if x["path"]=="src/app.php")["sha"]="9"*40
+        with self.assertRaisesRegex(ValueError,"INTEGRATION_DIFF_NOT_WHITELISTED"):
+            p.main_identity(api,p.profile("APP06")[0],q)
+        q,api=self.app06_dual()
+        q["version"]="0.1.21"
+        with self.assertRaisesRegex(ValueError,"INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(api,p.profile("APP06")[0],q)
+
     def app08_dual(self):
         q = req("APP08", "0.1.5")
         q.update(source="75bf6dc2738a96bcdbc8e01b639a5445d4a72845",
@@ -1110,6 +1149,7 @@ class App06HoldTests(unittest.TestCase):
                 "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=123;NO_REBUILD",
                 "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
                 "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS",
+                "P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS",
                 "P08_V020_HANDOFF=PASS;RUN=123;BYTES=100;SHA256="+"a"*64] + [
                 "P08_V020_"+engine+"_"+mode+"=PASS" for engine in ("SQLITE","MYSQL","MARIADB")
                 for mode in ("NORMAL","FAULT","KILL")] + [
@@ -1123,6 +1163,10 @@ class App06HoldTests(unittest.TestCase):
         q=self.request(); rows=self.proof_lines()
         self.assertEqual(p.app06_log_proof(self.logs(rows), q, "success"),
                          {n: {"bytes": 123, "sha256": "b"*64} for n in p.APP06_PACKAGES})
+        for marker in ("P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS"):
+            for invalid in ([row for row in rows if row != marker], rows+[marker]):
+                with self.assertRaisesRegex(ValueError,"APP06_HOLD_MACHINE_MARKERS"):
+                    p.app06_log_proof(self.logs(invalid),q,"success")
         handoff=next(row for row in rows if row.startswith("P08_V020_HANDOFF="))
         for invalid in ([row for row in rows if row!=handoff], rows+[handoff],
                         [row.replace(";RUN=123;",";RUN=124;") if row==handoff else row for row in rows],
