@@ -1,0 +1,191 @@
+"""Public synthetic Git-only tests; no private repository or real credential."""
+import io
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from scripts import shared_private_hold as h
+from scripts import shared_private_publisher as p
+
+
+def sample_zip():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("fixture.txt", b"synthetic qualified bytes")
+    return buffer.getvalue()
+
+
+class NativeHoldTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.git = h.Git(self.root, None)
+        self.remote = self.root / "synthetic.git"
+        self.git.run(None, ["init", "--bare", str(self.remote)])
+        original = self.git.run(self.remote, ["hash-object", "-w", "--stdin"], b"fixture source").decode().strip()
+        self.git.run(self.remote, ["update-index", "--add", "--cacheinfo", "100644," + original + ",source.txt"])
+        self.tree = self.git.run(self.remote, ["write-tree"]).decode().strip()
+        self.source = self.git.run(self.remote, ["commit-tree", self.tree, "-m", "synthetic source"]).decode().strip()
+        self.git.run(self.remote, ["update-ref", "refs/heads/main", self.source])
+        self.workspace = self.root / "work"
+        self.workspace.mkdir(mode=0o700)
+        self.calls = []
+        self.admissions = 0
+
+    def fixture(self, project="APP03", version="2.8.99"):
+        self.project, self.version = project, version
+        self.repo, self.rid, self.ref = h.identity(project, version, self.source, self.tree)
+        self.git.run(self.remote, ["update-ref", self.ref, self.source])
+        self.originals = {name: sample_zip() if name.endswith(".zip") else b"synthetic receipt"
+                          for name in p.names(project, version)}
+        self.receipt = {name: {"bytes": len(raw), "sha256": p.sha(raw), "blob": p.blob(raw)}
+                        for name, raw in self.originals.items()}
+        test = self
+
+        class API:
+            def call(self, path, **kw):
+                test.assertFalse(kw)
+                prefix = "repos/" + test.repo
+                test.assertTrue(path.startswith(prefix))
+                tail = path[len(prefix):]
+                if tail == "":
+                    return {"id": test.rid, "full_name": test.repo, "private": True, "default_branch": "main"}
+                if tail == "/git/commits/" + test.source:
+                    return {"sha": test.source, "tree": {"sha": test.tree}}
+                if tail.startswith("/git/ref/heads/"):
+                    ref = "refs/" + tail.removeprefix("/git/ref/")
+                    return {"ref": ref, "object": {"type": "commit", "sha": test.tip(ref)}}
+                raise AssertionError("unexpected API path")
+
+        # The production URL must be derived from the existing profile. Only
+        # this synthetic test adapter replaces that URL with a local Git repo.
+        class LocalGit(h.Git):
+            def run(self, repo, args, data=None, network=False, timeout=90):
+                if not network:
+                    return super().run(repo, args, data, network, timeout)
+                test.assertIn(args[0], ("fetch", "push"))
+                test.assertIn("https://github.com/" + test.repo + ".git", args)
+                test.assertFalse(any("force" in item for item in args))
+                test.calls.append(tuple(args))
+                replaced = [test.remote.as_uri() if item == "https://github.com/" + test.repo + ".git" else item
+                            for item in args]
+                run = subprocess.run(["git", "-c", "protocol.file.allow=always",
+                                      "--git-dir", str(repo)] + replaced, env=self.env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+                if run.returncode:
+                    raise ValueError("FIXTURE_GIT_FAILURE")
+                return run.stdout
+
+        self.api, self.local = API(), LocalGit
+
+    def tip(self, ref=None):
+        return self.git.run(self.remote, ["rev-parse", ref or self.ref]).decode().strip()
+
+    def admitted(self):
+        self.admissions += 1
+
+    def kwargs(self):
+        return dict(project=self.project, version=self.version, source=self.source, tree=self.tree,
+                    main=self.source, revalidate_admission=self.admitted)
+
+    def retain(self, **changes):
+        return h.retain(self.api, "synthetic-not-a-secret", self.workspace,
+                        **dict(self.kwargs(), originals=self.originals, receipt=self.receipt, **changes))
+
+    def test_actual_git_preflight_push_fresh_fetch_across_products_and_versions(self):
+        for project, version in (("APP03", "2.8.99"), ("APP06", "0.1.99"), ("APP101", "1.2.345")):
+            with self.subTest(project=project, version=version):
+                self.fixture(project, version)
+                with patch.object(h, "Git", self.local):
+                    pre = h.preflight(self.api, "synthetic-not-a-secret", self.workspace, **self.kwargs())
+                    self.assertTrue(pre["dry_run"])
+                    self.assertFalse(pre["originals_retained"])
+                    self.assertEqual(self.tip(), self.source)
+                    proof = self.retain()
+                self.assertEqual(self.tip(), proof["hold"])
+                self.assertEqual(self.tip("refs/heads/main"), self.source)
+                self.assertEqual(proof["repository_id"], self.rid)
+                self.assertEqual(len(proof["assets"]), len(self.originals))
+                self.assertEqual(proof["tree"], self.tree)
+                self.assertNotEqual(proof["hold_tree"], self.tree)
+                self.assertEqual(list(self.workspace.iterdir()), [])
+                self.assertTrue(any("--dry-run" in call for call in self.calls))
+
+    def test_reject_wrong_receipt_inventory_version_and_unapproved_project(self):
+        self.fixture()
+        with self.assertRaisesRegex(ValueError, "HOLD_ORIGINAL_RECEIPT"):
+            h.original_members(self.project, self.version, self.source, self.tree,
+                               self.originals, {**self.receipt, next(iter(self.receipt)): {}})
+        with self.assertRaisesRegex(ValueError, "HOLD_INVENTORY"):
+            h.original_members(self.project, self.version, self.source, self.tree,
+                               {**self.originals, "extra.zip": sample_zip()}, self.receipt)
+        with self.assertRaisesRegex(ValueError, "HOLD_IDENTITY"):
+            h.identity(self.project, "../main", self.source, self.tree)
+        with self.assertRaisesRegex(ValueError, "TARGET_NOT_ADOPTED"):
+            h.identity("SYS02", self.version, self.source, self.tree)
+        self.assertEqual(self.tip(), self.source)
+
+    def test_ref_already_retained_is_not_overwritten_or_rebuilt(self):
+        self.fixture()
+        with patch.object(h, "Git", self.local):
+            first = self.retain()
+            count = len(self.calls)
+            with self.assertRaisesRegex(ValueError, "HOLD_RESERVED_REF"):
+                self.retain()
+        self.assertEqual(self.tip(), first["hold"])
+        self.assertEqual(len(self.calls), count)
+
+    def test_drift_before_push_preserves_original_ref_and_cleans_workspace(self):
+        self.fixture()
+        other = self.git.run(self.remote, ["commit-tree", self.tree, "-p", self.source,
+                                           "-m", "synthetic concurrent main"]).decode().strip()
+        def drift():
+            self.admissions += 1
+            if self.admissions == 2:
+                self.git.run(self.remote, ["update-ref", "refs/heads/main", other])
+        with patch.object(h, "Git", self.local):
+            with self.assertRaisesRegex(ValueError, "MAIN_DRIFT"):
+                self.retain(revalidate_admission=drift)
+        self.assertEqual(self.tip(), self.source)
+        self.assertFalse(any(call[0] == "push" for call in self.calls))
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_reject_remote_member_tamper_and_source_collision(self):
+        self.fixture()
+        members, specs = h.original_members(self.project, self.version, self.source, self.tree,
+                                             self.originals, self.receipt)
+        hold, ht = h.build_commit(self.git, self.remote, self.source, self.tree,
+                                  members, self.project, self.version)
+        h.verify_readback(self.git, self.remote, self.source, hold, ht, members, specs,
+                          self.project, self.version, self.originals)
+        bad = {**members, next(iter(members)): b"tampered"}
+        with self.assertRaisesRegex(ValueError, "HOLD_REMOTE_MEMBER_BYTES"):
+            h.verify_readback(self.git, self.remote, self.source, hold, ht, bad, specs,
+                              self.project, self.version, self.originals)
+        with self.assertRaisesRegex(ValueError, "HOLD_REMOTE_TREE"):
+            h.verify_readback(self.git, self.remote, self.source, hold, self.tree, members, specs,
+                              self.project, self.version, self.originals)
+        with self.assertRaisesRegex(ValueError, "HOLD_DIFF"):
+            h.build_commit(self.git, self.remote, hold, ht, members, self.project, self.version)
+
+    def test_write_failure_is_not_retried_or_claimed(self):
+        self.fixture()
+        local = self.local
+        class Denied(local):
+            def run(self, repo, args, data=None, network=False, timeout=90):
+                if network and args[0] == "push":
+                    raise ValueError("SYNTHETIC_WRITE_DENIED")
+                return super().run(repo, args, data, network, timeout)
+        with patch.object(h, "Git", Denied):
+            with self.assertRaisesRegex(ValueError, "SYNTHETIC_WRITE_DENIED"):
+                self.retain()
+        self.assertEqual(self.tip(), self.source)
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
