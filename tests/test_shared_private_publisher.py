@@ -295,6 +295,78 @@ class IntegratedIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INTEGRATION_DIFF_NOT_WHITELISTED"):
             p.main_identity(api, p.profile("APP01")[0], q)
 
+    def app08_dual(self):
+        q = req("APP08", "0.1.5")
+        q.update(source="75bf6dc2738a96bcdbc8e01b639a5445d4a72845",
+                 tree="1b473da38b7b034fdc69058de30744c8a9f734aa",
+                 integrated_source="d067084071a123a5d176a5e5b66417af6ab9d9bc",
+                 integrated_tree="a6476c1ee219e15716c5811d1fadd85f298b6a6b")
+        api = IntegrationAPI(q)
+        rows = [
+            (".github/workflows/vf-native-heavy.yml", "b5ef5d5432c4616c30f5cf501e957965cd283ca8", 126337, "66537655b06eb483ad6c27aa1855008c13ecd35a", 205010),
+            ("scripts/p12-v014-atomic-from-full.py", "3f6be2a2754c747ac9b550290b8921c1a15c4fff", 7075, "d0963500b08617d862fb40f1130f7def68da881f", 8255),
+            ("scripts/p12-v014-old-client-fixture.php", "3ec12777796cb85d8fd26a91aa6c478e117a9deb", 8574, "5e5fc307354e57ba8b918a0a4665f11c2d151dd7", 9856),
+        ]
+        api.after = [dict(x) for x in api.before]
+        for path, before, bs, after, ass in rows:
+            api.before.append(dict(path=path, type="blob", mode="100644", sha=before, size=bs))
+            api.after.append(dict(path=path, type="blob", mode="100644", sha=after, size=ass))
+        return q, api
+
+    def test_app08_exact_three_control_replacements(self):
+        q, api = self.app08_dual()
+        p.main_identity(api, p.profile("APP08")[0], q)
+
+    def test_app08_rejects_every_control_blob_size_mode_drift(self):
+        for index in (-1, -2, -3):
+            for side in ("before", "after"):
+                for field, value in (("sha", "9"*40), ("size", 1), ("mode", "100755")):
+                    with self.subTest(index=index, side=side, field=field):
+                        q, api = self.app08_dual()
+                        getattr(api, side)[index][field] = value
+                        with self.assertRaisesRegex(ValueError, "APP08_REVIEWED_CONTROL_DRIFT"):
+                            p.main_identity(api, p.profile("APP08")[0], q)
+
+    def test_app08_rejects_control_addition_deletion_and_product_drift(self):
+        for side in ("before", "after"):
+            q, api = self.app08_dual()
+            getattr(api, side).pop()
+            with self.assertRaisesRegex(ValueError, "APP08_REVIEWED_CONTROL_DRIFT"):
+                p.main_identity(api, p.profile("APP08")[0], q)
+        for path, reason in (("src/app.php", "INTEGRATION_DIFF_NOT_WHITELISTED"),
+                             ("VERSION", "INTEGRATION_VERSION_DRIFT"),
+                             ("docs/authority/CURRENT.md", "INTEGRATION_AUTHORITY_DRIFT")):
+            q, api = self.app08_dual()
+            next(x for x in api.after if x["path"] == path)["sha"] = "9"*40
+            with self.assertRaisesRegex(ValueError, reason):
+                p.main_identity(api, p.profile("APP08")[0], q)
+        q, api = self.app08_dual()
+        api.after.append(dict(path="scripts/unreviewed.py", type="blob", mode="100644", sha="9"*40, size=2))
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_DIFF_NOT_WHITELISTED"):
+            p.main_identity(api, p.profile("APP08")[0], q)
+
+    def test_app08_identity_scope_and_existing_gates(self):
+        for field, value in (("version", "0.1.6"), ("source", "9"*40), ("tree", "9"*40),
+                             ("integrated_source", "9"*40), ("integrated_tree", "9"*40)):
+            q, _ = self.app08_dual()
+            q[field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+                p.main_identity(IntegrationAPI(q), p.profile("APP08")[0], q)
+        for field, value, reason in (
+            ("status", "diverged", "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("behind_by", 1, "ORIGINAL_SOURCE_NOT_MERGED"),
+            ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
+            ("main", "9"*40, "MAIN_DRIFT"),
+        ):
+            q, api = self.app08_dual()
+            setattr(api, field, value)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                p.main_identity(api, p.profile("APP08")[0], q)
+        q, api = self.app08_dual()
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(api, p.profile("APP101")[0], q)
+
     def app02_dual(self):
         q = req("APP02", "2.5.132")
         q["integrated_source"] = "2"*40

@@ -66,6 +66,23 @@ APP03_REVIEWED_SOURCE = "54a55d76881fd20b211eb847340733cf5487b84d"
 APP03_REVIEWED_TREE = "25aff07923ba0d80651c93a38a736ba945d09e66"
 INTEGRATION_PROTECTED_PATHS = frozenset({"VERSION", "src/VERSION.txt"})
 INTEGRATION_PROTECTED_PREFIXES = ("docs/authority/",)
+# APP08 v0.1.5: only the exact normal #208 merge and reviewed test-control replacements.
+APP08_V015_SOURCE = "75bf6dc2738a96bcdbc8e01b639a5445d4a72845"
+APP08_V015_TREE = "1b473da38b7b034fdc69058de30744c8a9f734aa"
+APP08_V015_MAIN = "d067084071a123a5d176a5e5b66417af6ab9d9bc"
+APP08_V015_MAIN_TREE = "a6476c1ee219e15716c5811d1fadd85f298b6a6b"
+APP08_V015_CONTROL_DIFF = {
+    ".github/workflows/vf-native-heavy.yml": (
+        ("blob", "100644", "b5ef5d5432c4616c30f5cf501e957965cd283ca8", 126337),
+        ("blob", "100644", "66537655b06eb483ad6c27aa1855008c13ecd35a", 205010)),
+    "scripts/p12-v014-atomic-from-full.py": (
+        ("blob", "100644", "3f6be2a2754c747ac9b550290b8921c1a15c4fff", 7075),
+        ("blob", "100644", "d0963500b08617d862fb40f1130f7def68da881f", 8255)),
+    "scripts/p12-v014-old-client-fixture.php": (
+        ("blob", "100644", "3ec12777796cb85d8fd26a91aa6c478e117a9deb", 8574),
+        ("blob", "100644", "5e5fc307354e57ba8b918a0a4665f11c2d151dd7", 9856)),
+}
+
 APP01_UPDATE_POINTER_SCHEMA = "vf.shared-publisher.base64-shards-pointer.v1"
 APP01_UPDATE_MANIFEST_SCHEMA = "vf.shared-publisher.base64-shards.v1"
 APP01_UPDATE_LINE_LENGTH = 128
@@ -303,6 +320,10 @@ def main_identity(api, repo, q):
         need(integrated_tree == q["tree"], "INTEGRATED_TREE_MISMATCH")
         return
 
+    app08_transition = (q["project"] == "APP08" and repo == profile("APP08")[0]
+                        and q["version"] == "0.1.5" and q["source"] == APP08_V015_SOURCE
+                        and q["tree"] == APP08_V015_TREE and integrated_source == APP08_V015_MAIN
+                        and integrated_tree == APP08_V015_MAIN_TREE)
     app02_transition = q["project"] == "APP02" and repo == profile("APP02")[0]
     app03_transition = (q["project"] == "APP03" and repo == profile("APP03")[0]
                         and q["version"] == "2.8.14" and q["source"] == APP03_REVIEWED_SOURCE
@@ -310,6 +331,8 @@ def main_identity(api, repo, q):
     allowed = (frozenset({APP02_REVIEWED_WORKFLOW}) if app02_transition else
                frozenset({APP03_REVIEWED_WORKFLOW, APP03_REVIEWED_ARCH}) if app03_transition else
                INTEGRATION_DIFF_ALLOWLIST.get(q["project"], frozenset()))
+    if app08_transition:
+        allowed = frozenset(APP08_V015_CONTROL_DIFF)
     need(bool(allowed), "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
     need(comparison.get("too_large") is not True, "INTEGRATION_DIFF_TRUNCATED")
@@ -340,6 +363,12 @@ def main_identity(api, repo, q):
         need(original.get(APP03_REVIEWED_ARCH) == APP03_ARCH_BEFORE and
              integrated.get(APP03_REVIEWED_ARCH) == APP03_ARCH_AFTER,
              "APP03_REVIEWED_ARCH_DRIFT")
+        return
+    if app08_transition:
+        need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
+        for path, (before, after) in APP08_V015_CONTROL_DIFF.items():
+            need(original.get(path) == before and integrated.get(path) == after,
+                 "APP08_REVIEWED_CONTROL_DRIFT")
         return
     need(len(changed) == 1 and changed[0] in allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
     path = changed[0]
