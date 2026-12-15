@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import sys
 import urllib.request
 from pathlib import Path
@@ -596,8 +597,12 @@ def run_dev01_page_review() -> None:
             ("chromium", [node, "node_modules/@playwright/test/cli.js", "install", "chromium"], 120),
             ("page-consumer-browser", [node, "scripts/verifyConsumer.mjs", "--admin-pages-only", "--admin-pages-browser"], 240),
         ]
+        deadline = time.monotonic() + 1050
         for phase, argv, timeout in phases:
-            result = run_trusted_phase(argv, cwd=root, env=env, phase=phase, timeout=timeout)
+            remaining = int(deadline - time.monotonic())
+            if remaining < 1:
+                raise InvalidTask("DEV01_TOTAL_TIMEOUT")
+            result = run_trusted_phase(argv, cwd=root, env=env, phase=phase, timeout=min(timeout, remaining))
             marker = "DEV01_" + phase.upper().replace("-", "_")
             if not result.ok:
                 print(marker + "=FAIL;CLASS=" + result.reason, flush=True)
