@@ -1352,12 +1352,13 @@ def v521_run_native_case(root,site,private,db,config,business,cfg_before,candida
     def owns_read(pid):
         lock=lock_dir/"global.lock"
         if not lock.exists():return False
-        ino=lock.stat().st_ino
+        st=lock.stat()
         for line in Path("/proc/locks").read_text().splitlines():
             col=line.split()
             if len(col)>=8 and col[1:4]==["FLOCK","ADVISORY","READ"] and col[4]==str(pid):
                 try:
-                    if int(col[5].split(":")[-1])==ino:return True
+                    major,minor,ino=col[5].split(":")
+                    if (int(major,16),int(minor,16),int(ino))==(os.major(st.st_dev),os.minor(st.st_dev),st.st_ino):return True
                 except ValueError:pass
         return False
     def intent_held():
