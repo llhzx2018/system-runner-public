@@ -69,7 +69,12 @@ def validate(job: object) -> dict:
                 or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "light"
                 or job["kind"] != ("lint" if job["test_id"] == "dev02-architecture-review" else "unit")):
             raise InvalidTask("DEV02_ASSET_REVIEW_SCOPE")
-    if job["project"] == "P04" or job["test_id"] == "p04-source-structure":
+    if job["test_id"] == "p04-control-review":
+        if (job["project"] != "P04" or source["repo"] != "llhzx2018/app-cloud" or source["tree_sha"] is None
+                or job["kind"] != "lint" or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"
+                or job["allow_public_ephemeral"] is not False or job["timeout_seconds"] > 600):
+            raise InvalidTask("P04_CONTROL_REVIEW_SCOPE")
+    elif job["project"] == "P04" or job["test_id"] == "p04-source-structure":
         if (job["project"] != "P04" or source != {"repo": "llhzx2018/app-cloud",
                 "sha": "54a55d76881fd20b211eb847340733cf5487b84d", "tree_sha": "25aff07923ba0d80651c93a38a736ba945d09e66"}
                 or job["test_id"] != "p04-source-structure" or job["kind"] != "lint"

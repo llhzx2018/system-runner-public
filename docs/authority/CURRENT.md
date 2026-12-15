@@ -70,6 +70,19 @@ The same merged Owner-comment entry admits `DEV01/dev-ui` only for fixed `dev01-
 
 For the frozen APP03 v2.8.14 #83 only, the same registered read-only Owner-comment entry admits `P04/app-cloud/p04-source-structure` after the native architecture checkout lacked a credential input. Exact reviewed Source/Tree, original PR base, reviewed current main and GOV main are mandatory. It reuses the existing private-read secret in the transient checkouts, never supplies credentials to the fixed six owning architecture/health/schema/negative-fixture commands, compares the canonical manifest to the original except the reviewed repository-name field, verifies cleanup, and publishes only sanitized structural receipts. No build, product runtime, original asset, channel or release operation is admitted. No new workflow, token, Runner or permission.
 
+The same existing Public-safe entry separately admits `p04-control-review`
+for exact same-repository Owner APP03 control-only PRs. Its five fixed paths
+are the Publisher's reviewed APP03 control profile; complete current-main
+and candidate inventories, regular blobs, exact Owner PR and GOV checkout
+are verified before any candidate execution. Only fixed credential-free
+workflow/inline syntax, actual architecture diff and synthetic wrapper
+receipt/handoff tests run, inheriting previously accepted local guard/TLS
+tests. No product build, real release/channel read, private hold write,
+arbitrary command or Production operation is admitted. The actual successful
+run and cleanup are required by Publisher's reviewed control identity mode;
+the real product upgrade and original retention remain on owning Hyper-V.
+No additional workflow, secret, runner or infrastructure.
+
 
 ## Shared retained-original Private software Publisher
 

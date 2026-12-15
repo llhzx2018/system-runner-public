@@ -95,7 +95,9 @@ jobs:
           if [[ "$VF_PROJECT" == DEV02 || "$VF_TEST" == dev02-asset-review || "$VF_TEST" == dev02-architecture-review ]]; then
             [[ "$VF_PROJECT:$VF_REPO" == DEV02:dev-web && ( "$VF_TEST" == dev02-asset-review || "$VF_TEST" == dev02-architecture-review ) && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV02_ASSET_SCOPE'; exit 2; }
           fi
-          if [[ "$VF_PROJECT" == P04 || "$VF_TEST" == p04-source-structure ]]; then
+          if [[ "$VF_TEST" == p04-control-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == P04:app-cloud:p04-control-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_P04_CONTROL_SCOPE'; exit 2; }
+          elif [[ "$VF_PROJECT" == P04 || "$VF_TEST" == p04-source-structure ]]; then
             [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == P04:app-cloud:p04-source-structure && "$VF_SHA" == 54a55d76881fd20b211eb847340733cf5487b84d && "$VF_TREE" == 25aff07923ba0d80651c93a38a736ba945d09e66 && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_P04_SOURCE_SCOPE'; exit 2; }
           fi
           if [[ "$VF_PROJECT" == DEV01 || "$VF_TEST" == dev01-page-review ]]; then
@@ -135,6 +137,23 @@ jobs:
           umask 077
           python3 -B scripts/shared_test_comment_request.py --verify-dev02-pr
 
+      - name: Verify exact APP03 control PR before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-control-review' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-p04-control
+
+      - name: Install existing YAML parser for control review
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.test_id == 'p04-control-review' }}
+        shell: bash
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+
       - name: Verify exact APP03 frozen source and GOV authority before checkout
         if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-source-structure' }}
         env:
@@ -160,7 +179,7 @@ jobs:
           python3 -B scripts/shared_test_comment_request.py --verify-dev01-pr
 
       - name: Exact current GOV authority checkout for DEV02 and APP03 architecture only
-        if: ${{ github.event_name == 'issue_comment' && ((steps.intake.outputs.project == 'DEV02' && steps.intake.outputs.test_id == 'dev02-architecture-review') || (steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-source-structure') || (steps.intake.outputs.project == 'DEV01' && steps.intake.outputs.test_id == 'dev01-page-review')) }}
+        if: ${{ github.event_name == 'issue_comment' && ((steps.intake.outputs.project == 'DEV02' && steps.intake.outputs.test_id == 'dev02-architecture-review') || (steps.intake.outputs.project == 'P04' && (steps.intake.outputs.test_id == 'p04-source-structure' || steps.intake.outputs.test_id == 'p04-control-review')) || (steps.intake.outputs.project == 'DEV01' && steps.intake.outputs.test_id == 'dev01-page-review')) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: llhzx2018/gov-doc
@@ -201,6 +220,7 @@ jobs:
             dev02-asset-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-review ;;
             dev02-architecture-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-architecture-review ;;
             p04-source-structure) python3 -B ../scripts/shared_test_comment_request.py --run-p04-structure ;;
+            p04-control-review) python3 -B ../scripts/shared_test_comment_request.py --run-p04-control ;;
             *) echo 'BLOCKED_TEST_ID'; exit 2 ;;
           esac
           echo 'SHARED_PUBLIC_SAFE_TEST=PASS'
@@ -213,6 +233,6 @@ jobs:
         run: |
           set +x
           rm -rf -- transient-private-source transient-gov-source
-          rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json" "$RUNNER_TEMP/vf-p04-source-structure.json" "$RUNNER_TEMP/vf-dev01-page-review.json"
-          test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json" && test ! -e "$RUNNER_TEMP/vf-p04-source-structure.json" && test ! -e "$RUNNER_TEMP/vf-dev01-page-review.json"
+          rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json" "$RUNNER_TEMP/vf-p04-source-structure.json" "$RUNNER_TEMP/vf-p04-control-review.json" "$RUNNER_TEMP/vf-dev01-page-review.json"
+          test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json" && test ! -e "$RUNNER_TEMP/vf-p04-source-structure.json" && test ! -e "$RUNNER_TEMP/vf-p04-control-review.json" && test ! -e "$RUNNER_TEMP/vf-dev01-page-review.json"
           echo 'TRANSIENT_PRIVATE_CHECKOUT_CLEANUP=PASS'
