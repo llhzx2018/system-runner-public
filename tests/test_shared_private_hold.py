@@ -172,6 +172,24 @@ class NativeHoldTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HOLD_DIFF"):
             h.build_commit(self.git, self.remote, hold, ht, members, self.project, self.version)
 
+    def test_wrong_private_repo_id_and_unsafe_workspace_rejected_before_network(self):
+        self.fixture()
+        api = self.api
+        repo = self.repo
+        class WrongRepo:
+            def call(self, path, **kw):
+                row = api.call(path, **kw)
+                return {**row, "id": row["id"] + 1} if path == "repos/" + repo else row
+        with patch.object(h, "Git", self.local):
+            with self.assertRaisesRegex(ValueError, "PRIVATE_REPOSITORY_IDENTITY"):
+                h.retain(WrongRepo(), "synthetic-not-a-secret", self.workspace,
+                         **self.kwargs(), originals=self.originals, receipt=self.receipt)
+            self.workspace.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "HOLD_WORKSPACE"):
+                self.retain()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.tip(), self.source)
+
     def test_write_failure_is_not_retried_or_claimed(self):
         self.fixture()
         local = self.local
