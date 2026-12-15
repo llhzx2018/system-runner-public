@@ -1582,6 +1582,184 @@ echo "P01_V519_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
     print("P01_V520_CHANNEL_PREVIEW=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN")
 
 
+
+# Exact post-issue counterpart of the existing v520 read-only preview.
+V521_CHANNEL = {
+    "schema":"p01-v521-permanent-channel/v1",
+    "source":"2d06301c38477f1929c8b7dcc2c787ad42e0079d",
+    "tree":"7015edcbf2e4927874e8a04a01a54fd37adbeab0",
+    "integrated_source":"2a6a7ef2bc933afdc44a921c21b42626cc63217d",
+    "channel_source":"08702f875cad6a428dc28c771f400025489efe0d",
+    "channel_tree":"8351c8b2641b0c9fb2bf8d081a668d3417d11325",
+}
+V521_CHANNEL_BASE = "c2672a032d3cb42bb10f08720fa801e430c01349"
+V521_CHANNEL_BLOB = "14acd632ccf5c6bf82b766de47f052272a866040"
+V520_FULL = {"id":880420323,"bytes":1892929,"sha256":"24480bdc54ef2790ddebbc64735d5740f2ad1423ba306a7f91f6b09c38867f47"}
+V521_UPDATE = {"id":882770338,"bytes":4136285,"sha256":"4eeb5227c15e867566e039b7aa0a422657f05d0f3b92b3cc39b2d40bd17ad77d"}
+V521_SOURCES = (
+    ("2.47.519",ISSUED_519["source"],ISSUED_519["tree"],481429158,V519_FULL),
+    ("2.47.520",V520_CHANNEL["source"],V520_CHANNEL["tree"],481889905,V520_FULL),
+)
+
+def v521_request(req):
+    need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
+         and req["remote"]=="app01-v521-channel" and req["candidate_pr"]==1990
+         and req["review"]==V521_CHANNEL,"V521_EXACT_PROFILE")
+    return req["review"]
+
+def v521_channel_inputs(api,req):
+    q=v521_request(req)
+    shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP01")
+    repo=shared.scope(api,"APP01")
+    shared.main_identity(api,repo,{"project":"APP01","source":q["source"],"tree":q["tree"],
+        "integrated_source":q["integrated_source"],"integrated_tree":q["tree"]})
+    pr=shared.get(api,repo,"/pulls/1990")
+    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
+         and pr["head"]["sha"]==q["source"] and shared.owner(pr.get("user",{}))
+         and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1332761748
+         and pr["base"]["ref"]=="main","V521_OWNING_MERGE")
+    need(shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"]
+         and shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()=="2.47.521","V521_OWNING_CURRENT")
+    ch=ISSUED_CHANNEL_REPO
+    c=shared.get(api,ch)
+    need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
+         and c.get("default_branch")=="main","V521_CHANNEL_SCOPE")
+    shared.main_is(api,ch,V521_CHANNEL_BASE)
+    pr=shared.get(api,ch,"/pulls/1016")
+    need(pr.get("state")=="open" and pr.get("draft") is True
+         and pr["base"]["sha"]==V521_CHANNEL_BASE and shared.owner(pr.get("user",{}))
+         and pr["base"]["repo"]["id"]==pr["head"]["repo"]["id"]==1334867234
+         and pr["base"]["ref"]=="main" and pr["head"]["sha"]==q["channel_source"],"V521_CHANNEL_DRAFT")
+    commit=shared.commit_tree(api,ch,q["channel_source"],q["channel_tree"])
+    need([p["sha"] for p in commit["parents"]]==[V521_CHANNEL_BASE],"V521_CHANNEL_PARENT")
+    base=shared.get(api,ch,"/git/commits/"+V521_CHANNEL_BASE)["tree"]["sha"]
+    a=shared.tree_inventory(api,ch,base)
+    b=shared.tree_inventory(api,ch,q["channel_tree"])
+    need({k for k in set(a)|set(b) if a.get(k)!=b.get(k)}=={"projects/P01-PERMANENT.json"},"V521_CHANNEL_DIFF")
+    need(shared.text_at(api,ch,base,"projects/P01-PERMANENT.json")[1]==V520_CHANNEL_BLOB
+         and shared.text_at(api,ch,q["channel_tree"],"projects/P01.json")[1]==ISSUED_LEGACY_BLOB,"V521_CHANNEL_PRESERVE")
+    raw,actual=shared.text_at(api,ch,q["channel_tree"],"projects/P01-PERMANENT.json")
+    need(actual==V521_CHANNEL_BLOB and build.git_blob(raw.encode())==actual,"V521_CHANNEL_BLOB")
+    m=shared.load(raw)
+    expected={"schema_version":"1.0","project_id":"P01","component_id":"APP","enabled":True,
+        "current_version":"2.47.520","target_version":"2.47.521","from_versions":["2.47.519","2.47.520"],
+        "update_type":"ATOMIC","schema_from":"2026102201","schema_to":"2026102201",
+        "repository":PRODUCT,"release_tag":"v2.47.521","release_id":482562424,
+        "asset_id":882770338,"release_product_commit":q["source"],"release_product_tree":q["tree"],
+        "asset_name":"VF_Start_V2.47.521_UPDATE.zip","asset_bytes":4136285,
+        "asset_sha256":V521_UPDATE["sha256"],"identity_mode":"permanent-v1",
+        "channel_repository_id":1334867234,"repository_id":1332761748,
+        "backup_required":True,"rollback_supported":True}
+    need(all(type(m.get(k)) is type(v) and m[k]==v for k,v in expected.items()),"V521_MANIFEST_POLICY")
+    return raw
+
+def v521_read(root,req):
+    api=shared.ReadOnly()
+    raw=v521_channel_inputs(api,req)
+    shared.write_private(root/"v521-channel.json",raw.encode())
+    q=v521_request(req)
+    for version,source,tree,rid,name,spec,download in (
+        *((v,s,t,r,"VF-Start-V"+v+"-FULL.zip",a,True) for v,s,t,r,a in V521_SOURCES),
+        ("2.47.521",q["source"],q["tree"],482562424,"VF_Start_V2.47.521_UPDATE.zip",V521_UPDATE,False)):
+        shared.tag_identity(api,PRODUCT,"v"+version,source)
+        shared.commit_tree(api,PRODUCT,source,tree)
+        rel=shared.get(api,PRODUCT,"/releases/tags/v"+version)
+        need(rel.get("id")==rid and rel.get("tag_name")=="v"+version
+             and rel.get("draft") is False and rel.get("prerelease") is False,"V521_RELEASE")
+        rows=[r for r in rel.get("assets",[]) if r.get("name")==name]
+        need(len(rows)==1,"V521_ASSET_UNIQUE")
+        shared.asset_receipt(rows[0],name,spec,spec["id"])
+        if download:
+            shared.write_private(root/(version+"-full.zip"),shared.remote_bytes(api,PRODUCT,spec["id"],spec))
+    print("P01_V521_EXACT_CHANNEL_AND_RELEASE_INPUTS=PASS;WRITES=0")
+
+def v521_inspect(root,req):
+    v521_request(req)
+    need(build.git_blob(shared.local_file(root,"v521-channel.json"))==V521_CHANNEL_BLOB,"V521_CHANNEL_BLOB")
+    for version,_,_,_,spec in V521_SOURCES:
+        files=build.archive_files(build.checked_archive(root/(version+"-full.zip"),spec))
+        need(files.get("VERSION.txt",b"").strip()==version.encode(),"V521_SOURCE_FULL_VERSION")
+        transport=root/(version+"-transport")
+        transport.mkdir(mode=0o700)
+        for name,blob in V519_PERMANENT_TRANSPORT.items():
+            raw=files.get("app/CoreUpdates/"+name)
+            need(raw is not None and build.git_blob(raw)==blob,"V521_TRANSPORT_BLOB")
+            shared.write_private(transport/name,raw)
+    shared.write_private(root/"v521-inspected.json",json.dumps(req).encode())
+    print("P01_V521_BOTH_ISSUED_TRANSPORTS=PASS")
+
+def v521_remote(root,req):
+    v521_request(req)
+    need(shared.load(shared.local_file(root,"v521-inspected.json"))==req,"V521_INSPECT_REQUIRED")
+    for version,_,_,_,_ in V521_SOURCES:
+        transport=root/(version+"-transport")
+        for name,blob in V519_PERMANENT_TRANSPORT.items():
+            need(build.git_blob(shared.local_file(transport,name))==blob,"V521_TRANSPORT_DRIFT")
+        need(v521_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v521-channel.json"),"V521_CHANNEL_DRIFT")
+        update=root/(version+"-v521-update.zip")
+        issued_php(root,r'''
+namespace CoreUpdates {
+        // Test-only routing: one exact manifest GET to an immutable Draft commit.
+        // No mocked response, no changed product code, no forged client state.
+        function curl_init($url=null) {
+            if (($GLOBALS["vf_v521_preview"]??false) &&
+                $url==="https://api.github.com/repositories/1334867234/contents/projects/P01-PERMANENT.json?ref=main") {
+                $GLOBALS["vf_v521_replays"]++;
+                if($GLOBALS["vf_v521_replays"]!==1)throw new \RuntimeException("V521_REPLAY_COUNT");
+                $url="https://api.github.com/repositories/1334867234/contents/projects/P01-PERMANENT.json?ref=08702f875cad6a428dc28c771f400025489efe0d";
+            }
+            return \curl_init($url);
+        }
+}
+namespace {
+function ok($v,$s){if(!$v)throw new \RuntimeException($s);}
+function denied($f,$code){try{$f();}catch(\RuntimeException $e){ok($e->getMessage()===$code,"V521_UNEXPECTED_DENIAL");return;}throw new \RuntimeException("V521_EXPECTED_DENIAL");}
+try{
+require $argv[1]."/PermanentGitHubClient.php";
+require $argv[1]."/UpdateCore.php";
+$m=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
+$token=getenv("VF_PRIVATE_READ_TOKEN");ok(is_string($token)&&$token!=="","V521_READ_TOKEN");
+$ch=1334867234;$prod=1332761748;$repo="llhzx2018/app-start";$channel="llhzx2018/system-updates";
+$live=CoreUpdates\PermanentGitHubClient::forPermanent($token,$ch,$prod);
+$baseline=$live->fetchProjectManifest($channel,"P01-PERMANENT.json","main");
+ok($baseline["target_version"]==="2.47.520"&&$baseline["asset_id"]===880420388,"V521_LIVE_BASELINE");
+denied(fn()=>$live->downloadManifestAsset($m,$prod,$repo,$argv[3]),"VERIFIED_CHANNEL_MANIFEST_REQUIRED");
+$client=CoreUpdates\PermanentGitHubClient::forPermanent($token,$ch,$prod);
+$GLOBALS["vf_v521_preview"]=true;$GLOBALS["vf_v521_replays"]=0;
+try{$offer=$client->fetchProjectManifest($channel,"P01-PERMANENT.json","main");}
+finally{$GLOBALS["vf_v521_preview"]=false;}
+ok($GLOBALS["vf_v521_replays"]===1&&$offer===$m,"V521_EXACT_STAGED_RESPONSE");
+$core=new CoreUpdates\UpdateCore("P01","APP",$prod,$ch);
+ok($core->check($argv[4],"2026102201",$offer)["status"]==="AVAILABLE","V521_AVAILABLE");
+foreach(["2.47.515","2.47.516","2.47.517","2.47.518"] as $v)
+        ok($core->check($v,"2026102201",$offer)["status"]==="BLOCKED_SOURCE_VERSION","V521_OLD_SOURCE");
+ok($core->check($argv[4],"2026102200",$offer)["status"]==="BLOCKED_SCHEMA","V521_SCHEMA");
+ok($core->check("2.47.521","2026102201",$offer)["status"]==="UP_TO_DATE","V521_NO_REPEAT");
+$bad=$offer;$bad["repository_id"]=1332761996;
+ok($core->check($argv[4],"2026102201",$bad)["status"]==="BLOCKED_IDENTITY","V521_WRONG_ID");
+$bad=$offer;unset($bad["identity_mode"]);
+ok($core->check($argv[4],"2026102201",$bad)["status"]==="BLOCKED_IDENTITY","V521_DOWNGRADE");
+$asset=$client->downloadManifestAsset($offer,$prod,$repo,$argv[3]);
+ok($asset["id"]===882770338&&$asset["size"]===4136285&&$asset["state"]==="uploaded","V521_ASSET");
+$client->assertVerifiedDownload($offer,$argv[3],$ch,$prod);
+ok($core->verifyPackage($argv[3],$offer)["status"]==="VERIFIED","V521_BYTES");
+$bad=$offer;$bad["asset_sha256"]=str_repeat("0",64);
+denied(fn()=>$client->assertVerifiedDownload($bad,$argv[3],$ch,$prod),"VERIFIED_RELEASE_DOWNLOAD_REQUIRED");
+$fresh=CoreUpdates\PermanentGitHubClient::forPermanent($token,$ch,$prod);
+denied(fn()=>$fresh->assertVerifiedDownload($offer,$argv[3],$ch,$prod),"VERIFIED_RELEASE_DOWNLOAD_REQUIRED");
+ok($fresh->fetchProjectManifest($channel,"P01-PERMANENT.json","main")===$baseline,"V521_LIVE_CHANNEL_CHANGED");
+echo "P01_V521_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
+}catch(\Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:"V521_REMOTE_FAILURE")."\n";exit(1);}
+}
+''',[transport,root/"v521-channel.json",update,version],
+            "P01_V521_STAGED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS",credential=True,timeout=300)
+        raw=build.checked_archive(update,V521_UPDATE)
+        need(set(build.archive_files(raw))=={"repair-v2.47.521.php"},"V521_UPDATE_INVENTORY")
+        print("P01_V521_REMOTE_SOURCE="+version+";RESULT=PASS")
+    need(v521_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v521-channel.json"),"V521_CHANNEL_DRIFT")
+    print("P01_V521_DUAL_CHANNEL_PREVIEW=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN")
+
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -1622,10 +1800,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"]=="app01-v521-channel":
+        q=v521_request(request)
+        shared.write_private(root/"request.json",json.dumps(request).encode())
+        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+            f.write("source="+q["integrated_source"]+"\nremote=app01-v521-channel\n")
+        print("P01_V521_REVIEWED_REQUEST=PASS")
+        return
     if request["remote"]=="app01-v520-channel":
         q=v520_request(request)
         shared.write_private(root/"request.json",json.dumps(request).encode())
@@ -1670,6 +1855,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app01-v521-channel":
+        return v521_read(root,req)
     if req["remote"]=="app01-v520-channel":
         return v520_read(root,req)
     if req["remote"]=="app02-issued-channel":
@@ -1775,6 +1962,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app01-v521-channel":
+        return v521_inspect(root,req)
     if req["remote"]=="app01-v520-channel":
         return v520_inspect(root,req)
     if req["remote"]=="app02-issued-channel":
@@ -2015,6 +2204,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app01-v521-channel":
+        return v521_remote(root,req)
     if req["remote"]=="app01-v520-channel":
         return v520_remote(root,req)
     if req["remote"]=="app02-issued-channel":
@@ -2098,6 +2289,8 @@ def reviewed_phase_identity():
     if not path.is_file():return {}
     req=shared.load(shared.local_file(path.parent,path.name))
     q=req["review"]
+    if req["remote"]=="app01-v521-channel":
+        return {k:q[k] for k in ("source","tree","integrated_source","channel_source","channel_tree")}
     if req["remote"]=="app01-v520-channel":
         identity={k:q[k] for k in ("source","tree","integrated_source","channel_source","channel_tree")}
         if q==V520_DRIFT:

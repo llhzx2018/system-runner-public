@@ -454,6 +454,19 @@ class V521Scope(unittest.TestCase):
         self.assertIn("globalExclusive(true)",php)
 
 
+class V521IssuedChannelScope(unittest.TestCase):
+    def test_exact_dual_source_review(self):
+        q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":1990,
+           "remote":"app01-v521-channel","review":copy.deepcopy(proof.V521_CHANNEL)}
+        self.assertEqual(proof.v521_request(q),proof.V521_CHANNEL)
+        self.assertEqual([r[0] for r in proof.V521_SOURCES],["2.47.519","2.47.520"])
+        for key in proof.V521_CHANNEL:
+            bad=copy.deepcopy(q);bad["review"][key]="0"*40
+            with self.assertRaises(Exception):proof.v521_request(bad)
+        for bad in (dict(q,candidate_pr=1989),dict(q,remote="app01-v520-channel"),dict(q,recipient_der="bad")):
+            with self.assertRaises(Exception):proof.v521_request(bad)
+
+
 class V520HistoryScope(unittest.TestCase):
     def test_lock_profile_is_exact(self):
         q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":1989,
