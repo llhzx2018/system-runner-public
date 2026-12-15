@@ -63,11 +63,11 @@ def validate(job: object) -> dict:
                 or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "light"
                 or job["kind"] not in {"lint", "unit"}):
             raise InvalidTask("GOV_SOURCE_REVIEW_SCOPE")
-    if job["project"] == "DEV02" or job["test_id"] == "dev02-asset-review":
+    if job["project"] == "DEV02" or job["test_id"] in {"dev02-asset-review", "dev02-architecture-review"}:
         if (job["project"] != "DEV02" or source["repo"] != "llhzx2018/dev-web"
-                or source["tree_sha"] is None or job["test_id"] != "dev02-asset-review"
+                or source["tree_sha"] is None or job["test_id"] not in {"dev02-asset-review", "dev02-architecture-review"}
                 or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "light"
-                or job["kind"] != "unit"):
+                or job["kind"] != ("lint" if job["test_id"] == "dev02-architecture-review" else "unit")):
             raise InvalidTask("DEV02_ASSET_REVIEW_SCOPE")
     return job
 
