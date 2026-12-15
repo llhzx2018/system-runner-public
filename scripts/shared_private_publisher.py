@@ -55,10 +55,13 @@ INTEGRATION_DIFF_ALLOWLIST = {
 APP02_REVIEWED_WORKFLOW = ".github/workflows/maintenance-reverify.yml"
 APP02_WORKFLOW_BEFORE = ("blob", "100644", "ebe92c92d8f30ffcf378a603d89a1c6a91ca9627", 1666)
 APP02_WORKFLOW_AFTER = ("blob", "100644", "faf34c12a9c9582ae56313966614e29e824a5761", 71953)
-# APP03 v2.8.14: only the reviewed #84/#85 replacement and frozen product candidate.
+# APP03 v2.8.14: exact reviewed #84/#85/#86 control replacements only.
 APP03_REVIEWED_WORKFLOW = ".github/workflows/ci.yml"
 APP03_WORKFLOW_BEFORE = ("blob", "100644", "b3a58d108f7c507e0ff75b3bd31933d5190d45f3", 13918)
-APP03_WORKFLOW_AFTER = ("blob", "100644", "3f7fa80ce02d3b04bb8342a6eb0e35aef84a9db7", 103221)
+APP03_WORKFLOW_AFTER = ("blob", "100644", "fa58ce5a29e435dc70ae72783b8a1f7738773fcb", 107942)
+APP03_REVIEWED_ARCH = ".github/checks/code_architecture.json"
+APP03_ARCH_BEFORE = ("blob", "100644", "7b59323279c02e8bf94801bba78dcbd39cfaeef7", 3013)
+APP03_ARCH_AFTER = ("blob", "100644", "ad263b8387297ab69015459110f30cfd07077334", 3014)
 APP03_REVIEWED_SOURCE = "54a55d76881fd20b211eb847340733cf5487b84d"
 APP03_REVIEWED_TREE = "25aff07923ba0d80651c93a38a736ba945d09e66"
 INTEGRATION_PROTECTED_PATHS = frozenset({"VERSION", "src/VERSION.txt"})
@@ -305,7 +308,7 @@ def main_identity(api, repo, q):
                         and q["version"] == "2.8.14" and q["source"] == APP03_REVIEWED_SOURCE
                         and q["tree"] == APP03_REVIEWED_TREE)
     allowed = (frozenset({APP02_REVIEWED_WORKFLOW}) if app02_transition else
-               frozenset({APP03_REVIEWED_WORKFLOW}) if app03_transition else
+               frozenset({APP03_REVIEWED_WORKFLOW, APP03_REVIEWED_ARCH}) if app03_transition else
                INTEGRATION_DIFF_ALLOWLIST.get(q["project"], frozenset()))
     need(bool(allowed), "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
@@ -329,15 +332,21 @@ def main_identity(api, repo, q):
         raise ValueError("INTEGRATION_VERSION_DRIFT")
     if any(path.startswith(INTEGRATION_PROTECTED_PREFIXES) for path in changed):
         raise ValueError("INTEGRATION_AUTHORITY_DRIFT")
+    if app03_transition:
+        need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
+        need(original.get(APP03_REVIEWED_WORKFLOW) == APP03_WORKFLOW_BEFORE and
+             integrated.get(APP03_REVIEWED_WORKFLOW) == APP03_WORKFLOW_AFTER,
+             "APP03_REVIEWED_WORKFLOW_DRIFT")
+        need(original.get(APP03_REVIEWED_ARCH) == APP03_ARCH_BEFORE and
+             integrated.get(APP03_REVIEWED_ARCH) == APP03_ARCH_AFTER,
+             "APP03_REVIEWED_ARCH_DRIFT")
+        return
     need(len(changed) == 1 and changed[0] in allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
     path = changed[0]
     entry = integrated.get(path)
     if app02_transition:
         need(original.get(path) == APP02_WORKFLOW_BEFORE and
              entry == APP02_WORKFLOW_AFTER, "APP02_REVIEWED_WORKFLOW_DRIFT")
-    elif app03_transition:
-        need(original.get(path) == APP03_WORKFLOW_BEFORE and
-             entry == APP03_WORKFLOW_AFTER, "APP03_REVIEWED_WORKFLOW_DRIFT")
     else:
         need(original.get(path) is None and entry is not None and entry[0] == "blob" and
              entry[1] == "100644" and entry[3] <= 2 * 1024 * 1024,

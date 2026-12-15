@@ -386,9 +386,13 @@ class IntegratedIdentityTests(unittest.TestCase):
         before = dict(path=path, type="blob", mode="100644",
                       sha="b3a58d108f7c507e0ff75b3bd31933d5190d45f3", size=13918)
         after = dict(path=path, type="blob", mode="100644",
-                     sha="3f7fa80ce02d3b04bb8342a6eb0e35aef84a9db7", size=103221)
-        api.after = api.before + [after]
-        api.before = api.before + [before]
+                     sha="fa58ce5a29e435dc70ae72783b8a1f7738773fcb", size=107942)
+        arch_before = dict(path=".github/checks/code_architecture.json", type="blob", mode="100644",
+                           sha="7b59323279c02e8bf94801bba78dcbd39cfaeef7", size=3013)
+        arch_after = dict(path=arch_before["path"], type="blob", mode="100644",
+                          sha="ad263b8387297ab69015459110f30cfd07077334", size=3014)
+        api.after = api.before + [arch_after, after]
+        api.before = api.before + [arch_before, before]
         return q, api
 
     def test_app03_exact_reviewed_replacement(self):
@@ -400,7 +404,7 @@ class IntegratedIdentityTests(unittest.TestCase):
             ("before", "sha", "a"*40, "APP03_REVIEWED_WORKFLOW_DRIFT"),
             ("after", "sha", "b"*40, "APP03_REVIEWED_WORKFLOW_DRIFT"),
             ("before", "size", 13919, "APP03_REVIEWED_WORKFLOW_DRIFT"),
-            ("after", "size", 103222, "APP03_REVIEWED_WORKFLOW_DRIFT"),
+            ("after", "size", 107943, "APP03_REVIEWED_WORKFLOW_DRIFT"),
             ("before", "mode", "100755", "APP03_REVIEWED_WORKFLOW_DRIFT"),
             ("after", "mode", "120000", "APP03_REVIEWED_WORKFLOW_DRIFT"),
         ):
@@ -418,6 +422,31 @@ class IntegratedIdentityTests(unittest.TestCase):
         q, api = self.app03_dual()
         with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
             p.main_identity(api, p.profile("APP02")[0], q)
+
+    def test_app03_exact_architecture_manifest_required(self):
+        for side, field, value in (
+            ("before", "sha", "a"*40), ("after", "sha", "b"*40),
+            ("before", "size", 3014), ("after", "size", 3015),
+            ("before", "mode", "100755"), ("after", "mode", "120000"),
+        ):
+            with self.subTest(side=side, field=field):
+                q, api = self.app03_dual()
+                getattr(api, side)[-2][field] = value
+                with self.assertRaisesRegex(ValueError, "APP03_REVIEWED_ARCH_DRIFT"):
+                    p.main_identity(api, p.profile("APP03")[0], q)
+        for change, reason in (("addition", "APP03_REVIEWED_ARCH_DRIFT"),
+                               ("deletion", "APP03_REVIEWED_ARCH_DRIFT"),
+                               ("unchanged", "INTEGRATION_DIFF_NOT_WHITELISTED")):
+            with self.subTest(change=change):
+                q, api = self.app03_dual()
+                if change == "addition":
+                    api.before.pop(-2)
+                elif change == "deletion":
+                    api.after.pop(-2)
+                else:
+                    api.after[-2] = dict(api.before[-2])
+                with self.assertRaisesRegex(ValueError, reason):
+                    p.main_identity(api, p.profile("APP03")[0], q)
 
     def test_app03_no_addition_deletion_or_other_diff(self):
         for change, reason in (
