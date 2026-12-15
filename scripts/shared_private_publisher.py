@@ -1515,10 +1515,18 @@ APP06_PREVIOUS_CONTROL = "79791e48b9eda69800157852d0955986de9f6b3c"
 APP06_SOURCE = "184a835d7f14a9ace01fb3d1cfe7a8199805d3ca"
 APP06_TREE = "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d"
 APP06_V020_STATUS_CONTROL = "5a6eb5f54a7195575e131b2cf400c0898068f5ef"
-APP06_CONTROL = "09b8c16158882dff0aa7277f9656f7dc4708c729"
-APP06_CONTROL_TREE = "9210302e80dcaea126b103c3a0f0ecf9205c4ecd"
-APP06_INTEGRATED_TREE = "7137f2f1909fd36f83b6225dccc846a1e2b0acaf"
+APP06_RECOVERY_CONTROL = "09b8c16158882dff0aa7277f9656f7dc4708c729"
+APP06_RESUME_CONTROL = "896d500a33ccb5579e61855144179deffd25bfa6"
+APP06_CONTROL = "319213e7e8e3b77a66c9b31ab82b16112b6c9c58"
+APP06_CONTROL_TREE = "7b3cb247f139265cbca9481569ea78aec0e1bdf6"
+APP06_INTEGRATED_TREE = "916a0ec6c44703c6c14240b1c41f3aec2bb2341f"
 APP06_RECOVERY_RUN = 49519064635
+APP06_BUILD_RUN = 49520393334
+APP06_CONTINUATION_RUN = 49523409340
+APP06_ORIGINAL_BYTES = {
+    "VF_AdOps_V0.1.20_FULL.zip": {"bytes": 8759587, "sha256": "5eb29620d749cfaee57931deff1e68129f4e7bb97d28878f537a6b6f6d2b5e6a"},
+    "VF_AdOps_V0.1.20_UPDATE.zip": {"bytes": 8723108, "sha256": "e088e07de1c0c9d91bd627b1e777c9f00bc93e0e841367a51169df7f7ad61876"},
+}
 # Only this exact v020 candidate and the nine reviewed non-runtime control changes.
 # The integrated main commit must independently prove the original source ancestry.
 APP06_CONTROL_DIFF = {
@@ -1527,23 +1535,23 @@ APP06_CONTROL_DIFF = {
     ".github/checks/p08_v020_bootstrap_acceptance.py": (None,
         ("blob", "100644", "3b38eedd90f22eb9e2280fdca1bbfd6b141e7d25", 15504)),
     ".github/checks/p08_v020_fpm.py": (None,
-        ("blob", "100644", "ecb821f326b7fd84f993740ae8b9933aec1ba41a", 7721)),
+        ("blob", "100644", "060277091a294dc2714d1ed2ae1124c134f53b93", 8840)),
     ".github/checks/p08_v020_http_acceptance.py": (None,
-        ("blob", "100644", "8d027e1430bd6ef0b5faac16145c46d150c0ab05", 25317)),
+        ("blob", "100644", "3e5ce89c6ce199668c3242c5a25a00c8f0a92afc", 32083)),
     ".github/workflows/vf-native-heavy.yml": (("blob", "100644", "62f59b2ec73beff7f3f85eb720fa988771967ced", 236486),
-        ("blob", "100644", "12a4127ad3be70b99959e4ec70f27592d9710788", 267777)),
+        ("blob", "100644", "c1efb8958f9a1a9739469423b93e940e13b3d86b", 281290)),
     ".github/workflows/vf-native-light.yml": (("blob", "100644", "c6486eda241771ae6f3ee817808953e3682630a9", 21910),
         ("blob", "100644", "af163a7d766d50c889138d938fd6308729099c74", 22772)),
     "tests/fixtures/p08-v018-build-atomic.py.txt": (None,
         ("blob", "100644", "e29dfb4f4169231cf8f40caa4dfcefbef2c90a9a", 11810)),
     "tests/test_native_heavy_workflow.py": (("blob", "100644", "b1554b894e26c35abde17e2c95f88769d22d3123", 101031),
-        ("blob", "100644", "d1850147264ad4df97ba44a302a19368a5665cab", 120399)),
+        ("blob", "100644", "1c3ab5197497591154ae6b108c24aa5a1342d4e4", 124572)),
     "tests/test_v020_acceptance_inputs.py": (None,
         ("blob", "100644", "8ea59d51079a4555a3a7911123093f4c5843a3a3", 5924)),
 }
 APP06_OWNING = "5dda66b28babd31436b06d0e4a1bc287c0a34782"
-APP06_HEAVY_BLOB = "12a4127ad3be70b99959e4ec70f27592d9710788"
-APP06_HOLD_REF = "app06-v0.1.20-original-artifact-hold"
+APP06_HEAVY_BLOB = "c1efb8958f9a1a9739469423b93e940e13b3d86b"
+APP06_HOLD_REF = "private-hold/app06-v0.1.20"
 APP06_ENVELOPE = "APP06-ORIGINAL-HANDOFF.zip"
 APP06_LIMIT = 25 * 1024 * 1024
 APP06_PREDECESSOR = "adedf9b67b76add98dee39b66879f12b245e10bd"
@@ -1592,16 +1600,19 @@ def app06_authority(api, q, write=False):
          "APP06_HOLD_IDENTITY")
     app06_ancestor(api, repo, APP06_ORIGINAL_SOURCE, APP06_SOURCE)
     app06_ancestor(api, repo, APP06_PREVIOUS_CONTROL, APP06_V020_STATUS_CONTROL)
-    app06_ancestor(api, repo, APP06_V020_STATUS_CONTROL, APP06_CONTROL)
+    app06_ancestor(api, repo, APP06_V020_STATUS_CONTROL, APP06_RECOVERY_CONTROL)
+    app06_ancestor(api, repo, APP06_RECOVERY_CONTROL, APP06_RESUME_CONTROL)
+    app06_ancestor(api, repo, APP06_RESUME_CONTROL, APP06_CONTROL)
     for number, source in ((256, APP06_SOURCE), (258, APP06_PREVIOUS_CONTROL),
-                           (262, APP06_V020_STATUS_CONTROL), (263, APP06_CONTROL)):
+                           (262, APP06_V020_STATUS_CONTROL), (263, APP06_RECOVERY_CONTROL),
+                           (264, APP06_RESUME_CONTROL), (265, APP06_CONTROL)):
         pr = get(api, repo, "/pulls/" + str(number))
         need(pr.get("number") == number and owner(pr.get("user", {})) and
              pr.get("head", {}).get("sha") == source and pr.get("base", {}).get("ref") == "main" and
              all(pr.get(k, {}).get("repo", {}).get("id") == profile("APP06")[1] and
                  pr.get(k, {}).get("repo", {}).get("full_name") == repo for k in ("head", "base")),
              "APP06_HOLD_PR")
-        if number in (258, 262, 263):
+        if number in (258, 262, 263, 264, 265):
             need(pr.get("state") == "closed" and pr.get("merged") is True and
                  match(HEX, pr.get("merge_commit_sha")), "APP06_HOLD_CONTROL_NOT_ADOPTED")
         else:
@@ -1613,23 +1624,39 @@ def app06_authority(api, q, write=False):
     return repo
 
 
-def app06_log_proof(raw, q, outcome):
+def app06_job_lines(raw):
     need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "APP06_HOLD_LOG_SIZE")
     lines = []
     for line in raw.decode("utf-8", errors="replace").splitlines():
         m = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
         if m:
             lines.append(m.group(1))
+    return lines
+
+
+def app06_log_proof(raw, q, outcome, *, continuation=False):
+    lines = app06_job_lines(raw)
     required = {"VF_NATIVE_SOURCE=" + APP06_SOURCE, "VF_NATIVE_TREE=" + APP06_TREE,
                 "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=" + str(q["run"]) + ";NO_REBUILD",
                 "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
                 "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"}
     recovery = "P08_V020_RECOVERY_PREREQUISITE=PASS;RUN=" + str(APP06_RECOVERY_RUN)
-    required |= {"P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS", recovery}
+    unit = ("P08_V020_STATUS_UNIT_REUSED=PASS;RUN=" + str(APP06_BUILD_RUN) if continuation else "P08_V020_STATUS_UNIT=PASS")
+    required |= {unit, "P08_V020_HTTP_TASK_SYNC=PASS", recovery}
+    if continuation:
+        chain = {"P08_V020_RESUME_ADMISSION=PASS;RUN=" + str(APP06_BUILD_RUN),
+                 "P08_V020_CONTINUATION_ADMISSION=PASS;RUN=" + str(APP06_CONTINUATION_RUN),
+                 "P08_V020_RESUME_NO_PACKAGE_REBUILD=PASS;RUN=" + str(APP06_BUILD_RUN),
+                 "P08_V020_RESUME_FINAL_ORIGINAL_BYTES=PASS;RUN=" + str(APP06_BUILD_RUN),
+                 "P08_V020_ISOLATED_RUNTIME_PROBE=PASS", "P08_V020_REAL_FPM_SAPI=PASS;PHP=80513"}
+        required |= chain
+        need(outcome == "success" and all(lines.count(marker) == 1 for marker in chain)
+             and [x for x in lines if x.startswith("P08_V020_STATUS_UNIT")] == [unit],
+             "APP06_HOLD_CONTINUATION_MARKERS")
     required |= {"P08_V020_" + engine + "_" + mode + "=PASS"
                  for engine in ("SQLITE", "MYSQL", "MARIADB") for mode in ("NORMAL", "FAULT", "KILL")}
     need(required <= set(lines) and
-         all(lines.count(marker) == 1 for marker in ("P08_V020_STATUS_UNIT=PASS", "P08_V020_HTTP_TASK_SYNC=PASS", recovery)) and
+         all(lines.count(marker) == 1 for marker in (unit, "P08_V020_HTTP_TASK_SYNC=PASS", recovery)) and
          [x for x in lines if x.startswith("P08_V020_RECOVERY_PREREQUISITE=")] == [recovery] and
          [x for x in lines if x.startswith("VF_NATIVE_SOURCE=")] == ["VF_NATIVE_SOURCE=" + APP06_SOURCE] and
          [x for x in lines if x.startswith("VF_NATIVE_TREE=")] == ["VF_NATIVE_TREE=" + APP06_TREE],
@@ -1658,10 +1685,53 @@ def app06_log_proof(raw, q, outcome):
         need(name not in originals and int(size) <= APP06_LIMIT, "APP06_HOLD_BYTE_WITNESS_IDENTITY")
         originals[name] = {"bytes": int(size), "sha256": digest}
     need(set(originals) == APP06_PACKAGES, "APP06_HOLD_ORIGINAL_BYTE_WITNESS_REQUIRED")
+    if continuation:
+        need(originals == APP06_ORIGINAL_BYTES, "APP06_HOLD_FROZEN_ORIGINAL_BYTES")
     envelope = "P08_V020_HANDOFF=PASS;RUN=" + str(q["run"]) + ";BYTES=" + str(q["bytes"]) + ";SHA256=" + q["sha256"]
     need([line for line in lines if line.startswith("P08_V020_HANDOFF=")] == [envelope],
          "APP06_HOLD_ENVELOPE_WITNESS")
     return originals
+
+
+def app06_prior_run_proof(api, repo):
+    # The failed original-build and first continuation are evidence only for
+    # the successful steps, never a substitute for the final HTTP run.
+    histories = (
+        (APP06_BUILD_RUN, 152458054560, "b9bdfc50faf7eaba5e0cb445b884abaa0c5785f6", "failure",
+         {"P08_V020_STATUS_UNIT=PASS",
+          "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=" + str(APP06_BUILD_RUN) + ";NO_REBUILD",
+          "P08_V020_ACCEPTANCE_BLOCKED=P08_V020_HTTP_MATCHED_HOST_FPM_CLI_NOT_AVAILABLE"}),
+        (APP06_CONTINUATION_RUN, 152468583531, "8864363c6971845581b44e2348582a9b53f1f917", "skipped",
+         {"P08_V020_RESUME_ADMISSION=PASS;RUN=" + str(APP06_BUILD_RUN),
+          "P08_V020_ACCEPTANCE_BLOCKED=P08_V020_HTTP_PHP_EXTENSIONS"} |
+         {"P08_V020_RESUME_ORIGINAL=PASS;RUN=" + str(APP06_BUILD_RUN) + ";NAME=" + n +
+          ";BYTES=" + str(row["bytes"]) + ";SHA256=" + row["sha256"] for n, row in APP06_ORIGINAL_BYTES.items()}),
+    )
+    for rid, jid, head, artifact, markers in histories:
+        path = "/actions/runs/" + str(rid)
+        run = get(api, repo, path)
+        need(run.get("id") == rid and run.get("head_sha") == head and
+             run.get("repository", {}).get("id") == profile("APP06")[1] and
+             run.get("head_repository", {}).get("id") == profile("APP06")[1] and
+             run.get("workflow_id") == 431068735 and run.get("head_branch") == "main" and
+             run.get("event") == "issue_comment" and run.get("run_attempt") == 1 and
+             run.get("path", "").split("@")[0] == APP07_WORKFLOW and
+             run.get("status") == "completed" and run.get("conclusion") == "failure" and
+             owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})), "APP06_PRIOR_RUN")
+        jobs = get(api, repo, path + "/attempts/1/jobs?per_page=100")
+        need(jobs.get("total_count") == len(jobs.get("jobs", [])) == 1, "APP06_PRIOR_JOB_COUNT")
+        job = jobs["jobs"][0]
+        rows = job.get("steps", [])
+        steps = {s.get("name"): s.get("conclusion") for s in rows}
+        need(job.get("id") == jid and job.get("run_id") == rid and job.get("runner_name") == "VF-P08-HyperV" and
+             job.get("conclusion") == "failure" and len(rows) == len(steps) and
+             all(steps.get(x) == "success" for x in APP06_REQUIRED_STEPS if x != "Existing FIFO physical lock capacity and real isolated DB") and
+             steps.get("Existing FIFO physical lock capacity and real isolated DB") == "failure" and
+             steps.get(APP06_ARTIFACT_STEP) == artifact, "APP06_PRIOR_JOB")
+        lines = app06_job_lines(get(api, repo, "/actions/jobs/" + str(jid) + "/logs", binary=True))
+        required = markers | {"VF_NATIVE_SOURCE=" + APP06_SOURCE, "VF_NATIVE_TREE=" + APP06_TREE,
+                              "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"}
+        need(all(lines.count(marker) == 1 for marker in required), "APP06_PRIOR_MARKERS")
 
 
 def app06_run_proof(api, q, repo):
@@ -1672,7 +1742,8 @@ def app06_run_proof(api, q, repo):
     need(run.get("id") == q["run"] and run.get("repository", {}).get("id") == profile("APP06")[1] and
          run.get("head_branch") == "main" and run.get("workflow_id") == 431068735 and
          run.get("status") == "completed" and run.get("run_attempt") == 1 and
-         outcome in ("success", "failure") and run.get("event") == "issue_comment" and
+         outcome == "success" and run.get("event") == "issue_comment" and
+         run.get("head_repository", {}).get("id") == profile("APP06")[1] and
          run.get("path", "").split("@")[0] == APP07_WORKFLOW and match(HEX, head) and
          owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})), "APP06_HOLD_RUN")
     app06_ancestor(api, repo, APP06_CONTROL, head)
@@ -1693,10 +1764,10 @@ def app06_run_proof(api, q, repo):
          job.get("runner_name") == "VF-P08-HyperV" and job.get("conclusion") == outcome and
          len(status) == len(steps) and all(status.get(x) == "success" for x in APP06_REQUIRED_STEPS),
          "APP06_HOLD_JOB")
-    need(status.get(APP06_ARTIFACT_STEP) == outcome and
-         all(v in ("success", "skipped") or (k == APP06_ARTIFACT_STEP and v == "failure")
-             for k, v in status.items()), "APP06_HOLD_ARTIFACT_ONLY")
-    return app06_log_proof(get(api, repo, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q, outcome)
+    need(status.get(APP06_ARTIFACT_STEP) == "skipped" and
+         all(v in ("success", "skipped") for v in status.values()), "APP06_HOLD_ARTIFACT_ONLY")
+    app06_prior_run_proof(api, repo)
+    return app06_log_proof(get(api, repo, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q, outcome, continuation=True)
 
 
 def app06_stage_ref(api, q, repo):
@@ -1808,32 +1879,44 @@ def app06_hold_write(api, q, root):
     need(witness == {n: {"bytes": len(members[n]), "sha256": sha(members[n])} for n in APP06_PACKAGES},
          "APP06_HOLD_ORIGINAL_BYTE_WITNESS_MISMATCH")
     app06_stage_ref(api, q, repo)
+    # Consume #5052 inside the existing admitted Publisher writer. No new
+    # credential or candidate execution, no Artifact, no writes to main.
+    from scripts import shared_private_hold as common
+    need(common.identity("APP06", "0.1.20", APP06_SOURCE, APP06_TREE) ==
+         (repo, profile("APP06")[1], "refs/heads/" + APP06_HOLD_REF), "APP06_COMMON_HOLD_SCOPE")
+    main = get(api, repo, "/git/ref/heads/main").get("object", {}).get("sha")
+    need(match(HEX, main), "APP06_HOLD_MAIN")
+    receipt = {n: {"bytes": len(raw), "sha256": sha(raw), "blob": blob(raw)} for n, raw in members.items()}
     ref = "/git/ref/heads/" + APP06_HOLD_REF
+    def revalidate():
+        app06_authority(ReadOnly(), q, write=True)
+        main_is(ReadOnly(), repo, main)
+        app06_stage_ref(ReadOnly(), q, repo)
+        need(app06_run_proof(ReadOnly(), q, repo) == witness, "APP06_COMMON_HOLD_PROOF_DRIFT")
+    revalidate()
     existing = get(api, repo, ref, missing=True)
     if existing is None:
-        entries = []
-        for n, data in sorted(members.items()):
-            created = get(api, repo, "/git/blobs", method="POST",
-                          data={"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"})
-            need(created.get("sha") == blob(data), "APP06_HOLD_CREATED_BLOB")
-            entries.append({"path": "release-inputs/v0.1.20/" + n, "mode": "100644", "type": "blob", "sha": blob(data)})
-        tree = get(api, repo, "/git/trees", method="POST", data={"base_tree": APP06_TREE, "tree": entries})
-        need(match(HEX, tree.get("sha")), "APP06_HOLD_CREATED_TREE")
-        created = get(api, repo, "/git/commits", method="POST", data={
-            "message": "hold: APP06 v0.1.20 qualified originals from stage " + q["stage"],
-            "tree": tree["sha"], "parents": [APP06_SOURCE]})
-        hold = created.get("sha")
-        need(match(HEX, hold), "APP06_HOLD_CREATED_COMMIT")
-        app06_authority(api, q, write=True)
-        app06_stage_ref(api, q, repo)
-        remote = get(api, repo, "/git/refs", method="POST",
-                     data={"ref": "refs/heads/" + APP06_HOLD_REF, "sha": hold})
-        need(remote.get("object", {}).get("sha") == hold, "APP06_HOLD_CREATED_REF")
-    else:
-        hold = existing.get("object", {}).get("sha")
-        need(match(HEX, hold), "APP06_HOLD_EXISTING_REF")
+        created = get(api, repo, "/git/refs", method="POST",
+                      data={"ref": "refs/heads/" + APP06_HOLD_REF, "sha": APP06_SOURCE})
+        need(created.get("ref") == "refs/heads/" + APP06_HOLD_REF and
+             created.get("object", {}).get("sha") == APP06_SOURCE, "APP06_COMMON_HOLD_RESERVATION")
+        existing = get(api, repo, ref)
+    need(existing.get("ref") == "refs/heads/" + APP06_HOLD_REF and
+         existing.get("object", {}).get("type") == "commit", "APP06_COMMON_HOLD_REF")
+    hold = existing["object"]["sha"]
+    need(match(HEX, hold), "APP06_HOLD_EXISTING_REF")
+    if hold == APP06_SOURCE:
+        result = common.retain(ReadOnly(), os.environ["GH_TOKEN"], root,
+            project="APP06", version="0.1.20", source=APP06_SOURCE, tree=APP06_TREE,
+            main=main, originals=members, receipt=receipt, revalidate_admission=revalidate)
+        need(result.get("ref") == "refs/heads/" + APP06_HOLD_REF and
+             result.get("source") == APP06_SOURCE and result.get("tree") == APP06_TREE and
+             match(HEX, result.get("hold")) and match(HEX, result.get("hold_tree")), "APP06_COMMON_HOLD_RESULT")
+        hold = result["hold"]
+        print("SHARED_PUBLISHER_APP06_COMMON_HOLD=PASS;COMMIT=" + hold, flush=True)
+    # Existing non-source refs are not overwritten. The independent readback
+    # must prove exact parent, complete member set and every original byte.
     write_private(root / "hold.json", json.dumps({"request": q, "hold": hold}).encode())
-
 
 def app06_hold_readback(api, q, root):
     members = app06_staged_originals(q, root)
@@ -1848,12 +1931,16 @@ def app06_hold_readback(api, q, root):
          commit.get("sha") == hold and match(HEX, tree) and
          [p.get("sha") for p in commit.get("parents", [])] == [APP06_SOURCE], "APP06_HOLD_REMOTE_COMMIT")
     old, new = tree_inventory(api, repo, APP06_TREE), tree_inventory(api, repo, tree)
-    paths = {"release-inputs/v0.1.20/" + n for n in members}
-    need({k for k in old.keys() | new.keys() if old.get(k) != new.get(k)} == paths and not paths.intersection(old),
+    from scripts import shared_private_hold as common
+    receipt = {n: {"bytes": len(raw), "sha256": sha(raw), "blob": blob(raw)} for n, raw in members.items()}
+    encoded, _ = common.original_members("APP06", "0.1.20", APP06_SOURCE, APP06_TREE, members, receipt)
+    paths = set(encoded)
+    need({k for k in old.keys() | new.keys() if old.get(k) != new.get(k)} == paths and not paths.intersection(old)
+         and all(new.get(path) == ("blob", "100644", blob(raw), len(raw)) for path, raw in encoded.items()),
          "APP06_HOLD_REMOTE_DIFF")
     for n, data in sorted(members.items()):
         spec = {"path": "release-inputs/v0.1.20/" + n, "bytes": len(data), "sha256": sha(data), "blob": blob(data)}
-        need(read_blob(api, repo, tree, spec) == data, "APP06_HOLD_REMOTE_BYTES")
+        need(read_blob(api, repo, tree, spec, {"project": "APP06", "version": "0.1.20"}) == data, "APP06_HOLD_REMOTE_BYTES")
         print("SHARED_PUBLISHER_APP06_HOLD_ASSET=PASS;NAME=" + n + ";BLOB=" + spec["blob"] +
               ";BYTES=" + str(spec["bytes"]) + ";SHA256=" + spec["sha256"])
     print("SHARED_PUBLISHER_APP06_HOLD=PASS;COMMIT=" + hold + ";TREE=" + tree)
