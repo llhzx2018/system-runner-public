@@ -2307,7 +2307,7 @@ def app03_live_inspect(root,req):
     print("APP03_LIVE_HTTP_UNMODIFIED_FULL=PASS",flush=True)
 
 def app03_live_http(root,req):
-    import contextlib,html,http.cookiejar,socket,sqlite3,time,urllib.error,urllib.parse,urllib.request
+    import contextlib,html,http.cookiejar,shutil,socket,sqlite3,time,urllib.error,urllib.parse,urllib.request
     app03_live_request(req)
     need(shared.load(shared.local_file(root,"app03-live-inspected.json"))==req,"APP03_LIVE_INSPECT_REQUIRED")
     need(app03_live_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"app03-live-channel.json"),"APP03_LIVE_CHANNEL_DRIFT")
