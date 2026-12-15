@@ -922,7 +922,8 @@ class App06HoldTests(unittest.TestCase):
         return ["VF_NATIVE_SOURCE="+p.APP06_SOURCE, "VF_NATIVE_TREE="+p.APP06_TREE,
                 "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=123;NO_REBUILD",
                 "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
-                "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"] + [
+                "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS",
+                "P08_V020_HANDOFF=PASS;RUN=123;BYTES=100;SHA256="+"a"*64] + [
                 "P08_V020_"+engine+"_"+mode+"=PASS" for engine in ("SQLITE","MYSQL","MARIADB")
                 for mode in ("NORMAL","FAULT","KILL")] + [
                 "P08_V020_RETAINED_ASSET=PASS;NAME="+n+";BYTES=123;SHA256="+"b"*64
@@ -935,6 +936,13 @@ class App06HoldTests(unittest.TestCase):
         q=self.request(); rows=self.proof_lines()
         self.assertEqual(p.app06_log_proof(self.logs(rows), q, "success"),
                          {n: {"bytes": 123, "sha256": "b"*64} for n in p.APP06_PACKAGES})
+        handoff=next(row for row in rows if row.startswith("P08_V020_HANDOFF="))
+        for invalid in ([row for row in rows if row!=handoff], rows+[handoff],
+                        [row.replace(";RUN=123;",";RUN=124;") if row==handoff else row for row in rows],
+                        [row.replace(";BYTES=100;",";BYTES=101;") if row==handoff else row for row in rows],
+                        [row.replace("a"*64,"f"*64) if row==handoff else row for row in rows]):
+            with self.assertRaisesRegex(ValueError,"APP06_HOLD_ENVELOPE_WITNESS"):
+                p.app06_log_proof(self.logs(invalid),q,"success")
         quota="##[error]Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts."
         p.app06_log_proof(self.logs(rows+[quota]), q, "failure")
         for bad, outcome in ((rows[1:], "success"), (rows+["VF_NATIVE_TREE="+H], "success"),
