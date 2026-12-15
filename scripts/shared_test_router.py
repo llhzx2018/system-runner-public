@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 SCHEMA = "vf-shared-test-job/v1"
-PROJECTS = {"P11", "P12", "P07", "P08", "S01", "GOV01", "DEV02", "P04"}
+PROJECTS = {"P11", "P12", "P07", "P08", "S01", "GOV01", "DEV02", "P04", "DEV01"}
 KINDS = {"lint", "unit", "build", "integration", "install_restore"}
 PRIVACY = {"PUBLIC_SAFE", "PRIVATE_SOURCE", "PRIVATE_EVIDENCE"}
 PROFILES = {"light", "normal", "heavy"}
@@ -76,6 +76,12 @@ def validate(job: object) -> dict:
                 or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"
                 or job["allow_public_ephemeral"] is not False):
             raise InvalidTask("P04_SOURCE_STRUCTURE_SCOPE")
+    if job["project"] == "DEV01" or job["test_id"] == "dev01-page-review":
+        if (job["project"] != "DEV01" or source["repo"] != "llhzx2018/dev-ui"
+                or source["tree_sha"] is None or job["test_id"] != "dev01-page-review"
+                or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "normal"
+                or job["kind"] != "build" or job["timeout_seconds"] > 1100):
+            raise InvalidTask("DEV01_PAGE_REVIEW_SCOPE")
     return job
 
 
