@@ -22,7 +22,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check PyYAML==6.0.2
       - name: Check Pages reserved environment and entire workflow estate
         run: |
-          python -B -m unittest tests.test_pages_preflight tests.test_pages_readonly_target tests.test_pages_release_admission tests.test_pages_runtime tests.test_pages_fixed_control tests.test_pages_fixed_hourly tests.test_shared_private_publisher -v
+          python -B -m unittest tests.test_pages_preflight tests.test_pages_readonly_target tests.test_pages_release_admission tests.test_pages_runtime tests.test_pages_fixed_control tests.test_pages_fixed_hourly tests.test_shared_private_publisher tests.test_shared_private_hold -v
           python -B scripts/check_pages_preflight.py
           cd ops/pages/wrangler
           echo 'b30d72cab5a7c02edfacb109fde42b9a487c1b1b262df81f2acd8c9320961b29  package.json' | sha256sum -c -
