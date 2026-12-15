@@ -35,6 +35,35 @@ def admit(e):
 
 
 class TestOwnerCommentGateway(unittest.TestCase):
+
+    def test_dev01_page_review_is_fixed_normal_synthetic_scope(self):
+        from shared_test_comment_request import dev01_page_changes, dev01_review_metadata
+        job = request()
+        job.update(project="DEV01", test_id="dev01-page-review", kind="build",
+                   profile="normal", timeout_seconds=1000)
+        job["source"]["repo"] = "llhzx2018/dev-ui"
+        self.assertEqual(admit(event(job))["test_id"], "dev01-page-review")
+        for changes in ({"kind": "unit"}, {"privacy": "PRIVATE_EVIDENCE"}, {"profile": "heavy"},
+                        {"profile": "light"}, {"test_id": "git-integrity"}, {"project": "DEV02"},
+                        {"timeout_seconds": 1200}, {"allow_public_ephemeral": True}):
+            with self.assertRaises(InvalidTask):
+                admit(event(dict(job, **changes)))
+        bad = copy.deepcopy(job)
+        bad["source"]["repo"] = "llhzx2018/dev-wordpress"
+        with self.assertRaises(InvalidTask):
+            admit(event(bad))
+        self.assertEqual(dev01_page_changes(b"M\0src/templates/SettingsTemplate.vue\0M\0scripts/verifyConsumer.mjs\0"),
+                         ["src/templates/SettingsTemplate.vue", "scripts/verifyConsumer.mjs"])
+        for raw in (b"A\0src/templates/SettingsTemplate.vue\0", b"D\0src/templates/SettingsTemplate.vue\0",
+                    b"M\0package-lock.json\0", b"M\0.github/workflows/ci.yml\0",
+                    b"M\0scripts/verifyConsumer.mjs\0", b"M\0src/prototypes/example.vue\0",
+                    b"M\0src/templates/SettingsTemplate.vue\0M\0src/templates/SettingsTemplate.vue\0"):
+            with self.assertRaises(InvalidTask):
+                dev01_page_changes(raw)
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/shared-test-on-demand.yml").read_text()
+        self.assertLess(workflow.index("--verify-dev01-pr"), workflow.index("Exact private source transient checkout"))
+        self.assertIn("dev01-page-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev01-review", workflow)
+        self.assertIn("vf-dev01-page-review.json", workflow)
     def test_valid_owner_comment_exact_source_and_safe_metadata(self):
         got = admit(event())
         self.assertEqual(got["repo"], "vf-doc")
