@@ -128,6 +128,9 @@ def validate(body):
             profile(project)
         need(len(set(q["projects"])) == len(q["projects"]), "PROBE_DUPLICATE")
         return q
+    if q.get("action") in ("hold-preflight", "preserve") and q.get("project") == "APP06":
+        app06_hold_request(q)
+        return q
     if q.get("action") in ("hold-preflight", "preserve"):
         need(set(q) == {"action", "project", "version", "source", "tree", "gov",
                        "owning", "control", "run", "job", "stage", "bytes", "sha256"} and
@@ -1188,6 +1191,295 @@ def app07_hold_readback(api, q, root):
     print("VF_STABLE_PRIVATE_HOLD=PASS;COMMIT=" + hold + ";TREE=" + tree, flush=True)
 
 
+
+# APP06 v020: one closed product/source/control scope, no general write profile.
+APP06_SOURCE = "222e6fbb1acbad0be5980fb2795e459974ef4c88"
+APP06_TREE = "a24ae96880a5ceac62aac686d8a804a283d7b359"
+APP06_CONTROL = "275ab945cb82187f3b3e723478b652c9035a298f"
+APP06_CONTROL_TREE = "8a380a2ea4a63f5b0eaaead7a8b52135dd402a77"
+APP06_OWNING = "5dda66b28babd31436b06d0e4a1bc287c0a34782"
+APP06_HEAVY_BLOB = "76062683954dc448888859ac7673c82b51057c2c"
+APP06_HOLD_REF = "app06-v0.1.20-original-artifact-hold"
+APP06_ENVELOPE = "APP06-ORIGINAL-HANDOFF.zip"
+APP06_LIMIT = 25 * 1024 * 1024
+APP06_PREDECESSOR = "adedf9b67b76add98dee39b66879f12b245e10bd"
+APP06_ISSUED_FULL = "1f8bbee2421723e4e8e88a970e22b2e727a82ff07950de80c5e6eacf0304da17"
+APP06_ISSUED_MANIFEST = "13e93fb193e263d92ca5457018d90f5741c572ea1faa92aa3da25f45041b23cf"
+APP06_PACKAGES = frozenset({"VF_AdOps_V0.1.20_FULL.zip", "VF_AdOps_V0.1.20_UPDATE.zip"})
+APP06_RECEIPTS = frozenset({"package-receipt.json", "machine-receipt.json"})
+APP06_ARTIFACT_STEP = "Preserve private clean FULL and synthetic UI evidence before existing cleanup"
+APP06_REQUIRED_STEPS = frozenset({
+    "Trusted Owner event and exact request identity",
+    "Verify live same-repository Owner PR identity",
+    "Create only admitted run-owned workspace",
+    "Exact native Git checkout (no external Action download)",
+    "Recover exact issued v0.1.19 FULL for v0.1.20 Bootstrap acceptance",
+    "Existing FIFO physical lock capacity and real isolated DB",
+    "Always erase only admitted checkout",
+})
+
+
+def app06_hold_request(q):
+    need(set(q) == {"action", "project", "version", "source", "tree", "gov",
+                    "owning", "control", "run", "job", "stage", "bytes", "sha256"} and
+         (q["action"], q["project"], q["version"], q["source"], q["tree"], q["owning"]) ==
+         ("preserve", "APP06", "0.1.20", APP06_SOURCE, APP06_TREE, APP06_OWNING) and
+         all(match(HEX, q[k]) for k in ("gov", "control", "stage")) and
+         all(pos(q[k]) for k in ("run", "job", "bytes")) and
+         q["bytes"] <= APP06_LIMIT and match(DIGEST, q["sha256"]), "APP06_HOLD_REQUEST")
+
+
+def app06_ancestor(api, repo, original, descendant):
+    row = get(api, repo, "/compare/" + original + "..." + descendant)
+    need(row.get("status") in ("identical", "ahead") and row.get("behind_by") == 0 and
+         row.get("merge_base_commit", {}).get("sha") == original,
+         "APP06_HOLD_ANCESTRY")
+
+
+def app06_authority(api, q, write=False):
+    app06_hold_request(q)
+    if not write:
+        registry_scope(gov_registry(api, q["gov"]), "APP06")
+    repo = scope(api, "APP06", write=write)
+    commit_tree(api, repo, APP06_SOURCE, APP06_TREE)
+    commit_tree(api, repo, APP06_CONTROL, APP06_CONTROL_TREE)
+    need(text_at(api, repo, APP06_TREE, "VERSION")[0].strip() == "0.1.20" and
+         text_at(api, repo, APP06_TREE, "docs/authority/CURRENT.md")[1] == APP06_OWNING,
+         "APP06_HOLD_IDENTITY")
+    for number, source in ((256, APP06_SOURCE), (258, APP06_CONTROL)):
+        pr = get(api, repo, "/pulls/" + str(number))
+        need(pr.get("number") == number and owner(pr.get("user", {})) and
+             pr.get("head", {}).get("sha") == source and pr.get("base", {}).get("ref") == "main" and
+             all(pr.get(k, {}).get("repo", {}).get("id") == profile("APP06")[1] and
+                 pr.get(k, {}).get("repo", {}).get("full_name") == repo for k in ("head", "base")),
+             "APP06_HOLD_PR")
+        if number == 258:
+            need(pr.get("state") == "closed" and pr.get("merged") is True and
+                 match(HEX, pr.get("merge_commit_sha")), "APP06_HOLD_CONTROL_NOT_ADOPTED")
+        else:
+            need(pr.get("state") == "open" or
+                 (pr.get("state") == "closed" and pr.get("merged") is True), "APP06_HOLD_PRODUCT_PR")
+    main = get(api, repo, "/git/ref/heads/main").get("object", {}).get("sha")
+    need(match(HEX, main), "APP06_HOLD_MAIN")
+    app06_ancestor(api, repo, APP06_CONTROL, main)
+    return repo
+
+
+def app06_log_proof(raw, q, outcome):
+    need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "APP06_HOLD_LOG_SIZE")
+    lines = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        m = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
+        if m:
+            lines.append(m.group(1))
+    required = {"VF_NATIVE_SOURCE=" + APP06_SOURCE, "VF_NATIVE_TREE=" + APP06_TREE,
+                "P08_V020_LOCAL_ORIGINAL_PAIR_RETAINED=PASS;RUN=" + str(q["run"]) + ";NO_REBUILD",
+                "P08_V020_PRIVATE_WORK_CLEANUP=PASS", "P08_V020_NATIVE_HTTP_AND_RECOVERY=PASS",
+                "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"}
+    required |= {"P08_V020_" + engine + "_" + mode + "=PASS"
+                 for engine in ("SQLITE", "MYSQL", "MARIADB") for mode in ("NORMAL", "FAULT", "KILL")}
+    need(required <= set(lines) and
+         [x for x in lines if x.startswith("VF_NATIVE_SOURCE=")] == ["VF_NATIVE_SOURCE=" + APP06_SOURCE] and
+         [x for x in lines if x.startswith("VF_NATIVE_TREE=")] == ["VF_NATIVE_TREE=" + APP06_TREE],
+         "APP06_HOLD_MACHINE_MARKERS")
+    errors = [x for x in lines if x.startswith("##[error]")]
+    quota = "##[error]Failed to CreateArtifact: Artifact storage quota has been hit."
+    if outcome == "failure":
+        need(any(x.startswith(quota) for x in errors) and
+             all(x.startswith(quota) or x == "##[error]Process completed with exit code 1." for x in errors),
+             "APP06_HOLD_NOT_PROVEN_QUOTA_ONLY")
+    else:
+        need(outcome == "success" and not errors, "APP06_HOLD_MACHINE_OUTCOME")
+
+
+def app06_run_proof(api, q, repo):
+    path = "/actions/runs/" + str(q["run"])
+    run = get(api, repo, path)
+    outcome = run.get("conclusion")
+    head = run.get("head_sha")
+    need(run.get("id") == q["run"] and run.get("repository", {}).get("id") == profile("APP06")[1] and
+         run.get("head_branch") == "main" and run.get("workflow_id") == 431068735 and
+         run.get("status") == "completed" and run.get("run_attempt") == 1 and
+         outcome in ("success", "failure") and run.get("event") == "issue_comment" and
+         run.get("path", "").split("@")[0] == APP07_WORKFLOW and match(HEX, head) and
+         owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})), "APP06_HOLD_RUN")
+    app06_ancestor(api, repo, APP06_CONTROL, head)
+    main = get(api, repo, "/git/ref/heads/main").get("object", {}).get("sha")
+    need(match(HEX, main), "APP06_HOLD_MAIN")
+    app06_ancestor(api, repo, head, main)
+    commit = get(api, repo, "/git/commits/" + head)
+    tree = commit.get("tree", {}).get("sha")
+    need(commit.get("sha") == head and match(HEX, tree) and
+         tree_entry(api, repo, tree, APP07_WORKFLOW).get("sha") == APP06_HEAVY_BLOB,
+         "APP06_HOLD_CONTROL_DRIFT")
+    jobs = get(api, repo, path + "/attempts/1/jobs?per_page=100")
+    need(jobs.get("total_count") == len(jobs.get("jobs", [])) == 1, "APP06_HOLD_JOB_INVENTORY")
+    job = jobs["jobs"][0]
+    steps = job.get("steps", [])
+    status = {s.get("name"): s.get("conclusion") for s in steps}
+    need(job.get("id") == q["job"] and job.get("run_id") == q["run"] and
+         job.get("runner_name") == "VF-P08-HyperV" and job.get("conclusion") == outcome and
+         len(status) == len(steps) and all(status.get(x) == "success" for x in APP06_REQUIRED_STEPS),
+         "APP06_HOLD_JOB")
+    need(status.get(APP06_ARTIFACT_STEP) == outcome and
+         all(v in ("success", "skipped") or (k == APP06_ARTIFACT_STEP and v == "failure")
+             for k, v in status.items()), "APP06_HOLD_ARTIFACT_ONLY")
+    app06_log_proof(get(api, repo, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q, outcome)
+
+
+def app06_stage_ref(api, q, repo):
+    branch = "app06-v020-sys03-stage-" + str(q["run"])
+    ref = get(api, repo, "/git/ref/heads/" + branch)
+    need(ref.get("ref") == "refs/heads/" + branch and ref.get("object", {}).get("sha") == q["stage"],
+         "APP06_HOLD_STAGE_REF")
+    commit = get(api, repo, "/git/commits/" + q["stage"])
+    tree = commit.get("tree", {}).get("sha")
+    need(commit.get("sha") == q["stage"] and match(HEX, tree) and
+         [p.get("sha") for p in commit.get("parents", [])] == [APP06_SOURCE], "APP06_HOLD_STAGE_PARENT")
+    before = tree_inventory(api, repo, APP06_TREE)
+    after = tree_inventory(api, repo, tree)
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    entry = after.get(APP06_ENVELOPE)
+    need(changed == {APP06_ENVELOPE} and APP06_ENVELOPE not in before and entry is not None and
+         entry[:2] == ("blob", "100644") and entry[3] == q["bytes"], "APP06_HOLD_STAGE_DIFF")
+    return {"sha": entry[2], "size": entry[3]}
+
+
+def app06_release_members(q, original):
+    need(set(original) == APP06_PACKAGES | APP06_RECEIPTS, "APP06_HOLD_MEMBERS")
+    for name in APP06_RECEIPTS:
+        need(0 < len(original[name]) <= 65536, "APP06_HOLD_RECEIPT_SIZE")
+    package = load(original["package-receipt.json"])
+    hashes = {name: {"bytes": len(original[name]), "sha256": sha(original[name])}
+              for name in APP06_PACKAGES}
+    need(package == {"source": APP06_SOURCE, "tree": APP06_TREE, "version": "0.1.20",
+                     "issued_full_sha256": APP06_ISSUED_FULL, "issued_manifest_sha256": APP06_ISSUED_MANIFEST,
+                     "assets": hashes}, "APP06_HOLD_PACKAGE_RECEIPT")
+    machine = load(original["machine-receipt.json"])
+    need(machine == {"repository": profile("APP06")[0], "repository_id": profile("APP06")[1],
+                     "run_id": str(q["run"]), "source": APP06_SOURCE, "tree": APP06_TREE,
+                     "version": "0.1.20", "assets": hashes, "status": "HTTP_AND_RECOVERY_PASS"},
+         "APP06_HOLD_MACHINE_RECEIPT")
+    for name in APP06_PACKAGES:
+        with zipfile.ZipFile(io.BytesIO(original[name])) as archive:
+            entries = archive.infolist()
+            need(0 < len(entries) <= 25001 and len({x.filename for x in entries}) == len(entries) and
+                 sum(x.file_size for x in entries) <= MAX_TOTAL and all(
+                     not x.is_dir() and not (x.flag_bits & 1) and (x.external_attr >> 28) in (0, 8) and
+                     "\\" not in x.filename and all(k not in ("", ".", "..") for k in x.filename.split("/"))
+                     for x in entries) and archive.testzip() is None, "APP06_HOLD_INNER_ZIP")
+            full = name.endswith("_FULL.zip")
+            manifest_name = "FULL_MANIFEST.json" if full else "ATOMIC_MANIFEST.json"
+            need(manifest_name in archive.namelist() and archive.getinfo(manifest_name).file_size <= 2 * 1024 * 1024,
+                 "APP06_HOLD_MANIFEST")
+            m = load(archive.read(manifest_name))
+            need(m.get("project_id") == "P08" and m.get("repository") == "llhzx2018/vf-adops" and
+                 m.get("target_version") == "0.1.20", "APP06_HOLD_MANIFEST")
+            if full:
+                need(m.get("type") == "CLEAN_FULL_ONLY" and m.get("source_sha") == APP06_SOURCE and
+                     m.get("data_included") is False and m.get("owner_setup_completed") is False,
+                     "APP06_HOLD_FULL")
+            else:
+                need(m.get("type") == "P08_ATOMIC_CODE_ONLY_V1" and m.get("source_version") == "0.1.19" and
+                     m.get("source_sha") == APP06_PREDECESSOR and m.get("source_full_manifest_sha256") == APP06_ISSUED_MANIFEST and
+                     m.get("target_sha") == APP06_SOURCE and m.get("schema_changes") is False,
+                     "APP06_HOLD_UPDATE")
+    members = {name: original[name] for name in APP06_PACKAGES}
+    members["RELEASE_PROVENANCE.json"] = (json.dumps({
+        "status": "QUALIFIED_ORIGINAL_PREPUBLICATION_NOT_ISSUED",
+        "canonical_project": "APP06", "project": "P08", "source_sha": APP06_SOURCE,
+        "tree_sha": APP06_TREE, "version": "0.1.20", "run": q["run"], "job": q["job"],
+        "stage": q["stage"], "package_receipt": package, "machine_receipt": machine,
+        "assets": hashes, "formal_release": False, "production_authorized": False,
+    }, sort_keys=True) + "\n").encode()
+    members["SHA256SUMS"] = "".join(hashes[n]["sha256"] + "  " + n + "\n" for n in sorted(hashes)).encode()
+    members["RELEASE_NOTES.md"] = ("# VF AdOps v0.1.20\n\n"
+        "Permanent repository identity transition; retained original FULL and UPDATE from the qualified "
+        "v0.1.19 Bootstrap and isolated HTTP three-database recovery acceptance.\n\n"
+        "Prepublication originals only. Formal Release, channel activation and Production are separate.\n").encode()
+    need(set(members) == names("APP06", "0.1.20"), "APP06_HOLD_RELEASE_MEMBERS")
+    return members
+
+
+def app06_stage_hold(api, q, root):
+    repo = app06_authority(api, q)
+    app06_run_proof(api, q, repo)
+    raw = blob_data(api, repo, app06_stage_ref(api, q, repo))
+    need(len(raw) == q["bytes"] and sha(raw) == q["sha256"], "APP06_HOLD_STAGE_BYTES")
+    original = app07_archive_members(raw, APP06_PACKAGES | APP06_RECEIPTS)
+    members = app06_release_members(q, original)
+    for name, data in {**members, **{n: original[n] for n in APP06_RECEIPTS}}.items():
+        write_private(root / name, data)
+    write_private(root / "transport.json", json.dumps({"request": q,
+        "members": {n: {"bytes": len(v), "sha256": sha(v), "blob": blob(v)}
+                    for n, v in members.items()}}, sort_keys=True).encode())
+    print("SHARED_PUBLISHER_APP06_TRANSPORT=PASS;STAGE=" + q["stage"])
+
+
+def app06_staged_originals(q, root):
+    members = app06_release_members(q, {n: local_file(root, n) for n in APP06_PACKAGES | APP06_RECEIPTS})
+    mark = load(local_file(root, "transport.json"))
+    need(mark == {"request": q, "members": {n: {"bytes": len(v), "sha256": sha(v), "blob": blob(v)}
+                                          for n, v in members.items()}} and
+         all(local_file(root, n) == v for n, v in members.items()), "APP06_HOLD_STAGED_BYTES")
+    return members
+
+
+def app06_hold_write(api, q, root):
+    members = app06_staged_originals(q, root)
+    repo = app06_authority(api, q, write=True)
+    app06_stage_ref(api, q, repo)
+    ref = "/git/ref/heads/" + APP06_HOLD_REF
+    existing = get(api, repo, ref, missing=True)
+    if existing is None:
+        entries = []
+        for n, data in sorted(members.items()):
+            created = get(api, repo, "/git/blobs", method="POST",
+                          data={"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"})
+            need(created.get("sha") == blob(data), "APP06_HOLD_CREATED_BLOB")
+            entries.append({"path": "release-inputs/v0.1.20/" + n, "mode": "100644", "type": "blob", "sha": blob(data)})
+        tree = get(api, repo, "/git/trees", method="POST", data={"base_tree": APP06_TREE, "tree": entries})
+        need(match(HEX, tree.get("sha")), "APP06_HOLD_CREATED_TREE")
+        created = get(api, repo, "/git/commits", method="POST", data={
+            "message": "hold: APP06 v0.1.20 qualified originals from stage " + q["stage"],
+            "tree": tree["sha"], "parents": [APP06_SOURCE]})
+        hold = created.get("sha")
+        need(match(HEX, hold), "APP06_HOLD_CREATED_COMMIT")
+        app06_authority(api, q, write=True)
+        app06_stage_ref(api, q, repo)
+        remote = get(api, repo, "/git/refs", method="POST",
+                     data={"ref": "refs/heads/" + APP06_HOLD_REF, "sha": hold})
+        need(remote.get("object", {}).get("sha") == hold, "APP06_HOLD_CREATED_REF")
+    else:
+        hold = existing.get("object", {}).get("sha")
+        need(match(HEX, hold), "APP06_HOLD_EXISTING_REF")
+    write_private(root / "hold.json", json.dumps({"request": q, "hold": hold}).encode())
+
+
+def app06_hold_readback(api, q, root):
+    members = app06_staged_originals(q, root)
+    repo = app06_authority(api, q)
+    marker = load(local_file(root, "hold.json"))
+    hold = marker.get("hold")
+    need(marker.get("request") == q and match(HEX, hold), "APP06_HOLD_MARKER")
+    ref = get(api, repo, "/git/ref/heads/" + APP06_HOLD_REF)
+    commit = get(api, repo, "/git/commits/" + hold)
+    tree = commit.get("tree", {}).get("sha")
+    need(ref.get("ref") == "refs/heads/" + APP06_HOLD_REF and ref.get("object", {}).get("sha") == hold and
+         commit.get("sha") == hold and match(HEX, tree) and
+         [p.get("sha") for p in commit.get("parents", [])] == [APP06_SOURCE], "APP06_HOLD_REMOTE_COMMIT")
+    old, new = tree_inventory(api, repo, APP06_TREE), tree_inventory(api, repo, tree)
+    paths = {"release-inputs/v0.1.20/" + n for n in members}
+    need({k for k in old.keys() | new.keys() if old.get(k) != new.get(k)} == paths and not paths.intersection(old),
+         "APP06_HOLD_REMOTE_DIFF")
+    for n, data in sorted(members.items()):
+        spec = {"path": "release-inputs/v0.1.20/" + n, "bytes": len(data), "sha256": sha(data), "blob": blob(data)}
+        need(read_blob(api, repo, tree, spec) == data, "APP06_HOLD_REMOTE_BYTES")
+        print("SHARED_PUBLISHER_APP06_HOLD_ASSET=PASS;NAME=" + n + ";BLOB=" + spec["blob"] +
+              ";BYTES=" + str(spec["bytes"]) + ";SHA256=" + spec["sha256"])
+    print("SHARED_PUBLISHER_APP06_HOLD=PASS;COMMIT=" + hold + ";TREE=" + tree)
+
+
 def cli(phase):
     os.umask(0o077)
     q, c, number = context(load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()), os.environ)
@@ -1221,6 +1513,22 @@ def cli(phase):
                 print("SHARED_PUBLISHER_SCOPE_PROBE=PASS;MUTATIONS=0")
             else:
                 raise ValueError("PROBE_PHASE")
+            return
+        if q["action"] == "preserve" and q["project"] == "APP06":
+            if phase == "hold-stage":
+                app06_stage_hold(ReadOnly(), q, root)
+            elif phase == "hold-recheck":
+                live_admit(ReadOnly(), q, c, number)
+                app06_staged_originals(q, root)
+                write_private(root / "hold-authorized.json", json.dumps(mark).encode())
+            elif phase == "hold-write":
+                need(load(local_file(root, "hold-authorized.json")) == mark, "APP06_HOLD_FINAL_ADMISSION")
+                app06_hold_write(api, q, root)
+            elif phase == "hold-readback":
+                app06_hold_readback(ReadOnly(), q, root)
+            else:
+                raise ValueError("APP06_HOLD_PHASE")
+            print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
         if q["action"] in ("hold-preflight", "preserve"):
             if phase == "hold-stage":
