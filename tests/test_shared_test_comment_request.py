@@ -105,6 +105,61 @@ class TestOwnerCommentGateway(unittest.TestCase):
         with self.assertRaises(InvalidTask):
             admit(bad)
 
+    def test_app03_control_review_uses_existing_read_only_route(self):
+        j=request()
+        j.update(project="P04",test_id="p04-control-review",kind="lint",timeout_seconds=600)
+        j["source"]=dict(repo="llhzx2018/app-cloud",sha="a"*40,tree_sha="b"*40)
+        e=event(j)
+        e["comment"].update(author_association="OWNER",created_at="2026-12-15T00:00:00Z",updated_at="2026-12-15T00:00:00Z")
+        e["comment"]["user"]["id"]=211045687
+        e["sender"]={"id":211045687}
+        self.assertEqual(admit(e)["test_id"],"p04-control-review")
+        for changes in (dict(profile="heavy"),dict(kind="build"),dict(privacy="PRIVATE_SOURCE"),
+                        dict(timeout_seconds=601),dict(project="DEV02"),dict(allow_public_ephemeral=True)):
+            bad=copy.deepcopy(e)
+            bad["comment"]["body"]=PREFIX+json.dumps(dict(j,**changes))
+            with self.assertRaises(InvalidTask):admit(bad)
+        bad=copy.deepcopy(e);bad["comment"]["updated_at"]="edited"
+        with self.assertRaises(InvalidTask):admit(bad)
+        flow=(Path(__file__).resolve().parents[1]/".github/workflows/shared-test-on-demand.yml").read_text()
+        self.assertLess(flow.index("--verify-p04-control"),flow.index("Exact private source transient checkout"))
+        self.assertIn("p04-control-review) python3 -B ../scripts/shared_test_comment_request.py --run-p04-control",flow)
+        self.assertIn("vf-p04-control-review.json",flow)
+        self.assertIn("persist-credentials: false",flow)
+
+    def test_app03_control_metadata_rejects_product_diff(self):
+        from p04_control_review import metadata,REPO,RID,GOV,GOV_ID,OID
+        source,tree,base,bt="a"*40,"b"*40,"c"*40,"d"*40
+        root="/repos/"+REPO;g="/repos/"+GOV
+        repo=dict(id=RID,full_name=REPO,private=True,default_branch="main")
+        pr=dict(number=88,state="open",head=dict(sha=source,repo=repo),base=dict(sha=base,ref="main",repo=repo),
+                user=dict(login=OWNER,id=OID),changed_files=1)
+        path=".github/checks/p04_native_hold.py"
+        blob=dict(path=path,sha="e"*40,type="blob",mode="100644",size=100)
+        rows={root:repo,root+"/git/ref/heads/main":dict(object=dict(sha=base)),
+              root+"/commits/"+source+"/pulls?per_page=100":[pr],root+"/pulls/88":pr,
+              root+"/git/commits/"+source:dict(sha=source,tree=dict(sha=tree)),
+              root+"/git/commits/"+base:dict(sha=base,tree=dict(sha=bt)),
+              root+"/compare/"+base+"..."+source+"?per_page=1":dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=base)),
+              root+"/git/trees/"+bt+"?recursive=1":dict(sha=bt,truncated=False,tree=[]),
+              root+"/git/trees/"+tree+"?recursive=1":dict(sha=tree,truncated=False,tree=[blob]),
+              root+"/pulls/88/files?per_page=100":[dict(filename=path,status="added",sha=blob["sha"])],
+              g:dict(id=GOV_ID,full_name=GOV,private=True,default_branch="main"),
+              g+"/git/ref/heads/main":dict(object=dict(sha="f"*40))}
+        def fetch(method,path):
+            self.assertEqual(method,"GET")
+            return rows[path]
+        self.assertEqual(metadata(fetch,source,tree)["paths"],[path])
+        for key,field,value in ((root+"/pulls/88","user",dict(login=OWNER,id=1)),
+                                 (root+"/git/trees/"+tree+"?recursive=1","truncated",True),
+                                 (root+"/git/trees/"+tree+"?recursive=1","tree",[dict(blob,path="VERSION")]),
+                                 (root+"/git/trees/"+tree+"?recursive=1","tree",[dict(blob,mode="120000")])):
+            original=rows[key][field]
+            rows[key][field]=value
+            try:
+                with self.assertRaises(ValueError):metadata(fetch,source,tree)
+            finally:rows[key][field]=original
+
     def test_p04_structure_metadata_exact(self):
         from shared_test_comment_request import (p04_structure_metadata, P04_SOURCE, P04_TREE, P04_REPO,
             P04_ID, P04_MAIN, P04_GOV, GOV_REPO, GOV_REPO_ID, P04_BASE)

@@ -24,7 +24,7 @@ OWNER = "llhzx2018"
 CONTROL_PR = 4475
 PREFIX = "VFTEST_REQUEST_V1\n"
 MAX_BODY_BYTES = 3000
-TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "dev01-page-review"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "p04-control-review", "dev01-page-review"}
 PROJECT_REPOS = {
     "P11": {"vf-startnew"},
     "P12": {"vf-doc"},
@@ -644,6 +644,18 @@ def main() -> int:
         if sys.argv[1:] == ["--run-dev01-review"]:
             run_dev01_page_review()
             return 0
+        if sys.argv[1:] == ["--verify-p04-control"]:
+            from shared_test_actions_bridge import GithubApiHTTPS
+            from p04_control_review import metadata, review_file
+            meta = metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")), os.environ["VF_SHA"], os.environ["VF_TREE"])
+            with review_file().open("x", encoding="utf-8") as f:
+                json.dump(meta, f)
+            print("P04_CONTROL_EXACT_OWNER_PR=PASS")
+            return 0
+        if sys.argv[1:] == ["--run-p04-control"]:
+            from p04_control_review import review
+            review()
+            return 0
         if sys.argv[1:] == ["--verify-p04-structure"]:
             from shared_test_actions_bridge import GithubApiHTTPS
             meta = p04_structure_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")), os.environ["VF_SHA"], os.environ["VF_TREE"])
@@ -711,7 +723,14 @@ def main() -> int:
         print("VFTEST_OWNER_COMMENT_ADMISSION=PASS")
         print("VFTEST_COMMENT_ID=" + values["comment_id"])
         return 0
-    except (InvalidTask, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+    except (InvalidTask, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        # Only fixed internal identifiers are printed for the control-review lane.
+        if sys.argv[1:] in (["--verify-p04-control"], ["--run-p04-control"]):
+            code = str(exc)
+            if re.fullmatch(r"(?:CONTROL_[A-Z0-9_]{1,64}|GITHUB_API_[A-Z0-9_]{1,64}|GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED|UNTRUSTED_GITHUB_REDIRECT|INTEGRATION_[A-Z0-9_]{1,64}|GIT_COMMIT_TREE)", code):
+                print("P04_CONTROL_BLOCKER=" + code)
+            else:
+                print("P04_CONTROL_BLOCKER=UNCLASSIFIED")
         # Never expose the raw public comment body, a URL, or any secret.
         print("VFTEST_OWNER_COMMENT_ADMISSION=BLOCKED")
         return 2
