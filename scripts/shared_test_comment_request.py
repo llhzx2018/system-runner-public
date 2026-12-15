@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -22,7 +23,7 @@ OWNER = "llhzx2018"
 CONTROL_PR = 4475
 PREFIX = "VFTEST_REQUEST_V1\n"
 MAX_BODY_BYTES = 3000
-TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "dev01-page-review"}
 PROJECT_REPOS = {
     "P11": {"vf-startnew"},
     "P12": {"vf-doc"},
@@ -31,6 +32,7 @@ PROJECT_REPOS = {
     "S01": {"vf-tools-theme", "vf-tools-ops", "vf-tools-m3u8"},
     "GOV01": {"gov-doc"},
     "DEV02": {"dev-web"},
+    "DEV01": {"dev-ui"},
     "P04": {"app-cloud"},
 }
 
@@ -97,9 +99,11 @@ def parse_owner_comment(event: dict, *, actor: str, triggering_actor: str) -> di
     repo = job["source"]["repo"].split("/", 1)[-1]
     if repo not in PROJECT_REPOS[job["project"]]:
         raise InvalidTask("PROJECT_REPO_MISMATCH")
-    if (job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "light"
+    page_review = job["project"] == "DEV01" and job["test_id"] == "dev01-page-review"
+    if (job["privacy"] != "PUBLIC_SAFE"
+            or job["profile"] != ("normal" if page_review else "light")
             or job["allow_public_ephemeral"] is not False
-            or job["kind"] not in {"lint", "unit"}
+            or job["kind"] not in ({"build"} if page_review else {"lint", "unit"})
             or job["test_id"] not in TEST_IDS or route(job) != "PUBLIC_HOSTED"):
         raise InvalidTask("PUBLIC_SAFE_ONLY")
     if job["source"]["tree_sha"] is None:
@@ -495,8 +499,146 @@ def run_p04_structure():
     print("P04_TEST_WORKSPACE_CLEANUP=PASS", flush=True)
 
 
+
+DEV01_REPO = "llhzx2018/dev-ui"
+DEV01_REPO_ID = 1480367609
+DEV01_PAGE_FILES = {
+    "scripts/installRegistry.mjs", "scripts/verifyConsumer.mjs", "tests/consumer.test.mjs",
+    "src/components/VfDataTable.vue", "src/components/VfAppShell.vue",
+    "src/patterns/BackupRestorePattern.vue", "src/patterns/InstallUpdatePattern.vue",
+    "src/templates/DataManagementTemplate.vue", "src/templates/SettingsTemplate.vue",
+    "src/templates/SystemMaintenanceTemplate.vue",
+}
+
+
+def dev01_page_changes(raw: bytes) -> list[str]:
+    fields = raw.split(b"\0")
+    if not fields or fields.pop() != b"" or not fields or len(fields) % 2 or len(fields) > 40:
+        raise InvalidTask("DEV01_PAGE_DIFF_FORMAT")
+    paths = []
+    for status, encoded in zip(fields[::2], fields[1::2]):
+        path = encoded.decode("ascii")
+        if status != b"M" or path not in DEV01_PAGE_FILES:
+            raise InvalidTask("DEV01_PAGE_DIFF_SCOPE")
+        paths.append(path)
+    if len(set(paths)) != len(paths) or not any(p.startswith("src/") for p in paths):
+        raise InvalidTask("DEV01_PAGE_SOURCE_REQUIRED")
+    return paths
+
+
+def dev01_review_file() -> Path:
+    return Path(os.environ["RUNNER_TEMP"]) / "vf-dev01-page-review.json"
+
+
+def dev01_review_metadata(api, head: str, tree: str) -> dict:
+    meta = _owner_pr_metadata(api, head, tree, repo_name=DEV01_REPO, repo_id=DEV01_REPO_ID, prefix="DEV01")
+    commit = api("GET", "/repos/" + DEV01_REPO + "/git/commits/" + head)
+    repo = api("GET", "/repos/" + GOV_REPO)
+    main = api("GET", "/repos/" + GOV_REPO + "/git/ref/heads/main").get("object", {}).get("sha")
+    if (commit.get("sha") != head or commit.get("tree", {}).get("sha") != tree
+            or repo.get("id") != GOV_REPO_ID or repo.get("full_name") != GOV_REPO
+            or repo.get("private") is not True or repo.get("default_branch") != "main"
+            or not isinstance(main, str) or not GOV_SHA.fullmatch(main)):
+        raise InvalidTask("DEV01_SOURCE_OR_GOV_IDENTITY")
+    return {"base": meta["base"], "head": head, "tree": tree, "gov_main": main}
+
+
+def run_dev01_page_review() -> None:
+    from shared_test_execution import run_trusted_phase
+
+    meta = json.loads(dev01_review_file().read_text(encoding="utf-8"))
+    if set(meta) != {"base", "head", "tree", "gov_main"} or not all(
+            isinstance(x, str) and GOV_SHA.fullmatch(x) for x in meta.values()):
+        raise InvalidTask("DEV01_SOURCE_IDENTITY")
+    root = Path.cwd()
+    base, head, tree = (meta[x] for x in ("base", "head", "tree"))
+    gov = root.parent / "transient-gov-source"
+    node, npm = shutil.which("node"), shutil.which("npm")
+    if not node or not npm:
+        raise InvalidTask("DEV01_NODE_MISSING")
+    with tempfile.TemporaryDirectory(prefix="vf-dev01-page-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+        env = {"PATH": str(Path(node).parent) + ":" + str(Path(npm).parent) + ":" + os.defpath + ":/usr/local/bin",
+               "HOME": tmp, "TMPDIR": tmp, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+               "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+               "GIT_TERMINAL_PROMPT": "0", "npm_config_cache": tmp + "/npm",
+               "npm_config_fetch_retries": "1", "npm_config_registry": "https://registry.npmjs.org/",
+               "PLAYWRIGHT_BROWSERS_PATH": tmp + "/browsers", "CI": "true"}
+
+        def git(*args, directory=root):
+            return subprocess.check_output(["git", *args], cwd=directory, env=env,
+                                           stderr=subprocess.DEVNULL, timeout=30)
+        def clean(directory=root):
+            return not git("status", "--porcelain", "--untracked-files=normal", directory=directory).strip()
+        if (git("rev-parse", "HEAD").decode().strip() != head
+                or git("rev-parse", "HEAD^{tree}").decode().strip() != tree
+                or git("rev-parse", "refs/remotes/origin/main").decode().strip() != base
+                or git("merge-base", base, head).decode().strip() != base or not clean()):
+            raise InvalidTask("DEV01_CHECKOUT_IDENTITY")
+        paths = dev01_page_changes(git("diff", "--name-status", "--no-renames", "--no-ext-diff", "-z", base, head, "--"))
+        for path in paths:
+            for commit in (base, head):
+                record = git("ls-tree", "-z", commit, "--", path)
+                if not record.startswith(b"100644 blob ") or record.count(b"\0") != 1:
+                    raise InvalidTask("DEV01_PAGE_REGULAR_FILE_REQUIRED")
+        if (not gov.is_dir() or gov.is_symlink() or not clean(gov)
+                or git("rev-parse", "HEAD", directory=gov).decode().strip() != meta["gov_main"]
+                or git("remote", "get-url", "origin", directory=gov).decode().strip() not in
+                {"https://github.com/" + GOV_REPO, "https://github.com/" + GOV_REPO + ".git"}):
+            raise InvalidTask("DEV01_GOV_AUTHORITY_IDENTITY")
+        # Candidate diff excludes dependency declarations/lock, workflow, and
+        # release controls. Use fixed commands and a credential-free process.
+        phases = [(phase, argv, 90) for phase, argv in dev02_architecture_commands(gov, base, head)]
+        phases += [
+            ("node-version", [node, "--version"], 15),
+            ("locked-dependencies", [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], 240),
+            ("registry-consumer-tests", [node, "--test", "tests/consumer.test.mjs", "tests/registry.test.mjs"], 90),
+            ("typed-build", [npm, "run", "build"], 240),
+            ("chromium", [node, "node_modules/@playwright/test/cli.js", "install", "chromium"], 120),
+            ("page-consumer-browser", [node, "scripts/verifyConsumer.mjs", "--admin-pages-only", "--admin-pages-browser"], 240),
+        ]
+        for phase, argv, timeout in phases:
+            result = run_trusted_phase(argv, cwd=root, env=env, phase=phase, timeout=timeout)
+            marker = "DEV01_" + phase.upper().replace("-", "_")
+            if not result.ok:
+                print(marker + "=FAIL;CLASS=" + result.reason, flush=True)
+                raise InvalidTask("DEV01_PAGE_TEST_FAILED")
+            if phase == "node-version":
+                ver = re.fullmatch(rb"v(\d+)\.(\d+)\.\d+\s*", result.private_output)
+                if not ver or not ((int(ver[1]) == 20 and int(ver[2]) >= 19)
+                                  or (int(ver[1]), int(ver[2])) >= (22, 12)):
+                    raise InvalidTask("DEV01_NODE_VERSION")
+            if phase == "page-consumer-browser":
+                output = result.private_output.decode("utf-8")
+                builds = [x for x in output.splitlines() if x.startswith("ADMIN_PAGE_SELECTIVE_CONSUMER_BUILD_PASS ")]
+                if (len(builds) != 1 or not re.fullmatch(
+                        r"ADMIN_PAGE_SELECTIVE_CONSUMER_BUILD_PASS assets=[1-9]\d* files=[1-9]\d* packages=[1-9]\d* source=" + head,
+                        builds[0]) or output.splitlines().count(
+                        "ADMIN_PAGE_INDEPENDENT_BROWSER_HOST_EVENTS=PASS widths=390,768,1440; actual product runtime=NOT_VERIFIED") != 1):
+                    raise InvalidTask("DEV01_PAGE_CONSUMER_EVIDENCE")
+                print(builds[0], flush=True)
+                print("DEV01_INDEPENDENT_PAGE_BROWSER=PASS widths=390,768,1440")
+            print(marker + "=PASS", flush=True)
+        if not clean() or not clean(gov):
+            raise InvalidTask("DEV01_DIRTY_CHECKOUT")
+        print("DEV01_EXACT_BASE=" + base)
+        print("DEV01_EXACT_HEAD=" + head)
+        print("DEV01_EXACT_TREE=" + tree)
+    print("DEV01_TEST_WORKSPACE_CLEANUP=PASS")
+
+
 def main() -> int:
     try:
+        if sys.argv[1:] == ["--verify-dev01-pr"]:
+            from shared_test_actions_bridge import GithubApiHTTPS
+            meta = dev01_review_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN")),
+                                         os.environ["VF_SHA"], os.environ["VF_TREE"])
+            with dev01_review_file().open("x", encoding="utf-8") as f:
+                json.dump(meta, f)
+            print("DEV01_EXACT_OWNER_PR=PASS")
+            return 0
+        if sys.argv[1:] == ["--run-dev01-review"]:
+            run_dev01_page_review()
+            return 0
         if sys.argv[1:] == ["--verify-p04-structure"]:
             from shared_test_actions_bridge import GithubApiHTTPS
             meta = p04_structure_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")), os.environ["VF_SHA"], os.environ["VF_TREE"])
