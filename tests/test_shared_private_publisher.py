@@ -334,6 +334,62 @@ class IntegratedIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"INTEGRATION_MODE_NOT_ADOPTED"):
             p.main_identity(api,p.profile("APP06")[0],q)
 
+    def dev01_dual(self):
+        q = req("DEV01", "0.8.5")
+        q.update(source=p.DEV01_V085_SOURCE, tree=p.DEV01_V085_TREE,
+                 integrated_source=p.DEV01_V085_CONTROL, integrated_tree=p.DEV01_V085_CONTROL_TREE)
+        api = IntegrationAPI(q)
+        api.after = copy.deepcopy(api.before)
+        for path, (before, after) in p.DEV01_V085_CONTROL_DIFF.items():
+            api.before.append(dict(path=path, type=before[0], mode=before[1], sha=before[2], size=before[3]))
+            api.after.append(dict(path=path, type=after[0], mode=after[1], sha=after[2], size=after[3]))
+        return q, api
+
+    def test_dev01_frozen_release_exact_control_transition(self):
+        q, api = self.dev01_dual()
+        self.assertEqual(parse(q)["source"], p.DEV01_V085_SOURCE)
+        p.main_identity(api, p.profile("DEV01")[0], q)
+
+    def test_dev01_control_transition_rejects_identity_drift(self):
+        for field, value in (("version", "0.8.6"), ("source", "9"*40), ("tree", "9"*40),
+                             ("integrated_source", "9"*40), ("integrated_tree", "9"*40)):
+            q, _ = self.dev01_dual()
+            q[field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+                p.main_identity(IntegrationAPI(q), p.profile("DEV01")[0], q)
+
+    def test_dev01_control_transition_rejects_blob_and_scope_drift(self):
+        for path in p.DEV01_V085_CONTROL_DIFF:
+            for side in ("before", "after"):
+                for field, value in (("sha", "9"*40), ("size", 1), ("mode", "100755")):
+                    q, api = self.dev01_dual()
+                    row = next(x for x in getattr(api, side) if x["path"] == path)
+                    row[field] = value
+                    with self.subTest(path=path, side=side, field=field), self.assertRaisesRegex(ValueError, "DEV01_REVIEWED_CONTROL_DRIFT"):
+                        p.main_identity(api, p.profile("DEV01")[0], q)
+        for path, reason in (("src/app.php", "INTEGRATION_DIFF_NOT_WHITELISTED"),
+                             ("VERSION", "INTEGRATION_VERSION_DRIFT"),
+                             ("docs/authority/CURRENT.md", "INTEGRATION_AUTHORITY_DRIFT")):
+            q, api = self.dev01_dual()
+            next(x for x in api.after if x["path"] == path)["sha"] = "9"*40
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                p.main_identity(api, p.profile("DEV01")[0], q)
+        q, api = self.dev01_dual()
+        api.after.append(dict(path="scripts/unreviewed.py", type="blob", mode="100644", sha="9"*40, size=2))
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_DIFF_NOT_WHITELISTED"):
+            p.main_identity(api, p.profile("DEV01")[0], q)
+
+    def test_dev01_control_transition_requires_live_ancestry_and_full_inventory(self):
+        for field, value, reason in (("status", "diverged", "ORIGINAL_SOURCE_NOT_MERGED"),
+                                    ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
+                                    ("behind_by", 1, "ORIGINAL_SOURCE_NOT_MERGED"),
+                                    ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
+                                    ("main", "9"*40, "MAIN_DRIFT")):
+            q, api = self.dev01_dual()
+            setattr(api, field, value)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                p.main_identity(api, p.profile("DEV01")[0], q)
+
     def app08_dual(self):
         q = req("APP08", "0.1.5")
         q.update(source="75bf6dc2738a96bcdbc8e01b639a5445d4a72845",
