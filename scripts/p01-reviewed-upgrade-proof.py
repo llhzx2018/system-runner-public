@@ -1970,6 +1970,263 @@ try {
     print("APP08_V015_STAGED_CHANNEL=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN",flush=True)
 
 
+APP03_V2814_CHANNEL = {
+    "source":"54a55d76881fd20b211eb847340733cf5487b84d",
+    "tree":"25aff07923ba0d80651c93a38a736ba945d09e66",
+    "integrated_source":"4a7c67bfc9de73ab61bb7c0d5db212cf4e97a48b",
+    "integrated_tree":"10e9768142ce091d43ac259c697d0b2c19f0dc32",
+    "channel_source":"5e916890b32e0ac3a9b3ad6a8bbf30dfdc63518a",
+    "channel_tree":"4821759db3166f30bc17619f44242082dc357f23",
+}
+APP03_CHANNEL_BASE="904b348e65dec6b9838791a88946eee1361ed383"
+APP03_CHANNEL_LIVE="5f079c0ca0e2597611e57f97b45293212a718927"
+APP03_CHANNEL_LIVE_TREE="198e993c554acb1367cb54006ede8b6d5bfd6f60"
+APP03_OTHER_PROJECT="projects/VF-DOC-PERMANENT.json"
+APP03_OTHER_BLOB="5e84789c2f6967856551cc5be0fd74015d0f8b99"
+APP03_CHANNEL_BLOB="f446c97c3790f19bacb161bf209b7debf287f47d"
+APP03_LEGACY_BLOB="6943d873d0ef512ad208944c38975dcfdb810809"
+APP03_CHANNEL="llhzx2018/system-updates"
+APP03_REPO="llhzx2018/app-cloud"
+APP03_UPDATE={"id":883843069,"bytes":1376333,"sha256":"299847dc37a5f6f48bacb75ab50346527ee90c3a32345b9112b8766bffab51f6"}
+APP03_FULLS={
+    "2.8.12":("9bf4500c2dea214386bc2a6dd81893cafed0947c","d74cf7b76f0e4941bbe09cd839dbf9d70a72b516",379896011,{"id":538235898,"bytes":624374,"sha256":"a8144f46c78fea31e3c2508a1e34f2d122835e4fcf66a63d50ac95f861500634"}),
+    "2.8.13":("00540ccf2ac2f3bf5d62b0dc2f91f6200246efff","3bc62842482f5b423cdb3aaca51436f397e8e428",471253847,{"id":841245334,"bytes":624960,"sha256":"597f2f90b17ad4f135540873dc535f206cda01e4049686724d5c8f77123c761d"}),
+    "2.8.14":(APP03_V2814_CHANNEL["source"],APP03_V2814_CHANNEL["tree"],482815618,{"id":883843011,"bytes":643943,"sha256":"82c4d8858c37bae7cecc1415ce34ba2f07e0e41bd79894999f654cbf39a22f74"}),
+}
+APP03_OLD_COMMON={
+    "app/Core/Update/UpdateContract.php":"f26eedfe2486469e49362e68cb69c9c0f8beffb7",
+    "app/Core/Update/UpdateSourceInterface.php":"26ff33b838e3cdae7da912dc53c9c1c39534addd",
+    "app/Core/Update/UpdateTransportInterface.php":"5e122b5f5faf0d850e124484b5b8ee55f81b4fe0",
+}
+APP03_TRANSPORT={
+    "2.8.12":dict(APP03_OLD_COMMON,**{"app/Core/Update/UpdateRepositoryClient.php":"d306d2310eba2184e79c9512888b445ce1ac5f62"}),
+    "2.8.13":dict(APP03_OLD_COMMON,**{"app/Core/Update/UpdateRepositoryClient.php":"fe818ef609b461d06d6facaaac8dad0f4c58de95"}),
+    "2.8.14":{
+        "app/Core/Update/UpdateSourceInterface.php":APP03_OLD_COMMON["app/Core/Update/UpdateSourceInterface.php"],
+        "app/Core/Update/UpdateTransportInterface.php":APP03_OLD_COMMON["app/Core/Update/UpdateTransportInterface.php"],
+        "app/Core/Update/UpdateContract.php":"561e252d313cf4a8dbe04afa2232e267560efb5a",
+        "app/Core/Update/UpdateCoreDependency.php":"4bd0a82a05b990535d0727dd4d5ff5e02c721616",
+        "app/Core/Update/PermanentUpdateRepositoryClient.php":"64ccc82a60fe08bdd296fc34bfb719c644aa9223",
+        "app/CoreUpdates/GitHubClient.php":"d68c767338417ab17e7868aba6f8d3f288ed11f7",
+        "app/CoreUpdates/RepositoryIdentity.php":"07a30f845a70a53c1b1e9b19827f925392b6c542",
+        "app/CoreUpdates/UpdateAdapter.php":"94b97a018d4266bf568e3963c8cc412b1d37d1ac",
+        "app/CoreUpdates/UpdateCore.php":"cd112977a40e9996470755b58f1fbb4cbf13c9aa",
+    },
+}
+APP03_AUDIT_FILES={
+    "scripts/check_manifest_contract.py":"bbc4dcb38c5fae9889e32d1f151633438f485159",
+    "schemas/update-manifest-v1.schema.json":"e9a251db1cd631ca561b4ce9c3e158d151b01716",
+    "schemas/wp-component-1.0.schema.json":"299743ea46dab0d98ee57c850f9662de446bb0e8",
+}
+
+def app03_request(req):
+    need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
+         and req["remote"]=="app03-v2814-channel" and req["candidate_pr"]==83
+         and req["review"]==APP03_V2814_CHANNEL,"APP03_EXACT_READ_PROFILE")
+    return req["review"]
+
+
+def app03_live_delta(old,live):
+    need({k for k in set(old)|set(live) if old.get(k)!=live.get(k)}=={APP03_OTHER_PROJECT}
+         and APP03_OTHER_PROJECT not in old
+         and live.get(APP03_OTHER_PROJECT)==("blob","100644",APP03_OTHER_BLOB,1123),
+         "APP03_LIVE_UNRELATED_CHANNEL_DELTA")
+
+
+def app03_channel_inputs(api,req):
+    q=app03_request(req)
+    shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP03")
+    repo=shared.scope(api,"APP03")
+    shared.main_identity(api,repo,dict(q,project="APP03",version="2.8.14"))
+    pr=shared.get(api,repo,"/pulls/83")
+    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
+         and pr["head"]["sha"]==q["source"] and shared.owner(pr.get("user",{}))
+         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1332742228
+         and pr["base"]["ref"]=="main","APP03_EXACT_MERGE")
+    need(shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()=="2.8.14"
+         and shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"],
+         "APP03_OWNING_CURRENT")
+    ch=APP03_CHANNEL
+    c=shared.get(api,ch)
+    need(c.get("id")==1334867234 and c.get("full_name")==ch and c.get("private") is True
+         and c.get("default_branch")=="main","APP03_CHANNEL_SCOPE")
+    shared.main_is(api,ch,APP03_CHANNEL_LIVE)
+    shared.commit_tree(api,ch,APP03_CHANNEL_LIVE,APP03_CHANNEL_LIVE_TREE)
+    pr=shared.get(api,ch,"/pulls/1019")
+    need(pr.get("state")=="open" and pr.get("draft") is True
+         and pr["base"]["sha"]==APP03_CHANNEL_BASE and shared.owner(pr.get("user",{}))
+         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1334867234
+         and pr["base"]["ref"]=="main" and pr["head"]["sha"]==q["channel_source"],"APP03_CHANNEL_DRAFT")
+    row=shared.commit_tree(api,ch,q["channel_source"],q["channel_tree"])
+    need([v["sha"] for v in row["parents"]]==[APP03_CHANNEL_BASE],"APP03_CHANNEL_PARENT")
+    base=shared.get(api,ch,"/git/commits/"+APP03_CHANNEL_BASE)["tree"]["sha"]
+    old=shared.tree_inventory(api,ch,base); new=shared.tree_inventory(api,ch,q["channel_tree"])
+    live=shared.tree_inventory(api,ch,APP03_CHANNEL_LIVE_TREE)
+    app03_live_delta(old,live)
+    path="projects/P04-PERMANENT.json"
+    need(path not in old and {k for k in set(old)|set(new) if old.get(k)!=new.get(k)}=={path},
+         "APP03_CHANNEL_DIFF")
+    need(shared.text_at(api,ch,base,"projects/P04.json")[1]==APP03_LEGACY_BLOB
+         and shared.text_at(api,ch,q["channel_tree"],"projects/P04.json")[1]==APP03_LEGACY_BLOB,
+         "APP03_LEGACY_PRESERVE")
+    raw,pin=shared.text_at(api,ch,q["channel_tree"],path)
+    need(pin==APP03_CHANNEL_BLOB and build.git_blob(raw.encode())==pin,"APP03_CHANNEL_BLOB")
+    expected={"schema_version":"1.0","project_id":"P04","component_id":"APP","enabled":True,
+        "target_version":"2.8.14","from_versions":["2.8.12","2.8.13"],
+        "update_type":"ATOMIC","schema_from":"14","schema_to":"14","minimum_php":"8.1.0",
+        "repository":repo,"release_tag":"v2.8.14","release_id":482815618,
+        "asset_id":883843069,"asset_name":"VF_Infra_V2.8.14_UPDATE.zip","asset_bytes":1376333,
+        "asset_sha256":APP03_UPDATE["sha256"],"identity_mode":"permanent-v1",
+        "channel_repository_id":1334867234,"repository_id":1332742228,
+        "release_product_commit":q["source"],"release_product_tree":q["tree"],
+        "backup_required":True,"rollback_supported":True}
+    m=shared.load(raw)
+    need(all(type(m.get(k)) is type(v) and m[k]==v for k,v in expected.items()),"APP03_CHANNEL_POLICY")
+    return raw,new
+
+
+def app03_read(root,req):
+    q=app03_request(req);api=shared.ReadOnly()
+    raw,inventory=app03_channel_inputs(api,req)
+    shared.write_private(root/"app03-channel.json",raw.encode())
+    # Exact existing SYS02 checker and complete candidate JSON inventory.
+    audit=root/"app03-contract";audit.mkdir(mode=0o700)
+    paths=set(APP03_AUDIT_FILES)|{p for p in inventory if re.fullmatch(r"projects/[A-Za-z0-9_-]+\.json",p)}
+    need(3<len(paths)<100,"APP03_AUDIT_INVENTORY")
+    for path in sorted(paths):
+        text,pin=shared.text_at(api,APP03_CHANNEL,q["channel_tree"],path)
+        data=text.encode()
+        need(len(data)<262144 and build.git_blob(data)==pin
+             and (path not in APP03_AUDIT_FILES or pin==APP03_AUDIT_FILES[path]),"APP03_AUDIT_BLOB")
+        dest=audit/path;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        shared.write_private(dest,data)
+    for version,(source,tree,rid,spec) in APP03_FULLS.items():
+        shared.tag_identity(api,APP03_REPO,"v"+version,source)
+        shared.commit_tree(api,APP03_REPO,source,tree)
+        rel=shared.get(api,APP03_REPO,"/releases/"+str(rid))
+        need(rel.get("id")==rid and rel.get("tag_name")=="v"+version
+             and rel.get("draft") is False and rel.get("prerelease") is False,"APP03_ISSUED_RELEASE")
+        name="VF_Infra_V"+version+"_FULL.zip"
+        rows=[a for a in rel.get("assets",[]) if a.get("name")==name]
+        need(len(rows)==1,"APP03_FULL_UNIQUE")
+        shared.asset_receipt(rows[0],name,spec,spec["id"])
+        if version=="2.8.14":
+            rows=[a for a in rel.get("assets",[]) if a.get("name")=="VF_Infra_V2.8.14_UPDATE.zip"]
+            need(len(rows)==1,"APP03_UPDATE_UNIQUE")
+            shared.asset_receipt(rows[0],"VF_Infra_V2.8.14_UPDATE.zip",APP03_UPDATE,APP03_UPDATE["id"])
+        shared.write_private(root/(version+"-full.zip"),shared.remote_bytes(api,APP03_REPO,spec["id"],spec))
+    print("APP03_EXACT_CHANNEL_AND_RELEASE_INPUTS=PASS;WRITES=0",flush=True)
+
+
+def app03_inspect(root,req):
+    app03_request(req)
+    audit=root/"app03-contract"
+    for path,pin in APP03_AUDIT_FILES.items():
+        need(build.git_blob((audit/path).read_bytes())==pin,"APP03_AUDIT_DRIFT")
+    need(build.git_blob(shared.local_file(root,"app03-channel.json"))==APP03_CHANNEL_BLOB,"APP03_CHANNEL_BLOB")
+    need(build.git_blob((audit/"projects/P04-PERMANENT.json").read_bytes())==APP03_CHANNEL_BLOB
+         and build.git_blob((audit/"projects/P04.json").read_bytes())==APP03_LEGACY_BLOB,"APP03_AUDIT_CHANNEL")
+    result=subprocess.run([sys.executable,"-B",str(audit/"scripts/check_manifest_contract.py")],
+        cwd=audit,env=clean_env(),capture_output=True,timeout=60)
+    need(result.returncode==0 and shared.load(result.stdout).get("status")=="PASS","APP03_SYS02_MANIFEST_AUDIT")
+    print("APP03_SYS02_MANIFEST_AUDIT=PASS",flush=True)
+    for version,(_,_,_,spec) in APP03_FULLS.items():
+        files=build.archive_files(build.checked_archive(root/(version+"-full.zip"),spec))
+        need(files.get("VERSION.txt",b"").strip()==version.encode(),"APP03_FULL_VERSION")
+        transport=root/(version+"-transport");transport.mkdir(mode=0o700)
+        for path,pin in APP03_TRANSPORT[version].items():
+            raw=files.get(path)
+            need(raw is not None and build.git_blob(raw)==pin,"APP03_TRANSPORT_BLOB")
+            dest=transport/path;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            shared.write_private(dest,raw)
+    shared.write_private(root/"app03-inspected.json",json.dumps(req).encode())
+    print("APP03_ISSUED_THREE_TRANSPORTS=PASS",flush=True)
+
+
+def app03_remote(root,req):
+    app03_request(req)
+    need(shared.load(shared.local_file(root,"app03-inspected.json"))==req,"APP03_INSPECT_REQUIRED")
+    need(app03_channel_inputs(shared.ReadOnly(),req)[0].encode()==shared.local_file(root,"app03-channel.json"),"APP03_CHANNEL_DRIFT")
+    for version,pins in APP03_TRANSPORT.items():
+        for path,pin in pins.items():
+            need(build.git_blob((root/(version+"-transport")/path).read_bytes())==pin,"APP03_TRANSPORT_DRIFT")
+    # Old clients remain unchanged. Probe their real legacy channel and exact
+    # issued release route without changing the channel or accepting an unknown redirect.
+    for version in ("2.8.12","2.8.13"):
+        issued_php(root,r'''
+function ok($v,$s){if(!$v)throw new RuntimeException($s);}
+try{
+$dir=$argv[1]."/app/Core/Update/";
+foreach(["UpdateSourceInterface.php","UpdateTransportInterface.php","UpdateContract.php","UpdateRepositoryClient.php"] as $f)require $dir.$f;
+$c=new VFInfra\Core\Update\UpdateRepositoryClient();
+try{$m=$c->fetchProjectManifest()["manifest"];ok($m["target_version"]==="2.8.12","APP03_LEGACY_CHANNEL_CHANGED");
+echo "APP03_OLD_CHANNEL=HISTORICAL_ONLY\n";}
+catch(RuntimeException $e){ok(in_array($e->getMessage(),["GitHub Update Metadata 返回 HTTP 301。","GitHub Update Metadata 返回 HTTP 308。","GitHub Update Metadata 返回 HTTP 404。","GitHub Update 仓库身份不匹配。"],true),"APP03_LEGACY_CHANNEL_UNEXPECTED");echo "APP03_OLD_CHANNEL=SAFE_ROUTE_REFUSAL\n";}
+try{$asset=$c->resolveReleaseAsset("llhzx2018/vf-infra","v2.8.14","VF_Infra_V2.8.14_UPDATE.zip");ok($asset["id"]===883843069&&$asset["size"]===1376333,"APP03_LEGACY_ASSET_MISMATCH");echo "APP03_OLD_ASSET=METADATA_ONLY\n";}
+catch(RuntimeException $e){ok(in_array($e->getMessage(),["GitHub Update Metadata 返回 HTTP 301。","GitHub Update Metadata 返回 HTTP 308。","GitHub Update Metadata 返回 HTTP 404。","GitHub Update 仓库身份不匹配。"],true),"APP03_LEGACY_ROUTE_UNEXPECTED");echo "APP03_OLD_ASSET=SAFE_ROUTE_REFUSAL\n";}
+echo "APP03_HISTORICAL_CLIENT_NO_NORMAL_OFFER=PASS\n";
+}catch(Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:"APP03_HISTORICAL_REMOTE_FAILURE")."\n";exit(1);}
+''',[root/(version+"-transport")],"APP03_HISTORICAL_CLIENT_NO_NORMAL_OFFER=PASS",credential=True,timeout=120)
+        print("APP03_LEGACY_SOURCE="+version+";NO_NORMAL_OFFER=PASS",flush=True)
+    # Real issued 2.8.14 wrapper and pinned dependency. One immutable draft GET
+    # is the only test routing adjustment; all numeric IDs and asset reads are live.
+    issued_php(root,r'''
+namespace CoreUpdates {
+function curl_init($url=null) {
+    if($url==="https://api.github.com/repositories/1334867234/contents/projects/P04-PERMANENT.json?ref=main"){
+        $GLOBALS["app03_preview_count"]++;
+        if($GLOBALS["app03_preview_count"]!==1)throw new \RuntimeException("APP03_PREVIEW_COUNT");
+        $url="https://api.github.com/repositories/1334867234/contents/projects/P04-PERMANENT.json?ref=5e916890b32e0ac3a9b3ad6a8bbf30dfdc63518a";
+    }
+    return \curl_init($url);
+}}
+namespace {
+function ok($v,$s){if(!$v)throw new \RuntimeException($s);}
+function denied($f){try{$f();}catch(\RuntimeException $e){return;}throw new \RuntimeException("APP03_EXPECTED_DENIAL");}
+try{
+$dir=$argv[1]."/app/Core/Update/";
+foreach(["UpdateSourceInterface.php","UpdateTransportInterface.php","UpdateContract.php","UpdateCoreDependency.php","PermanentUpdateRepositoryClient.php"] as $f)require $dir.$f;
+$m=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
+$dest=$argv[3];$GLOBALS["app03_preview_count"]=0;
+$fresh=new VFInfra\Core\Update\PermanentUpdateRepositoryClient();
+denied(fn()=>$fresh->resolveReleaseAsset($m["repository"],$m["release_tag"],$m["asset_name"]));
+$c=new VFInfra\Core\Update\PermanentUpdateRepositoryClient();
+$offer=$c->fetchProjectManifest()["manifest"];
+ok($GLOBALS["app03_preview_count"]===1&&$offer===$m,"APP03_EXACT_STAGED_RESPONSE");
+$core=VFInfra\Core\Update\UpdateCoreDependency::core();
+foreach(["2.8.12","2.8.13"] as $v)ok($core->check($v,"14",$offer)["status"]==="AVAILABLE","APP03_SOURCE_ALLOWLIST");
+ok($core->check("2.8.11","14",$offer)["status"]==="BLOCKED_SOURCE_VERSION","APP03_OLD_SOURCE");
+ok($core->check("2.8.13","13",$offer)["status"]==="BLOCKED_SCHEMA","APP03_SCHEMA");
+ok($core->check("2.8.14","14",$offer)["status"]==="UP_TO_DATE","APP03_NO_REPEAT");
+$bad=$offer;$bad["repository_id"]=1332761996;
+ok($core->check("2.8.13","14",$bad)["status"]==="BLOCKED_IDENTITY","APP03_WRONG_ID");
+$bad=$offer;unset($bad["identity_mode"]);
+ok($core->check("2.8.13","14",$bad)["status"]==="BLOCKED_IDENTITY","APP03_DOWNGRADE");
+$a=$c->resolveReleaseAsset($offer["repository"],$offer["release_tag"],$offer["asset_name"]);
+ok($a["id"]===883843069&&$a["size"]===1376333&&$a["release_verified"]===false,"APP03_ASSET_OFFER");
+denied(fn()=>$fresh->download($a["url"],$dest,1376333,$offer["asset_sha256"]));
+denied(fn()=>$c->download($a["url"],$dest,1376333,str_repeat("0",64)));
+ok(!file_exists($dest),"APP03_BAD_DOWNLOAD_CREATED_FILE");
+$r=$c->download($a["url"],$dest,1376333,$offer["asset_sha256"]);
+ok($r["bytes"]===1376333&&$r["sha256"]===$offer["asset_sha256"]&&hash_file("sha256",$dest)===$offer["asset_sha256"],"APP03_REMOTE_BYTES");
+denied(fn()=>$c->download($a["url"],$dest,1376333,$offer["asset_sha256"]));
+echo "APP03_ISSUED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS\n";
+}catch(\Throwable $e){$m=$e->getMessage();echo "P01_ISSUED_STOP=".(preg_match('/^[A-Z0-9_]{1,90}$/D',$m)?$m:"APP03_PERMANENT_REMOTE_FAILURE")."\n";exit(1);}
+}
+''',[root/"2.8.14-transport",root/"app03-channel.json",root/"app03-update.zip"],
+        "APP03_ISSUED_PERMANENT_SAME_CLIENT_REMOTE_BYTES=PASS",credential=True,timeout=300)
+    raw=build.checked_archive(root/"app03-update.zip",APP03_UPDATE)
+    files=build.archive_files(raw)
+    need(set(files)=={"repair-v2.8.14.php"},"APP03_UPDATE_INVENTORY")
+    repair=root/"repair-v2.8.14.php";shared.write_private(repair,files[repair.name])
+    need(app03_channel_inputs(shared.ReadOnly(),req)[0].encode()==shared.local_file(root,"app03-channel.json"),"APP03_CHANNEL_DRIFT")
+    # Credential-free official repair self-test. Never fake an authenticated CLI apply.
+    result=subprocess.run(["php",str(repair),"--self-test"],cwd=root,env=clean_env(),capture_output=True,timeout=90)
+    need(result.returncode==0 and b"ATOMIC_SELF_TEST_PASS target=2.8.14 schema=14" in result.stdout,"APP03_ORIGINAL_REPAIR_SELFTEST")
+    print("APP03_ORIGINAL_REPAIR_SELFTEST=PASS;MANUAL_AUTHENTICATED_ATOMIC_REQUIRED",flush=True)
+    print("APP03_CHANNEL_PREVIEW=PASS;STAGED_REF_ONLY=YES;CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN",flush=True)
+
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -2010,10 +2267,17 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel","app03-v2814-channel"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"]=="app03-v2814-channel":
+        q=app03_request(request)
+        shared.write_private(root/"request.json",json.dumps(request).encode())
+        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+            f.write("source="+q["integrated_source"]+"\nremote=app03-v2814-channel\n")
+        print("APP03_REVIEWED_REQUEST=PASS")
+        return
     if request["remote"]=="app08-v015-channel":
         q=app08_request(request)
         shared.write_private(root/"request.json",json.dumps(request).encode())
@@ -2072,6 +2336,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app03-v2814-channel":
+        return app03_read(root,req)
     if req["remote"]=="app08-v015-channel":
         return app08_read(root,req)
     if req["remote"]=="app01-v521-channel":
@@ -2181,6 +2447,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app03-v2814-channel":
+        return app03_inspect(root,req)
     if req["remote"]=="app08-v015-channel":
         return app08_inspect(root,req)
     if req["remote"]=="app01-v521-channel":
@@ -2425,6 +2693,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"]=="app03-v2814-channel":
+        return app03_remote(root,req)
     if req["remote"]=="app08-v015-channel":
         return app08_remote(root,req)
     if req["remote"]=="app01-v521-channel":
@@ -2512,6 +2782,8 @@ def reviewed_phase_identity():
     if not path.is_file():return {}
     req=shared.load(shared.local_file(path.parent,path.name))
     q=req["review"]
+    if req["remote"]=="app03-v2814-channel":
+        return {k:q[k] for k in ("source","tree","integrated_source","integrated_tree","channel_source","channel_tree")}
     if req["remote"]=="app01-v521-channel":
         return {k:q[k] for k in ("source","tree","integrated_source","channel_source","channel_tree")}
     if req["remote"]=="app01-v520-channel":
