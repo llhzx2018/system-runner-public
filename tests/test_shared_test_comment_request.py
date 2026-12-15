@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from shared_test_comment_request import (OWNER, CONTROL_PR, PREFIX, parse_owner_comment,
     InvalidTask, verify_p07_repository, gov_review_metadata, gov_source_commands,
-    dev02_review_metadata, dev02_asset_changes, run_dev02_review)
+    dev02_review_metadata, dev02_asset_changes, run_dev02_review, dev02_architecture_commands)
 
 
 def request():
@@ -149,13 +149,35 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with self.assertRaises(InvalidTask):
                 admit(event(bad))
         flow = (Path(__file__).resolve().parents[1] / ".github/workflows/shared-test-on-demand.yml").read_text()
-        self.assertIn("DEV02:dev-web:dev02-asset-review", flow)
+        self.assertIn('"$VF_PROJECT:$VF_REPO" == DEV02:dev-web', flow)
         self.assertIn('"$GITHUB_EVENT_NAME" == issue_comment', flow)
         self.assertNotIn("'dev02-asset-review'", next(x for x in flow.splitlines()
                          if "options:" in x and "git-integrity" in x))
         self.assertLess(flow.index("--verify-dev02-pr"), flow.index("Exact private source transient checkout"))
         self.assertIn("--run-dev02-review", flow)
         self.assertIn('"$RUNNER_TEMP/vf-dev02-asset-review.json"', flow)
+
+    def test_dev02_architecture_only_route_keeps_prior_asset_profile(self):
+        job = request()
+        job.update(project="DEV02", test_id="dev02-architecture-review", kind="lint")
+        job["source"]["repo"] = "llhzx2018/dev-web"
+        self.assertEqual(admit(event(job))["test_id"], "dev02-architecture-review")
+        for changes in ({"kind": "unit"}, {"project": "GOV01"}, {"privacy": "PRIVATE_EVIDENCE"},
+                        {"profile": "heavy"}, {"test_id": "dev02-asset-review"}):
+            with self.assertRaises(InvalidTask):
+                admit(event(dict(job, **changes)))
+        commands = dev02_architecture_commands(Path("/trusted/gov"), "a"*40, "b"*40)
+        self.assertEqual([name for name, _ in commands],
+                         ["project-evolvability", "module-boundary", "code-architecture"])
+        self.assertEqual(commands[-1][1][-4:], ["--base-sha", "a"*40, "--head-sha", "b"*40])
+        self.assertTrue(all(argv[:2] == ["python3", "-B"] for _, argv in commands))
+        flow = (Path(__file__).resolve().parents[1] / ".github/workflows/shared-test-on-demand.yml").read_text()
+        self.assertIn("--run-dev02-architecture-review", flow)
+        self.assertIn("repository: llhzx2018/gov-doc", flow)
+        self.assertIn("path: transient-gov-source", flow)
+        self.assertIn("rm -rf -- transient-private-source transient-gov-source", flow)
+        self.assertNotIn("'dev02-architecture-review'", next(x for x in flow.splitlines()
+                         if "options:" in x and "git-integrity" in x))
 
     def test_dev02_exact_owner_pr_repo_and_tree(self):
         root = "/repos/llhzx2018/dev-web"
