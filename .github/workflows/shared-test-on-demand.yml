@@ -86,7 +86,7 @@ jobs:
           if [[ -n "$VF_TREE" ]]; then [[ "$VF_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo 'BLOCKED_TREE_SHA'; exit 2; }; fi
           [[ "$VF_TASK" =~ ^[a-z0-9][a-z0-9_-]{7,63}$ ]] || { echo 'BLOCKED_TASK_ID'; exit 2; }
           case "$VF_PROJECT:$VF_REPO" in
-            P11:vf-startnew|P12:vf-doc|P07:vf-server-ops|P07:app-server-ops|P08:vf-adops|S01:vf-tools-theme|S01:vf-tools-ops|S01:vf-tools-m3u8|GOV01:gov-doc|DEV02:dev-web|P04:app-cloud) ;;
+            P11:vf-startnew|P12:vf-doc|P07:vf-server-ops|P07:app-server-ops|P08:vf-adops|S01:vf-tools-theme|S01:vf-tools-ops|S01:vf-tools-m3u8|GOV01:gov-doc|DEV02:dev-web|P04:app-cloud|DEV01:dev-ui) ;;
             *) echo 'BLOCKED_PROJECT_REPO_MISMATCH'; exit 2 ;;
           esac
           if [[ "$VF_PROJECT" == GOV01 || "$VF_TEST" == gov-source-review ]]; then
@@ -97,6 +97,9 @@ jobs:
           fi
           if [[ "$VF_PROJECT" == P04 || "$VF_TEST" == p04-source-structure ]]; then
             [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == P04:app-cloud:p04-source-structure && "$VF_SHA" == 54a55d76881fd20b211eb847340733cf5487b84d && "$VF_TREE" == 25aff07923ba0d80651c93a38a736ba945d09e66 && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_P04_SOURCE_SCOPE'; exit 2; }
+          fi
+          if [[ "$VF_PROJECT" == DEV01 || "$VF_TEST" == dev01-page-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == DEV01:dev-ui:dev01-page-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV01_PAGE_SCOPE'; exit 2; }
           fi
           echo 'APPROVED_SOURCE_INPUT=PASS'
 
@@ -144,8 +147,20 @@ jobs:
           umask 077
           python3 -B scripts/shared_test_comment_request.py --verify-p04-structure
 
+      - name: Verify exact DEV01 Owner PR and GOV authority before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'DEV01' && steps.intake.outputs.test_id == 'dev01-page-review' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-dev01-pr
+
       - name: Exact current GOV authority checkout for DEV02 and APP03 architecture only
-        if: ${{ github.event_name == 'issue_comment' && ((steps.intake.outputs.project == 'DEV02' && steps.intake.outputs.test_id == 'dev02-architecture-review') || (steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-source-structure')) }}
+        if: ${{ github.event_name == 'issue_comment' && ((steps.intake.outputs.project == 'DEV02' && steps.intake.outputs.test_id == 'dev02-architecture-review') || (steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-source-structure') || (steps.intake.outputs.project == 'DEV01' && steps.intake.outputs.test_id == 'dev01-page-review')) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: llhzx2018/gov-doc
@@ -163,7 +178,7 @@ jobs:
           path: transient-private-source
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           persist-credentials: false
-          fetch-depth: ${{ ((github.event_name == 'issue_comment' && steps.intake.outputs.project || inputs.project) == 'GOV01' || steps.intake.outputs.project == 'DEV02' || steps.intake.outputs.project == 'P04') && '0' || '1' }}
+          fetch-depth: ${{ ((github.event_name == 'issue_comment' && steps.intake.outputs.project || inputs.project) == 'GOV01' || steps.intake.outputs.project == 'DEV02' || steps.intake.outputs.project == 'P04' || steps.intake.outputs.project == 'DEV01') && '0' || '1' }}
 
       - name: Verify exact SHA and run public-safe check
         shell: bash
@@ -182,6 +197,7 @@ jobs:
             git-integrity) git fsck --no-reflogs > /dev/null 2>&1 || { echo 'UNRESOLVED_TEST_FAILURE'; exit 1; } ;;
             python-syntax) python3 -m compileall -q . > /dev/null 2>&1 || { echo 'UNRESOLVED_TEST_FAILURE'; exit 1; } ;;
             gov-source-review) python3 -B ../scripts/shared_test_comment_request.py --run-gov-review ;;
+            dev01-page-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev01-review ;;
             dev02-asset-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-review ;;
             dev02-architecture-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-architecture-review ;;
             p04-source-structure) python3 -B ../scripts/shared_test_comment_request.py --run-p04-structure ;;
@@ -197,6 +213,6 @@ jobs:
         run: |
           set +x
           rm -rf -- transient-private-source transient-gov-source
-          rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json" "$RUNNER_TEMP/vf-p04-source-structure.json"
-          test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json" && test ! -e "$RUNNER_TEMP/vf-p04-source-structure.json"
+          rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json" "$RUNNER_TEMP/vf-p04-source-structure.json" "$RUNNER_TEMP/vf-dev01-page-review.json"
+          test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json" && test ! -e "$RUNNER_TEMP/vf-p04-source-structure.json" && test ! -e "$RUNNER_TEMP/vf-dev01-page-review.json"
           echo 'TRANSIENT_PRIVATE_CHECKOUT_CLEANUP=PASS'
