@@ -44,6 +44,60 @@ class TestOwnerCommentGateway(unittest.TestCase):
         self.assertEqual(got["test_id"], "git-integrity")
         self.assertNotIn("command", got)
 
+    def test_p04_frozen_structure_only(self):
+        from shared_test_comment_request import P04_SOURCE, P04_TREE, P04_REPO
+        j = request()
+        j.update(project="P04", test_id="p04-source-structure", kind="lint")
+        j["source"] = dict(repo=P04_REPO, sha=P04_SOURCE, tree_sha=P04_TREE)
+        e = event(j)
+        e["comment"].update(author_association="OWNER", created_at="2026-12-15T00:00:00Z", updated_at="2026-12-15T00:00:00Z")
+        e["comment"]["user"]["id"] = 211045687
+        e["sender"] = {"id":211045687}
+        self.assertEqual(admit(e)["test_id"], "p04-source-structure")
+        for field, value in (("project","DEV02"),("test_id","python-syntax"),("kind","unit"),("profile","heavy"),("privacy","PRIVATE_SOURCE")):
+            bad = copy.deepcopy(e)
+            bad["comment"]["body"] = PREFIX + json.dumps(dict(j, **{field:value}))
+            with self.assertRaises(InvalidTask):
+                admit(bad)
+        for field, value in (("sha","a"*40),("tree_sha","b"*40),("repo","llhzx2018/other")):
+            bad = copy.deepcopy(e)
+            q = copy.deepcopy(j)
+            q["source"][field] = value
+            bad["comment"]["body"] = PREFIX + json.dumps(q)
+            with self.assertRaises(InvalidTask):
+                admit(bad)
+        for field, value in (("author_association","MEMBER"),("updated_at","edited")):
+            bad = copy.deepcopy(e)
+            bad["comment"][field] = value
+            with self.assertRaises(InvalidTask):
+                admit(bad)
+        bad = copy.deepcopy(e)
+        bad["sender"]["id"] = 1
+        with self.assertRaises(InvalidTask):
+            admit(bad)
+
+    def test_p04_structure_metadata_exact(self):
+        from shared_test_comment_request import (p04_structure_metadata, P04_SOURCE, P04_TREE, P04_REPO,
+            P04_ID, P04_MAIN, P04_GOV, GOV_REPO, GOV_REPO_ID, P04_BASE)
+        root = "/repos/" + P04_REPO
+        g = "/repos/" + GOV_REPO
+        repo = dict(id=P04_ID, full_name=P04_REPO, private=True, default_branch="main")
+        responses = {
+            root: repo, root+"/pulls/83":dict(number=83,state="open",user=dict(login=OWNER),head=dict(sha=P04_SOURCE,repo=repo),base=dict(ref="main",repo=repo)),
+            root+"/git/ref/heads/main":dict(object=dict(sha=P04_MAIN)), root+"/git/commits/"+P04_SOURCE:dict(tree=dict(sha=P04_TREE)),
+            g:dict(id=GOV_REPO_ID,full_name=GOV_REPO,private=True,default_branch="main"),
+            g+"/git/ref/heads/main":dict(object=dict(sha=P04_GOV)),
+        }
+        self.assertEqual(p04_structure_metadata(lambda method,path:responses[path],P04_SOURCE,P04_TREE)["base"], P04_BASE)
+        for path, field, value in ((root,"private",False),(root+"/pulls/83","state","closed"),
+                                  (g,"id",1),(g+"/git/ref/heads/main","object",dict(sha="a"*40)),
+                                  (root+"/git/ref/heads/main","object",dict(sha="b"*40)),
+                                  (root+"/git/commits/"+P04_SOURCE,"tree",dict(sha="c"*40))):
+            bad = copy.deepcopy(responses)
+            bad[path][field] = value
+            with self.assertRaises(InvalidTask):
+                p04_structure_metadata(lambda method,path:bad[path],P04_SOURCE,P04_TREE)
+
     def test_p07_rename_identity(self):
         from unittest.mock import MagicMock
         from urllib.error import HTTPError
