@@ -723,7 +723,14 @@ def main() -> int:
         print("VFTEST_OWNER_COMMENT_ADMISSION=PASS")
         print("VFTEST_COMMENT_ID=" + values["comment_id"])
         return 0
-    except (InvalidTask, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+    except (InvalidTask, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        # Only fixed internal identifiers are printed for the control-review lane.
+        if sys.argv[1:] in (["--verify-p04-control"], ["--run-p04-control"]):
+            code = str(exc)
+            if re.fullmatch(r"(?:CONTROL_[A-Z0-9_]{1,64}|GITHUB_API_[A-Z0-9_]{1,64}|GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED|UNTRUSTED_GITHUB_REDIRECT|INTEGRATION_[A-Z0-9_]{1,64}|GIT_COMMIT_TREE)", code):
+                print("P04_CONTROL_BLOCKER=" + code)
+            else:
+                print("P04_CONTROL_BLOCKER=UNCLASSIFIED")
         # Never expose the raw public comment body, a URL, or any secret.
         print("VFTEST_OWNER_COMMENT_ADMISSION=BLOCKED")
         return 2

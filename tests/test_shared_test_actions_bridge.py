@@ -39,6 +39,32 @@ def lease(privacy="PUBLIC_SAFE",profile="light"):
             "lease_token":"private-leased-capability","job":j}
 
 class BridgeTest(unittest.TestCase):
+    def test_owning_compare_exact_get_only(self):
+        from unittest.mock import MagicMock
+        api = GithubApiHTTPS("synthetic-token")
+        api.opener = MagicMock()
+        response = api.opener.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b'{"status":"ahead"}'
+        path = "/repos/llhzx2018/app-cloud/compare/" + "a"*40 + "..." + "b"*40 + "?per_page=1"
+        self.assertEqual(api("GET", path), {"status":"ahead"})
+        self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+path)
+        self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
+        api.opener.reset_mock()
+        for method, candidate, payload in (
+            ("POST", path, None), ("GET", path, {}),
+            ("GET", path.replace("app-cloud", "app-other"), None),
+            ("GET", path.replace("?per_page=1", "?per_page=100"), None),
+            ("GET", path + "&page=2", None),
+            ("GET", path.replace("a"*40, "main"), None),
+            ("GET", path.replace("...", "/../"), None),
+            ("GET", "/repos/llhzx2018/app-cloud/../secrets", None),
+        ):
+            with self.subTest(method=method, candidate=candidate):
+                with self.assertRaisesRegex(InvalidTask, "GITHUB_API_ENDPOINT_UNSAFE"):
+                    api(method, candidate, payload)
+        api.opener.open.assert_not_called()
+
     def setUp(self):
         self.api=Fake();self.bridge=GithubActionsBridge(self.api,expected_workflow_blob="b"*40)
     def test_same_public_id_rename_and_fail_closed(self):
