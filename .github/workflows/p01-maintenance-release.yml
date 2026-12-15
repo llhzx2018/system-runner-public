@@ -7,6 +7,7 @@ on:
       - 'release-requests/**'
       - '.github/workflows/p01-maintenance-release.yml'
       - 'scripts/p01-maintenance-release.py'
+      - 'scripts/p01-build-release-v2.py'
       - 'scripts/p01-maintenance-artifact-gate.sh'
       - 'scripts/p01-reviewed-upgrade-proof.py'
       - 'scripts/test_p01_maintenance_self_upgrade.py'

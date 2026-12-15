@@ -277,6 +277,56 @@ def is_v520_history_review(q):
     return q == P01_V520_HISTORY_REVIEW
 
 
+P01_V521_REVIEW = {
+    "schema": "p01-reviewed-updater-self-upgrade/v1",
+    "source_version": "2.47.520",
+    "version": "2.47.521",
+    "source": "1cd1229765a3965d9578e2fd8b991c650b555a07",
+    "source_tree": "c8876c2a1a5472ac330edc3ebbbeb69b1c23cfb8",
+    "target_sha": "2d06301c38477f1929c8b7dcc2c787ad42e0079d",
+    "target_tree": "7015edcbf2e4927874e8a04a01a54fd37adbeab0",
+    "release_id": 481889905,
+    "full": {
+        "id": 880420323,
+        "bytes": 1892929,
+        "sha256": "24480bdc54ef2790ddebbc64735d5740f2ad1423ba306a7f91f6b09c38867f47"
+    },
+    "update": {
+        "id": 880420388,
+        "bytes": 4096266,
+        "sha256": "3bf86c023a55d92591c98890b5eefb236d85744d829db2dd45b29af5b4399149"
+    },
+    "changes": {
+        "app/JobManager.php": "02540b79db2404f72108568c1d7e723b40dc8b3f",
+        "app/Platform/Barrier.php": "30c3e1d6b7ad8085a41cc15e67eb4253cb7e4ad0",
+        "app/UpdateFailureMethods.php": "13da145579a0593c9276b8f198e9263bd90c5b8d",
+        "app/UpdateManager.php": "bd8beca7b55fa50e088c0857477731f7701fa041",
+        "assets/auto-tasks.js": "1e6af55a29989726b8758445ca3cd527bd59f1e6",
+        "assets/update-core.js": "93282e0495d3be1c36a7b5f7372e18f216f1fa9d",
+        "cli/worker.php": "8bb5aa0d66b5b512165ad229b6beb030f1181b61"
+    }
+}
+P01_V521_OLDER = {
+    "source_version": "2.47.519",
+    "source": "0f017924aa85ad2b469681a5fbd53b87d342f01a",
+    "source_tree": "74405d15a211389ab36f00783df2ca67e8125202",
+    "release_id": 481429158,
+    "full": {
+        "id": 878999226,
+        "bytes": 1892346,
+        "sha256": "57948799941daf04c9fc7e2bba204801638b2149ae5cee72816b0b7439f6f676"
+    },
+    "update": {
+        "id": 878999301,
+        "bytes": 4094111,
+        "sha256": "a1144658444f46d4843b21e84e535e30a0398454766dbefb3f5f3370322e22df"
+    }
+}
+
+def is_v521_review(q):
+    return q == P01_V521_REVIEW
+
+
 def reviewed_inputs(path: Path) -> dict:
     q = exact_json(path.read_bytes())
     fields = {
@@ -308,7 +358,7 @@ def reviewed_inputs(path: Path) -> dict:
             "app/CoreUpdates/GitHubMajorReleaseMethods.php" in changes):
         if not is_v516_bootstrap_review(q):
             die("reviewed legacy v516 bootstrap profile mismatch")
-    elif not set(changes) <= SELF_UPGRADE_PATHS and not is_v520_history_review(q):
+    elif not set(changes) <= SELF_UPGRADE_PATHS and not is_v520_history_review(q) and not is_v521_review(q):
         die("reviewed updater path outside safety boundary")
     if not all(isinstance(v, str) and SHA1.fullmatch(v) for v in changes.values()):
         die("invalid reviewed updater blob")
@@ -666,6 +716,32 @@ def main() -> None:
             die("baseline FULL bytes do not match prior Atomic target: " + rel)
 
     source_files = {k: baseline_all[k] for k in sorted(old_target)}
+    source_profiles=None
+    if q and is_v521_review(q):
+        # Both actual immutable FULLs must match their own issued UPDATE
+        # target ledger in full, with the same schema and exact inventory.
+        older=P01_V521_OLDER
+        v=older["source_version"]
+        alternate_dir=baseline.parent.parent/"older-originals"
+        old_files,old_repair=load_predecessor(older,alternate_dir/("VF-Start-V"+v+"-FULL.zip"),
+                                      alternate_dir/("VF_Start_V"+v+"_UPDATE.zip"))
+        old_profile=decode_private(old_repair,"TARGET_MANIFEST")
+        old_release=exact_json(old_files["release-manifest.json"])
+        if (parse_public(old_repair,"TARGET_VERSION")!=v or parse_public(old_repair,"TARGET_SCHEMA")!=old_schema
+                or old_files.get("VERSION.txt",b"").strip()!=v.encode()
+                or old_release.get("version")!=v or old_release.get("source_commit")!=older["source"]
+                or old_release.get("source_tree")!=older["source_tree"]
+                or old_release.get("runtime_data_included") is not False
+                or str(old_release.get("schema_version",""))!=old_schema
+                or set(old_profile)!=set(old_target)
+                or any(k not in old_files or sha(old_files[k])!=digest for k,digest in old_profile.items())
+                or git(candidate.parent,"rev-parse",older["source"]+"^{tree}").decode().strip()!=older["source_tree"]
+                or git(candidate.parent,"merge-base",older["source"],q["target_sha"]).decode().strip()!=older["source"]):
+            die("reviewed secondary predecessor identity mismatch")
+        if subset(old_files,"migrations/")!=subset(source_files,"migrations/"):
+            die("reviewed secondary predecessor schema delta")
+        source_profiles={v:old_profile}
+        print("P01_V521_DUAL_OFFICIAL_SOURCE_LEDGERS=PASS",flush=True)
     package_only = set(baseline_all) - set(old_target)
     target_files = {k: v for k, v in candidate_all.items() if k not in package_only}
     if q:
@@ -683,6 +759,8 @@ def main() -> None:
         expected_updaters = set(q["changes"])
         if is_v520_history_review(q):
             expected_updaters.remove("assets/update-core.js")
+        if is_v521_review(q):
+            expected_updaters={"app/UpdateManager.php","app/UpdateFailureMethods.php"}
         if set(modified_updaters) != expected_updaters:
             die("reviewed updater mechanism delta mismatch")
     elif modified_updaters:
@@ -745,6 +823,7 @@ def main() -> None:
     })
     if q:
         formal.update({"release_authorized": False, "machine_acceptance": "NOT_RUN"})
+        if is_v521_review(q):formal["supported_from"]=["2.47.519","2.47.520"]
     release_manifest_bytes = (json.dumps(formal, ensure_ascii=False, indent=2) + "\n").encode()
     target_files["release-manifest.json"] = release_manifest_bytes
 
@@ -764,7 +843,8 @@ def main() -> None:
     atomic_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(atomic_module)
     repair = atomic_module.build_repair(source_files, target_files, "",
-                                        standalone_history=bool(q and is_v520_history_review(q)))
+                                        standalone_history=bool(q and (is_v520_history_review(q) or is_v521_review(q))),
+                                        source_profiles=source_profiles)
     repair = replace_public(repair, "SOURCE_VERSION", args.source_version)
     repair = replace_public(repair, "TARGET_VERSION", args.version)
     repair = replace_public(repair, "TARGET_SCHEMA", old_schema)
@@ -821,6 +901,9 @@ def main() -> None:
                         "predecessor_assets": {"full": q["full"], "update": q["update"]},
                         "reviewed_updater_blobs": q["changes"],
                         "machine_acceptance": "NOT_RUN", "release_authorized": False})
+    if q and is_v521_review(q):
+        receipt["supported_from"]=["2.47.519","2.47.520"]
+        receipt["secondary_predecessor"]=P01_V521_OLDER
     (out / "P01_MAINTENANCE_ARTIFACT_RECEIPT.json").write_text(
         json.dumps(receipt, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

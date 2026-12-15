@@ -11,7 +11,7 @@ m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 def b64json(x): return base64.b64encode(json.dumps(x,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode()).decode()
 def sha(b): return hashlib.sha256(b).hexdigest()
 
-def build_repair(source:dict[str,bytes],target:dict[str,bytes],bridge_update_hash:str,*,standalone_history:bool=False)->str:
+def build_repair(source:dict[str,bytes],target:dict[str,bytes],bridge_update_hash:str,*,standalone_history:bool=False,source_profiles:dict|None=None)->str:
     src_manifest={k:sha(v) for k,v in source.items()}
     target_manifest={k:sha(v) for k,v in target.items() if k!='release-manifest.json'}
     payload={k:base64.b64encode(v).decode() for k,v in target.items()}
@@ -112,6 +112,65 @@ $root=__DIR__;require_once $root.'/app/bootstrap.php';vf_security_headers(true);
         template=exact_replace(template,
             "VfAtomicPackage::run(substr($a,6))",
             "VfAtomicPackage::run(substr($a,6),true)")
+    if source_profiles is not None:
+        # Exactly two whole official source ledgers, not per-file alternatives.
+        if (not standalone_history or set(source_profiles)!={"2.47.519"}
+                or source.get("VERSION.txt",b"").strip()!=b"2.47.520"
+                or target.get("VERSION.txt",b"").strip()!=b"2.47.521"
+                or set(source_profiles["2.47.519"])!=set(src_manifest)
+                or any(not isinstance(v,str) or len(v)!=64 or any(c not in "0123456789abcdef" for c in v)
+                       for v in source_profiles["2.47.519"].values())):
+            raise ValueError("Exact v521 source profile required")
+        template=exact_replace(template,"    private const SOURCE_ALTERNATES='@@ALTERNATES@@';",
+            "    private const SOURCE_ALTERNATES='@@ALTERNATES@@';\n    private const SOURCE_PROFILES='"+b64json(source_profiles)+"';")
+        template=exact_replace(template,
+            "public static function verifySource(string $root): array {return self::verifyManifest($root,self::decode(self::SOURCE_MANIFEST),true);}",
+            """private static function sourceManifest(string $version): array {
+        if($version===self::SOURCE_VERSION)return self::decode(self::SOURCE_MANIFEST);
+        $profiles=self::decode(self::SOURCE_PROFILES);
+        if(!isset($profiles[$version])||!is_array($profiles[$version]))throw new RuntimeException('Unsupported source version: '.$version);
+        return $profiles[$version];
+    }
+    public static function verifySource(string $root): array {
+        $version=trim((string)@file_get_contents($root.'/VERSION.txt'));
+        return self::verifyManifest($root,self::sourceManifest($version),false);
+    }""")
+        template=exact_replace(template,"if(!$src||!$tar||!$pay)throw new RuntimeException('Atomic metadata empty.');",
+            """if(!$src||!$tar||!$pay)throw new RuntimeException('Atomic metadata empty.');
+        $profiles=self::decode(self::SOURCE_PROFILES);
+        if(array_keys($profiles)!==['2.47.519']||self::SOURCE_VERSION!=='2.47.520'||self::TARGET_VERSION!=='2.47.521'||self::decode(self::SOURCE_ALTERNATES)!==[])throw new RuntimeException('Atomic source profiles invalid.');
+        $alt=$profiles['2.47.519'];
+        if(array_keys($alt)!==array_keys($src))throw new RuntimeException('Atomic source profile inventory mismatch.');
+        foreach($alt as $rel=>$hash){self::rel($rel);if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash))throw new RuntimeException('Atomic source profile digest invalid.');}""")
+        template=exact_replace(template,"($j['target_version']??'')!==self::TARGET_VERSION)",
+            "($j['target_version']??'')!==self::TARGET_VERSION||!in_array(($j['source_version']??''),['2.47.519','2.47.520'],true))")
+        template=exact_replace(template,"$s=self::verifySource($root);if(!$s['ok'])throw new RuntimeException('Interrupted Atomic source recovery verification failed.');",
+            "$s=self::verifySource($root);if(trim((string)@file_get_contents($root.'/VERSION.txt'))!==$j['source_version']||!$s['ok'])throw new RuntimeException('Interrupted Atomic source recovery verification failed.');")
+        template=exact_replace(template,"if($v!==self::SOURCE_VERSION)throw new RuntimeException('Unsupported source version: '.$v);",
+            "self::sourceManifest($v);")
+        if template.count("'source_version'=>self::SOURCE_VERSION")!=3:
+            raise ValueError("Atomic source journal anchors mismatch")
+        template=template.replace("'source_version'=>self::SOURCE_VERSION","'source_version'=>$v")
+        template=exact_replace(template,"recordStandaloneAtomicHistory($historyDb,self::SOURCE_VERSION,self::TARGET_VERSION,$startedAt)",
+            "recordStandaloneAtomicHistory($historyDb,$v,self::TARGET_VERSION,$startedAt)")
+        # Acquire an intent lease to make upgraded workers yield. Old workers
+        # cannot see this signal, so drain their existing leases, never break
+        # them. Release the already-authenticated HTTP session before waiting:
+        # old requests can hold global SH while blocked on the same session.
+        template=exact_replace(template,"$deadline=hrtime(true)+1500000000;","$deadline=hrtime(true)+50000000000;")
+        template=exact_replace(template,"$global=self::maintenanceLease();$stage='';",
+            """$intent=null;$global=null;
+        try{
+            $lockDir=sys_get_temp_dir().'/vf-start-locks-'.substr(hash('sha256',VF_ROOT),0,20);
+            $intent=new VfBarrierLease($lockDir.'/upgrade-intent.lock',LOCK_EX,true);
+            $intent->lockIdentity();
+            if(PHP_SAPI!=='cli'&&session_status()===PHP_SESSION_ACTIVE&&!session_write_close())
+                throw new RuntimeException('Atomic HTTP session release failed.');
+            $global=self::maintenanceLease();
+        }catch(Throwable $e){if($intent!==null)$intent->release();throw $e;}
+        $stage='';""")
+        template=exact_replace(template,"} finally {if(isset($global))$global->release();}",
+            "} finally {try{if(isset($global))$global->release();}finally{if($intent!==null)$intent->release();}}")
     return template.replace('@@SOURCE_MANIFEST@@',b64json(src_manifest)).replace('@@TARGET_MANIFEST@@',b64json(target_manifest)).replace('@@PAYLOAD@@',b64json(payload)).replace('@@REMOVED@@',b64json(removed)).replace('@@ALTERNATES@@',b64json(alternates))
 
 m.build_repair=build_repair

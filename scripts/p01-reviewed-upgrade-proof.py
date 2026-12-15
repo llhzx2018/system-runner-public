@@ -812,18 +812,128 @@ def v520_http_failure(message):
         return "CLI_MODE_BOUNDARY"
     return "UNCLASSIFIED_PRIVATE_EXCEPTION"
 
-def v520_http_case(root,req,inject=False):
+def write_v521_candidate_transport(root,receipt):
+    # Before issuance no real GitHub Release or asset ID exists. This is an
+    # explicitly isolated transport fixture ONLY: authentic original runtime,
+    # exact candidate ZIP and all native client admission methods execute,
+    # but it cannot attest real remote GitHub bookability/authorization.
+    # No actual token enters this worker; no fallback network route.
+    need(receipt["version"]=="2.47.521" and receipt["supported_from"]==["2.47.519","2.47.520"]
+         and receipt["target_sha"]==build.P01_V521_REVIEW["target_sha"]
+         and receipt["target_tree"]==build.P01_V521_REVIEW["target_tree"],"V521_FIXTURE_IDENTITY")
+    fixture=root/"v521-local-provider"
+    fixture.mkdir(mode=0o700)
+    asset=root/"built"/receipt["update_name"]
+    need(build.sha(shared.local_file(asset.parent,asset.name))==receipt["update_sha256"]
+         and asset.stat().st_size==receipt["update_bytes"],"V521_FIXTURE_ASSET")
+    manifest={"schema_version":"1.0","project_id":"P01","component_id":"APP","enabled":True,
+        "current_version":"2.47.520","target_version":"2.47.521","update_type":"ATOMIC",
+        "from_versions":["2.47.519","2.47.520"],"schema_from":receipt["schema"],"schema_to":receipt["schema"],
+        "repository":"llhzx2018/app-start","release_tag":"v2.47.521","release_id":1,"asset_id":2,
+        "release_product_commit":receipt["target_sha"],"release_product_tree":receipt["target_tree"],
+        "asset_name":receipt["update_name"],"asset_bytes":receipt["update_bytes"],"asset_sha256":receipt["update_sha256"],
+        "identity_mode":"permanent-v1","channel_repository_id":1334867234,"repository_id":1332761748,
+        "backup_required":True,"rollback_supported":True,"released_at":"2026-12-15T00:00:00Z",
+        "minimum_php":"8.0.0","notes":"ISOLATED PRE-RELEASE TRANSPORT FIXTURE; NOT AN ISSUED RELEASE"}
+    channel={"id":1334867234,"full_name":"llhzx2018/system-updates","private":True,"default_branch":"main"}
+    product={"id":1332761748,"full_name":"llhzx2018/app-start","private":True,"default_branch":"main"}
+    base="/repositories/1332761748"
+    routes={"/repositories/1334867234":channel,"/repos/llhzx2018/system-updates":channel,
+            "/repositories/1334867234/contents/projects/P01-PERMANENT.json?ref=main":manifest,
+            base:product,"/repos/llhzx2018/app-start":product,
+            base+"/releases/tags/v2.47.521":{"id":1,"tag_name":"v2.47.521","draft":False,"prerelease":False,
+                "assets":[{"id":2,"name":manifest["asset_name"],"state":"uploaded","size":manifest["asset_bytes"],
+                           "digest":"sha256:"+manifest["asset_sha256"]}]},
+            base+"/git/ref/tags/v2.47.521":{"ref":"refs/tags/v2.47.521","object":{"type":"commit","sha":receipt["target_sha"]}},
+            base+"/git/commits/"+receipt["target_sha"]:{"sha":receipt["target_sha"],"tree":{"sha":receipt["target_tree"]}}}
+    shared.write_private(fixture/"routes.json",json.dumps(routes).encode())
+    shared.write_private(fixture/"asset.path",str(asset).encode())
+    php=r'''<?php
+declare(strict_types=1);
+namespace CoreUpdates;
+final class CandidateFixtureHandle {
+    public array $options=[];
+    public function __construct(public string $path){}
+}
+function curl_init($url=null) {
+    if(!is_string($url)||!str_starts_with($url,'https://api.github.com/'))throw new \RuntimeException('FIXTURE_NO_NETWORK');
+    return new CandidateFixtureHandle(substr($url,strlen('https://api.github.com')));
+}
+function curl_setopt_array($handle,array $options) {
+    if(($options[CURLOPT_FOLLOWLOCATION]??null)!==false||($options[CURLOPT_SSL_VERIFYPEER]??null)!==true
+        ||($options[CURLOPT_SSL_VERIFYHOST]??null)!==2||($options[CURLOPT_PROTOCOLS]??null)!==CURLPROTO_HTTPS
+        ||!in_array('Authorization: Bearer vf-v521-isolated-fixture-not-a-secret',$options[CURLOPT_HTTPHEADER]??[],true))
+        throw new \RuntimeException('FIXTURE_TRANSPORT_POLICY');
+    $handle->options=$options;return true;
+}
+function curl_exec($handle) {
+    $routes=json_decode(file_get_contents(__DIR__.'/routes.json'),true,64,JSON_THROW_ON_ERROR);
+    if($handle->path==='/repositories/1332761748/releases/assets/2'){
+        $data=file_get_contents(file_get_contents(__DIR__.'/asset.path'));
+    }elseif(isset($routes[$handle->path])){
+        $data=json_encode($routes[$handle->path],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES);
+    }else throw new \RuntimeException('FIXTURE_UNEXPECTED_ROUTE');
+    $callback=$handle->options[CURLOPT_WRITEFUNCTION]??null;
+    if(!is_callable($callback)||!is_string($data))throw new \RuntimeException('FIXTURE_STREAM_REQUIRED');
+    for($off=0;$off<strlen($data);$off+=65536){
+        $chunk=substr($data,$off,65536);if($callback($handle,$chunk)!==strlen($chunk))return false;
+    }
+    // The original update_install owns its authenticated PHP session here.
+    // Allow the independent real FPM request to take global SH before we
+    // return the verified bytes; the driver observes its actual kernel lock.
+    if($handle->path==='/repositories/1332761748/releases/assets/2'
+       &&($_GET['action']??'')==='update_install'&&is_file(__DIR__.'/coordinate')){
+        file_put_contents(__DIR__.'/install-ready',(string)getmypid(),LOCK_EX);
+        $until=hrtime(true)+10000000000;
+        while(!is_file(__DIR__.'/install-continue')){
+            if(hrtime(true)>=$until)throw new \RuntimeException('FIXTURE_CONCURRENT_REQUEST_NOT_OBSERVED');
+            usleep(20000);
+        }
+    }
+    return true;
+}
+function curl_getinfo($handle,$field){if($field!==CURLINFO_RESPONSE_CODE)throw new \RuntimeException('FIXTURE_INFO');return 200;}
+function curl_close($handle):void{}
+if(($_GET['action']??'')==='job_auto_pulse'&&is_file(__DIR__.'/coordinate'))
+    file_put_contents(__DIR__.'/pulse-pid',(string)getmypid(),LOCK_EX);
+'''
+    shared.write_private(fixture/"provider.php",php.encode())
+    print("P01_V521_PRE_RELEASE_LOCAL_TRANSPORT=FIXTURE_ONLY;REMOTE_RELEASE_PROOF=NOT_RUN",flush=True)
+    return fixture
+
+
+def v521_http_accept(root,req,receipt):
+    fixture=write_v521_candidate_transport(root,receipt)
+    for source in ("2.47.519","2.47.520"):
+        # Each source is independently installed from its issued FULL; no
+        # fabricated source runtime. Every case applies the same original ZIP.
+        v520_http_case(root,req,candidate=(source,"timeout" if source.endswith("519") else "rollback",receipt,fixture))
+        v520_http_case(root,req,candidate=(source,"concurrent",receipt,fixture))
+    print("P01_V521_DUAL_SOURCE_NATIVE_FPM=PASS;TRANSPORT=PRE_RELEASE_FIXTURE;REMOTE_RELEASE_PROOF=NOT_RUN",flush=True)
+
+
+def v520_http_case(root,req,inject=False,candidate=None):
     import http.cookiejar,urllib.request,urllib.parse,urllib.error,time,sqlite3,contextlib,stat
-    q=v520_request(req)
-    need(q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT,V520_LOCK),"V520_HTTP_SCOPE")
-    historical=q==V520_HISTORY_FPM
-    drift_test=q==V520_DRIFT
-    lock_test=q==V520_LOCK
-    need(not (historical or drift_test or lock_test) or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
-    suffix="lock" if lock_test else ("drift" if drift_test else ("history-fpm" if historical else ("rollback" if inject else "normal")))
+    if candidate is None:
+        q=v520_request(req)
+        need(q in (V520_HTTP,V520_HISTORY_FPM,V520_DRIFT,V520_LOCK),"V520_HTTP_SCOPE")
+        historical=q==V520_HISTORY_FPM
+        drift_test=q==V520_DRIFT
+        lock_test=q==V520_LOCK
+        need(not (historical or drift_test or lock_test) or not inject,"V520_HISTORY_NO_DUPLICATE_FAULT")
+        suffix="lock" if lock_test else ("drift" if drift_test else ("history-fpm" if historical else ("rollback" if inject else "normal")))
+        original=build.archive_files(build.checked_archive(root/"history-full.zip",P01_V516_BOOTSTRAP_PROFILE["full"])) if historical else build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
+    else:
+        need(build.is_v521_review(req["review"]) and req["remote"]=="none","V521_NATIVE_SCOPE")
+        source,scenario,receipt,fixture=candidate
+        need(source in ("2.47.519","2.47.520") and scenario in ("timeout","rollback","concurrent"),"V521_NATIVE_CASE")
+        historical=drift_test=lock_test=False
+        suffix="v521-"+source+"-"+scenario
+        profile=build.P01_V521_OLDER if source.endswith("519") else build.P01_V521_REVIEW
+        folder=root/("older-originals" if source.endswith("519") else "originals")
+        original=build.archive_files(build.checked_archive(folder/("VF-Start-V"+source+"-FULL.zip"),profile["full"]))
     site=root/("http-"+suffix)
     site.mkdir(mode=0o700)
-    original=build.archive_files(build.checked_archive(root/"history-full.zip",P01_V516_BOOTSTRAP_PROFILE["full"])) if historical else build.archive_files(build.checked_archive(root/"source-full.zip",V519_FULL))
     for name,raw in original.items():
         path=site/name
         path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -839,8 +949,9 @@ def v520_http_case(root,req,inject=False):
             u=urllib.parse.urlsplit(newurl)
             need(u.scheme=="http" and u.netloc=="127.0.0.1:18512","V520_HTTP_REDIRECT")
             return super().redirect_request(req,fp,code,msg,headers,newurl)
+    jar=http.cookiejar.CookieJar()
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),LocalOnly(),
-             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+             urllib.request.HTTPCookieProcessor(jar))
     def request(path,data=None,csrf=None):
         headers={"Accept":"application/json"} if path.startswith("/api.php") else {}
         if csrf is not None:
@@ -919,7 +1030,9 @@ def v520_http_case(root,req,inject=False):
           "security.limit_extensions = .php\nrequest_terminate_timeout = 480s\n"+
           "php_admin_flag[display_errors] = off\nphp_admin_flag[log_errors] = on\n"+
           "php_admin_value[session.save_path] = "+str(sessions)+"\n"+
-          ("env[VF_PRIVATE_READ_TOKEN] = $VF_PRIVATE_READ_TOKEN\n" if auth else ""))
+          ("env[VF_PRIVATE_READ_TOKEN] = $VF_PRIVATE_READ_TOKEN\n" if auth else "")+
+          ("php_admin_value[auto_prepend_file] = "+str(fixture/"provider.php")+"\n" if auth and candidate else "")+
+          ("env[VF_ATOMIC_TEST_FAIL_AFTER_APPLY] = 1\n" if auth and candidate and scenario=="rollback" else ""))
         nc.write_text("worker_processes 1;\npid "+str(work/"nginx.pid")+";\n"+
           "error_log "+str(work/"nginx.log")+";\nevents { worker_connections 32; }\n"+
           "http { access_log off; client_body_temp_path "+str(work/"client-body")+"; fastcgi_temp_path "+str(work/"fastcgi-temp")+";"+
@@ -931,7 +1044,7 @@ def v520_http_case(root,req,inject=False):
           " location / { return 404; } } }\n")
         fc.chmod(0o600);nc.chmod(0o600)
         env=clean_env()
-        if auth:env["VF_PRIVATE_READ_TOKEN"]=os.environ["GH_TOKEN"]
+        if auth:env["VF_PRIVATE_READ_TOKEN"]="vf-v521-isolated-fixture-not-a-secret" if candidate else os.environ["GH_TOKEN"]
         with (work/"process.log").open("ab") as log:
             procs=[]
             try:
@@ -958,7 +1071,7 @@ def v520_http_case(root,req,inject=False):
                     except subprocess.TimeoutExpired:p.kill();p.wait()
 
     pw="ReleaseGate!18512"
-    run_server=fpm_server if historical or lock_test else server
+    run_server=fpm_server if historical or lock_test or candidate else server
     with run_server():
         code,html=request("/setup.php")
         token=re.search(rb'name="setup_csrf"\s+value="([^"]+)"',html)
@@ -1012,6 +1125,10 @@ echo "P01_V520_HTTP_SENTINEL=PASS\n";
                     and db.execute("PRAGMA foreign_key_check").fetchall()==[])
     need(business(),"V520_HTTP_INITIAL_DATA")
     cfg_before=cfgs[0].read_bytes()
+    if candidate:
+        v521_run_native_case(root,site,private,dbs[0],cfgs[0],business,cfg_before,candidate,
+                             run_server,require_api,api,jar,url,pw)
+        return
     # Real, separate HTTP requests, identical to the native one-click JS chain.
     with run_server(auth=True):
         login=require_api("login",{"password":pw})
@@ -1209,6 +1326,178 @@ $lease->release();
         return
     print("P01_V520_HTTP_NATIVE_INSTALL_AND_DATA_HISTORY=PASS;SAPI="+("FPM_FCGI" if historical or lock_test else "CLI_SERVER"),flush=True)
 
+def v521_run_native_case(root,site,private,db,config,business,cfg_before,candidate,
+                         run_server,require_api,api,jar,url,pw):
+    import concurrent.futures,fcntl,sqlite3,time,urllib.request,urllib.error
+    source,scenario,receipt,fixture=candidate
+    for n in ("coordinate","install-ready","pulse-pid","install-continue"):
+        (fixture/n).unlink(missing_ok=True)
+    spec={"bytes":receipt["update_bytes"],"sha256":receipt["update_sha256"]}
+    raw=build.checked_archive(root/"built"/receipt["update_name"],spec)
+    repair=build.archive_files(raw)["repair-v2.47.521.php"].decode()
+    expected=build.decode_private(repair,"SOURCE_MANIFEST") if source.endswith("520") else build.decode_private(repair,"SOURCE_PROFILES")[source]
+    target=build.decode_private(repair,"TARGET_MANIFEST")
+    def files_match(ledger):
+        return all((site/k).is_file() and not (site/k).is_symlink()
+                   and hashlib.sha256((site/k).read_bytes()).hexdigest()==v for k,v in ledger.items())
+    def wait_for(fn,seconds,code):
+        deadline=time.monotonic()+seconds
+        while time.monotonic()<deadline:
+            if fn():return
+            time.sleep(.025)
+        raise ValueError(code)
+    lock_dir=Path("/tmp")/("vf-start-locks-"+hashlib.sha256(str(site).encode()).hexdigest()[:20])
+    # FPM/CLI use their actual global flock. Inspect kernel read lock owners
+    # only for this disposable site's inode, never system/user secrets.
+    def owns_read(pid):
+        lock=lock_dir/"global.lock"
+        if not lock.exists():return False
+        st=lock.stat()
+        for line in Path("/proc/locks").read_text().splitlines():
+            col=line.split()
+            if len(col)>=8 and col[1:4]==["FLOCK","ADVISORY","READ"] and col[4]==str(pid):
+                try:
+                    major,minor,ino=col[5].split(":")
+                    if (int(major,16),int(minor,16),int(ino))==(os.major(st.st_dev),os.minor(st.st_dev),st.st_ino):return True
+                except ValueError:pass
+        return False
+    def intent_held():
+        path=lock_dir/"upgrade-intent.lock"
+        if not path.is_file():return False
+        with path.open("rb") as f:
+            try:fcntl.flock(f,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            except BlockingIOError:return True
+            fcntl.flock(f,fcntl.LOCK_UN);return False
+    with run_server(auth=True):
+        csrf=require_api("login",{"password":pw})["csrf"]
+        baseline=require_api("system_baseline_report")
+        need(any(x.get("name")=="PHP SAPI" and x.get("value")=="fpm-fcgi"
+                 for x in baseline["environment"]["rows"]),"V521_FPM_SAPI")
+        require_api("update_check",{},csrf)
+        before=require_api("update_status")["status"]
+        need(before["current_version"]==source and before["latest_version"]=="2.47.521"
+             and before["can_update"] is True,"V521_DIRECT_SOURCE_DISCOVERY")
+        prep=require_api("update_prepare",{},csrf)["result"];op=prep["operation_id"]
+        need(re.fullmatch(r"[0-9]{14}-[a-f0-9]{16}",op)
+             and prep["update_package_sha256"]==spec["sha256"] and prep["update_package_bytes"]==spec["bytes"]
+             and all(prep["checks"].get(k)=="pass" for k in ("manifest_identity","release_tag","release_asset","bytes","sha256","atomic_self_test","recovery_point")),
+             "V521_NATIVE_PREPARED_IDENTITY")
+        journal=private/"updates"/"journals"/(op+".json")
+        need(shared.load(shared.local_file(journal.parent,journal.name))["result"]=="prepared"
+             and files_match(expected),"V521_EXACT_SOURCE_PREPARE")
+        holder=None;release=root/("worker-release-"+source+"-"+scenario)
+        worker_ready=root/("worker-ready-"+source+"-"+scenario)
+        if scenario in ("concurrent","timeout"):
+            # Execute the actual issued Worker and an actual integrity job.
+            # Its shutdown hook extends the lifetime of its existing SH lease
+            # in this private test only, making long-running contention
+            # deterministic without modifying installed runtime or flock.
+            job=require_api("job_enqueue",{"job_type":"integrity","scope":"all","priority":1},csrf)["job"]
+            job_id=int(job["id"])
+            worker_hook=root/("worker-hook-"+source+"-"+scenario+".php")
+            hook=r'''<?php
+register_shutdown_function(static function(){
+    $lease=$GLOBALS['vf_request_global_barrier']??null;
+    if(!$lease instanceof VfBarrierLease){exit(71);}
+    file_put_contents($argv[1],(string)getmypid(),LOCK_EX);
+    $until=hrtime(true)+90000000000;
+    while(!is_file($argv[2])){
+        if(hrtime(true)>=$until)exit(72);
+        usleep(20000);
+    }
+});
+'''
+            # PHP closure uses the real CLI's global argv, not product input.
+            hook=hook.replace('$lease=$GLOBALS','global $argv;\n    $lease=$GLOBALS',1)
+            shared.write_private(worker_hook,hook.encode())
+            holder=subprocess.Popen(["php","-d","auto_prepend_file="+str(worker_hook),
+                       str(site/"cli/worker.php"),str(worker_ready),str(release)],
+                       cwd=site,env=clean_env(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        try:
+            if holder:
+                wait_for(lambda:worker_ready.is_file() and holder.poll() is None,35,"V521_REAL_WORKER_NOT_READY")
+                need(int(worker_ready.read_text())==holder.pid and owns_read(holder.pid),"V521_REAL_WORKER_SH_NOT_OBSERVED")
+                with sqlite3.connect(db) as conn:
+                    job_state=conn.execute("SELECT state FROM background_jobs WHERE id=?",(job_id,)).fetchone()
+                    need(job_state==("completed",),"V521_REAL_WORKER_JOB_NOT_COMPLETED")
+                print("P01_V521_REAL_WORKER_SHARED_LEASE=PASS;SOURCE="+source+";CASE="+scenario,flush=True)
+            if scenario=="concurrent":
+                (fixture/"coordinate").touch()
+                # Two genuine PHP-FPM requests with the same authenticated
+                # session; the second takes global SH before waiting on PHP
+                # session. The package must release its own session to drain.
+                def pulse():
+                    cookie="; ".join(c.name+"="+c.value for c in jar)
+                    opn=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    request=urllib.request.Request(url+"/api.php?action=job_auto_pulse",data=b"{}",
+                        headers={"Cookie":cookie,"X-CSRF-Token":csrf,"Content-Type":"application/json"})
+                    with opn.open(request,timeout=80) as response:return shared.load(response.read(1024*1024))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    install=pool.submit(api,"update_install",{"operation_id":op},csrf)
+                    try:
+                        wait_for(lambda:(fixture/"install-ready").is_file(),10,"V521_INSTALL_SESSION_NOT_OBSERVED")
+                        other=pool.submit(pulse)
+                        wait_for(lambda:(fixture/"pulse-pid").is_file(),5,"V521_CONCURRENT_FPM_NOT_STARTED")
+                        pid=int((fixture/"pulse-pid").read_text())
+                        need(pid!=int((fixture/"install-ready").read_text()),"V521_DISTINCT_FPM_WORKER")
+                        wait_for(lambda:owns_read(pid),5,"V521_CONCURRENT_HTTP_SH_NOT_OBSERVED")
+                        (fixture/"install-continue").touch()
+                        wait_for(intent_held,10,"V521_INTENT_NOT_OBSERVED")
+                        # Keep actual Worker SH beyond former 1.5s deadline.
+                        time.sleep(3)
+                        need(holder.poll() is None and not install.done(),"V521_UPGRADE_WAIT_NOT_OBSERVED")
+                        release.touch()
+                        status,result=install.result(timeout=80)
+                        need(other.result(timeout=15).get("ok") is True,"V521_SESSION_PEER_DRAIN")
+                        print("P01_V521_ACTUAL_SESSION_AND_WORKER_DRAIN=PASS;SOURCE="+source,flush=True)
+                    finally:
+                        (fixture/"install-continue").touch();release.touch()
+            else:
+                status,result=api("update_install",{"operation_id":op},csrf)
+                if holder:need(holder.poll() is None,"V521_TIMEOUT_HOLDER_EXITED_EARLY")
+        finally:
+            if holder:
+                release.touch()
+                try:worker_stdout=holder.communicate(timeout=8)[0]
+                except subprocess.TimeoutExpired:holder.kill();holder.communicate();raise ValueError("V521_WORKER_CLEANUP")
+                need(holder.returncode==0 and b"WORKER_HANDLED=" in worker_stdout,"V521_REAL_WORKER_EXIT")
+            for n in ("coordinate","install-ready","pulse-pid","install-continue"):(fixture/n).unlink(missing_ok=True)
+        row=shared.load(shared.local_file(journal.parent,journal.name))
+        pending=(private/"updates"/"p01-atomic-transaction.json").exists()
+        if scenario!="concurrent":
+            cause="Atomic 维护锁等待超时" if scenario=="timeout" else "Injected failure after source apply"
+            need(status==409 and result.get("ok") is not True and cause in str(row.get("error",""))
+                 and row.get("result")=="failed_rolled_back" and (site/"VERSION.txt").read_text().strip()==source
+                 and not pending and files_match(expected) and config.read_bytes()==cfg_before and business(),
+                 "V521_NATIVE_FAILURE_RECOVERY")
+            print("P01_V521_NATIVE_"+scenario.upper()+"_SAFE=PASS;SOURCE="+source,flush=True)
+            return
+        need(status==200 and result.get("ok") is True and result["result"]["updated"] is True
+             and row["result"]=="success" and (site/"VERSION.txt").read_text().strip()=="2.47.521"
+             and not pending and files_match(target) and business(),"V521_NATIVE_CONCURRENT_APPLY")
+        require_api("update_check",{},csrf)
+        now=require_api("update_status")["status"]
+        matches=[x for x in now["history"] if x.get("operation_id")==op]
+        need(now["current_version"]=="2.47.521" and now["latest_version"]=="2.47.521"
+             and now["available"] is False and now["can_update"] is False and now["notification_pending"] is False
+             and now["install_recovery"]["required"] is False and len(matches)==1 and matches[0]["result"]=="success",
+             "V521_NATIVE_HISTORY_AND_NO_REPEAT")
+        # The actual target runtime defers new background work during an
+        # intent lease and resumes when the lease is normally released.
+        intent=lock_dir/"upgrade-intent.lock"
+        need(intent.is_file(),"V521_INTENT_INODE")
+        with intent.open("rb") as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            try:
+                deferred=command(["php",str(site/"cli/worker.php")],cwd=site,timeout=15)
+                need(b"WORKER_DEFERRED=UPGRADE" in deferred,"V521_TARGET_WORKER_DEFERRAL")
+                pulse=require_api("job_auto_pulse",{},csrf)["pulse"]
+                need(pulse.get("reason")=="upgrade_pending","V521_TARGET_PULSE_DEFERRAL")
+            finally:fcntl.flock(f,fcntl.LOCK_UN)
+        need(b"WORKER_HANDLED=" in command(["php",str(site/"cli/worker.php")],cwd=site,timeout=90),"V521_TARGET_WORKER_RESUME")
+        print("P01_V521_NATIVE_CONCURRENT_APPLY_AND_HISTORY=PASS;SOURCE="+source+";SAPI=FPM_FCGI",flush=True)
+
+
 def v520_http(root,req):
     need(shared.load(shared.local_file(root,"v520-inspected.json"))==req,"V520_HTTP_INSPECT_REQUIRED")
     need(v520_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"v520-channel.json"),
@@ -1360,6 +1649,7 @@ def admit():
         print("P01_REVIEWED_REQUEST=PASS")
         return
     q=build.reviewed_inputs(root/"review.json")
+    if build.is_v521_review(q):need(request["remote"]=="none" and request["candidate_pr"]==1990,"V521_PRE_RELEASE_NO_CREDENTIAL_SCOPE")
     need(build.is_v516_bootstrap_review(q)==(request["remote"]=="legacy-bootstrap"),
          "LEGACY_PROFILE_MODE_BINDING")
     if request["remote"] == "legacy-bootstrap":
@@ -1373,6 +1663,7 @@ def admit():
     shared.write_private(root/"request.json",json.dumps(request).encode())
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:
         f.write("source="+q["target_sha"]+"\nremote="+request["remote"]+"\n")
+        if build.is_v521_review(q):f.write("history_fpm=yes\n")
     print("P01_REVIEWED_REQUEST=PASS")
 
 
@@ -1405,6 +1696,7 @@ def read_inputs():
         verify_legacy_owning_review(api, repo, req, q)
     print("P01_LIVE_GOV_AND_OWNING=PASS")
     build.download_reviewed_predecessor(q,root/"originals")
+    if build.is_v521_review(q):build.download_reviewed_predecessor(build.P01_V521_OLDER,root/"older-originals")
 
 
 def print_installed_delta_receipt(stdout, q):
@@ -1536,6 +1828,10 @@ def prove():
             result=command(argv,cwd=CANDIDATE,timeout=90)
             need(marker.encode() in result,"P01_V520_SCOPED_TEST")
         print("P01_V520_SCOPED_UNIT_AND_UI=PASS")
+    if build.is_v521_review(q):
+        for argv,marker in ((["php","tests/unit/p01_update_interrupted_install_fail_closed.php"],"P01_MAINTENANCE_INTENT_AND_FAILURE_CLASSIFICATION=PASS"),(["node","tests/unit/p01_ia6_update_oneclick_modal_return_native.cjs"],"P01_HTTP_FAILURE_HISTORY_REFRESH=PASS")):
+            need(marker.encode() in command(argv,cwd=CANDIDATE,timeout=90),"P01_V521_SCOPED_UNIT")
+        print("P01_V521_SCOPED_UNIT=PASS")
     target=CANDIDATE
     out=root/"built"
     run_build(q,target,out)
@@ -1557,6 +1853,9 @@ def prove():
     if build.is_v520_history_review(q):
         required |= {"P01_V520_SSH_HISTORY_IDEMPOTENT=PASS","P01_V520_SSH_HISTORY_ROLLBACK=PASS","P01_V520_SSH_HISTORY_INTERRUPTED_RECOVERY=PASS","P01_V520_SSH_HISTORY_WRITE_FAILURE_ROLLBACK=PASS"}
     need(result.returncode==0 and required<=markers,"P01_REAL_ATOMIC_GATE")
+    if build.is_v521_review(q):
+        v521_http_accept(root,req,shared.load((out/"P01_MAINTENANCE_ARTIFACT_RECEIPT.json").read_bytes()))
+        markers.add("P01_V521_DUAL_SOURCE_NATIVE_FPM=PASS")
     need(local_git(CANDIDATE,"rev-parse","HEAD")==req["review"]["target_sha"] and
          not local_git(CANDIDATE,"status","--porcelain"),"PRODUCT_SOURCE_CHANGED")
     receipt=shared.load((out/"P01_MAINTENANCE_ARTIFACT_RECEIPT.json").read_bytes())
