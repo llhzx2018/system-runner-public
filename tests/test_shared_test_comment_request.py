@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from shared_test_comment_request import (OWNER, CONTROL_PR, PREFIX, parse_owner_comment,
-    InvalidTask, verify_p07_repository, gov_review_metadata, gov_source_commands)
+    InvalidTask, verify_p07_repository, gov_review_metadata, gov_source_commands,
+    dev02_review_metadata, dev02_asset_changes, run_dev02_review)
 
 
 def request():
@@ -130,6 +131,152 @@ class TestOwnerCommentGateway(unittest.TestCase):
                     "python3 -B -m unittest discover -s /tmp -p 'test_a.py' -v", "|"):
             with self.assertRaises(InvalidTask):
                 gov_source_commands(prefix+bad, base, head)
+
+    def test_dev02_owner_comment_is_fixed_and_does_not_authorize_other_tests(self):
+        job = request()
+        job.update(project="DEV02", test_id="dev02-asset-review")
+        job["source"]["repo"] = "llhzx2018/dev-web"
+        self.assertEqual(admit(event(job))["test_id"], "dev02-asset-review")
+        for changes in ({"project": "P12"}, {"test_id": "git-integrity"},
+                        {"kind": "install_restore", "profile": "heavy"},
+                        {"privacy": "PRIVATE_SOURCE", "allow_public_ephemeral": True},
+                        {"privacy": "PRIVATE_EVIDENCE"}, {"profile": "normal"}):
+            with self.assertRaises(InvalidTask):
+                admit(event(dict(job, **changes)))
+        for k, v in (("repo", "llhzx2018/dev-wordpress"), ("tree_sha", None)):
+            bad = copy.deepcopy(job)
+            bad["source"][k] = v
+            with self.assertRaises(InvalidTask):
+                admit(event(bad))
+        flow = (Path(__file__).resolve().parents[1] / ".github/workflows/shared-test-on-demand.yml").read_text()
+        self.assertIn("DEV02:dev-web:dev02-asset-review", flow)
+        self.assertIn('"$GITHUB_EVENT_NAME" == issue_comment', flow)
+        self.assertNotIn("'dev02-asset-review'", next(x for x in flow.splitlines()
+                         if "options:" in x and "git-integrity" in x))
+        self.assertLess(flow.index("--verify-dev02-pr"), flow.index("Exact private source transient checkout"))
+        self.assertIn("--run-dev02-review", flow)
+        self.assertIn('"$RUNNER_TEMP/vf-dev02-asset-review.json"', flow)
+
+    def test_dev02_exact_owner_pr_repo_and_tree(self):
+        root = "/repos/llhzx2018/dev-web"
+        base, head, tree = "a"*40, "b"*40, "c"*40
+        identity = {"id": 1486356994}
+        pr = {"number": 5, "state": "open", "user": {"login": OWNER},
+              "head": {"sha": head, "repo": identity},
+              "base": {"ref": "main", "sha": base, "repo": identity}, "body": "review"}
+        responses = {
+            root: dict(identity, full_name="llhzx2018/dev-web", private=True, default_branch="main"),
+            root+"/git/ref/heads/main": {"object": {"sha": base}},
+            root+"/commits/"+head+"/pulls?per_page=100": [pr],
+            root+"/pulls/5": pr,
+            root+"/git/commits/"+head: {"sha": head, "tree": {"sha": tree}},
+        }
+        def api(method, path):
+            self.assertEqual(method, "GET")
+            return responses[path]
+        self.assertEqual(dev02_review_metadata(api, head, tree),
+                         {"base": base, "head": head, "tree": tree})
+        for bad in (dict(pr, user={"login": "other"}), dict(pr, base=dict(pr["base"], sha=head)),
+                    dict(pr, head=dict(pr["head"], repo={"id": 1})), dict(pr, state="closed")):
+            responses[root+"/pulls/5"] = bad
+            with self.assertRaises(InvalidTask):
+                dev02_review_metadata(api, head, tree)
+        responses[root+"/pulls/5"] = pr
+        with self.assertRaises(InvalidTask):
+            dev02_review_metadata(api, head, "d"*40)
+        responses[root] = dict(responses[root], id=1)
+        with self.assertRaises(InvalidTask):
+            dev02_review_metadata(api, head, tree)
+
+    def test_dev02_scope_rejects_remote_apply_workflow_dependency_and_deletions(self):
+        valid = b"A\0src/Storage/PrivateFileStore.php\0M\0tests/integration/exact_git_consumer.py\0"
+        self.assertEqual(dev02_asset_changes(valid),
+                         ["src/Storage/PrivateFileStore.php", "tests/integration/exact_git_consumer.py"])
+        for forbidden in (
+                b"M\0.github/workflows/asset-checks.yml\0",
+                b"A\0src/Update/RemoteApply.php\0",
+                b"A\0src/Backup/NewBackup.php\0",
+                b"A\0tests/integration/shipping_remote_witness.py\0",
+                b"M\0tooling/asset_pack.py\0", b"M\0composer.json\0",
+                b"M\0VERSION\0", b"M\0AGENTS.md\0",
+                b"T\0src/Storage/PrivateFileStore.php\0",
+                b"D\0src/Storage/PrivateFileStore.php\0",
+                b"A\0src/Storage/../Security/X.php\0"):
+            with self.subTest(path=forbidden), self.assertRaises(InvalidTask):
+                dev02_asset_changes(valid + forbidden)
+        with self.assertRaises(InvalidTask):
+            dev02_asset_changes(b"M\0docs/assets/CATALOG.md\0")
+
+    def test_dev02_fixture_checks_real_git_diff_fixed_argv_and_no_inherited_secret(self):
+        # Synthetic Git fixture + mocked phase result, not a private product proof.
+        import contextlib
+        import io
+        import os
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+        from shared_test_execution import PhaseResult
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            runtime = Path(directory) / "runtime"
+            root.mkdir()
+            runtime.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL).decode().strip()
+            git("init", "-q")
+            git("config", "user.name", "Synthetic")
+            git("config", "user.email", "synthetic@example.invalid")
+            git("commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", base)
+            path = root / "src/Storage/Synthetic.php"
+            path.parent.mkdir(parents=True)
+            path.write_text("<?php\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "candidate")
+            head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+            meta = runtime / "vf-dev02-asset-review.json"
+            meta.write_text(json.dumps(dict(base=base, head=head, tree=tree)), encoding="utf-8")
+            calls = []
+            proof = dict(status="EXACT_GIT_INDEPENDENT_CONSUMER_PASS", commit=head,
+                         source_copied=True, remote_runtime_required=False, modules=["STO01"],
+                         sha256=["a"*64], storage_assertions=1)
+            def execute(argv, *, cwd, env, phase, timeout):
+                self.assertEqual(cwd, root)
+                self.assertNotIn("VF_PRIVATE_READ_TOKEN", env)
+                self.assertNotIn("GITHUB_TOKEN", env)
+                self.assertNotIn("GITHUB_ENV", env)
+                self.assertNotIn("SSH_AUTH_SOCK", env)
+                self.assertEqual(timeout, 180)
+                self.assertTrue(Path(env["TMPDIR"]).is_relative_to(runtime))
+                calls.append(argv)
+                return PhaseResult(phase, 0, "EXIT_ZERO",
+                                   json.dumps(proof).encode() if phase == "exact-consumer" else b"")
+            old = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, {"RUNNER_TEMP": str(runtime), "VF_PRIVATE_READ_TOKEN": "synthetic-sentinel"}), \
+                     patch("shared_test_execution.run_trusted_phase", side_effect=execute), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    run_dev02_review()
+                    self.assertEqual(calls, [
+                        ["php", "-l", "src/Storage/Synthetic.php"],
+                        ["php", "tests/evolution/test_second_module.php"],
+                        ["python3", "-B", "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_asset_pack.py", "-v"],
+                        ["python3", "-B", "tests/integration/exact_git_consumer.py"],
+                    ])
+                    self.assertEqual(list(runtime.iterdir()), [meta])
+                    proof["modules"] = ["SEC01"]
+                    with self.assertRaisesRegex(InvalidTask, "DEV02_CONSUMER_IDENTITY"):
+                        run_dev02_review()
+                    self.assertEqual(list(runtime.iterdir()), [meta])
+                    calls.clear()
+                    path.write_text("<?php // uncommitted\n", encoding="utf-8")
+                    with self.assertRaisesRegex(InvalidTask, "DEV02_CHECKOUT_IDENTITY"):
+                        run_dev02_review()
+                    self.assertEqual(calls, [])
+            finally:
+                os.chdir(old)
 
     def test_foreign_actor_and_rerun_actor_refused(self):
         with self.assertRaisesRegex(InvalidTask, "COMMENT_OWNER_NOT_VERIFIED"):

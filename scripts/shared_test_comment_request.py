@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import sys
 import urllib.request
 from pathlib import Path
@@ -21,7 +22,7 @@ OWNER = "llhzx2018"
 CONTROL_PR = 4475
 PREFIX = "VFTEST_REQUEST_V1\n"
 MAX_BODY_BYTES = 3000
-TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review"}
 PROJECT_REPOS = {
     "P11": {"vf-startnew"},
     "P12": {"vf-doc"},
@@ -29,6 +30,7 @@ PROJECT_REPOS = {
     "P08": {"vf-adops"},
     "S01": {"vf-tools-theme", "vf-tools-ops", "vf-tools-m3u8"},
     "GOV01": {"gov-doc"},
+    "DEV02": {"dev-web"},
 }
 
 
@@ -113,35 +115,41 @@ GOV_SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 def gov_review_metadata(api, sha: str, tree: str) -> dict:
     """Read the exact open Owner PR and current main with existing read-only access."""
+    return _owner_pr_metadata(api, sha, tree, repo_name=GOV_REPO, repo_id=GOV_REPO_ID, prefix="GOV")
+
+
+def _owner_pr_metadata(api, sha: str, tree: str, *, repo_name: str, repo_id: int, prefix: str) -> dict:
+    """Only invoked by fixed trusted repository profiles, never a request-supplied repo."""
+
     if not GOV_SHA.fullmatch(sha) or not GOV_SHA.fullmatch(tree):
-        raise InvalidTask("GOV_SOURCE_IDENTITY")
-    root = "/repos/" + GOV_REPO
+        raise InvalidTask(prefix + "_SOURCE_IDENTITY")
+    root = "/repos/" + repo_name
     repo = api("GET", root)
-    if (repo.get("id") != GOV_REPO_ID or repo.get("full_name") != GOV_REPO
+    if (repo.get("id") != repo_id or repo.get("full_name") != repo_name
             or repo.get("private") is not True or repo.get("default_branch") != "main"):
-        raise InvalidTask("GOV_REPOSITORY_IDENTITY")
+        raise InvalidTask(prefix + "_REPOSITORY_IDENTITY")
     main = api("GET", root + "/git/ref/heads/main").get("object", {}).get("sha")
     if not isinstance(main, str) or not GOV_SHA.fullmatch(main) or main == sha:
-        raise InvalidTask("GOV_MAIN_IDENTITY")
+        raise InvalidTask(prefix + "_MAIN_IDENTITY")
     matches = api("GET", root + "/commits/" + sha + "/pulls?per_page=100")
     if not isinstance(matches, list):
-        raise InvalidTask("GOV_PR_LOOKUP")
+        raise InvalidTask(prefix + "_PR_LOOKUP")
     candidates = [p for p in matches if p.get("state") == "open"
                   and p.get("head", {}).get("sha") == sha
                   and p.get("base", {}).get("ref") == "main"]
     if len(candidates) != 1 or type(candidates[0].get("number")) is not int:
-        raise InvalidTask("GOV_PR_NOT_UNIQUE")
+        raise InvalidTask(prefix + "_PR_NOT_UNIQUE")
     number = candidates[0]["number"]
     pr = api("GET", root + "/pulls/" + str(number))
     head, base = pr.get("head", {}), pr.get("base", {})
     body = pr.get("body")
     if (number <= 0 or pr.get("number") != number or pr.get("state") != "open"
             or pr.get("user", {}).get("login") != OWNER
-            or head.get("sha") != sha or head.get("repo", {}).get("id") != GOV_REPO_ID
+            or head.get("sha") != sha or head.get("repo", {}).get("id") != repo_id
             or base.get("sha") != main or base.get("ref") != "main"
-            or base.get("repo", {}).get("id") != GOV_REPO_ID
+            or base.get("repo", {}).get("id") != repo_id
             or not isinstance(body, str) or len(body.encode("utf-8")) > 65536):
-        raise InvalidTask("GOV_PR_IDENTITY")
+        raise InvalidTask(prefix + "_PR_IDENTITY")
     return {"base": main, "head": sha, "tree": tree, "body": body}
 
 
@@ -214,8 +222,138 @@ def run_gov_review() -> None:
     print("GOV_EXACT_TREE=" + tree)
 
 
+DEV02_REPO = "llhzx2018/dev-web"
+DEV02_REPO_ID = 1486356994
+DEV02_ASSET_SOURCE = re.compile(r"src/(?:Storage|Security|Observability)/[A-Z][A-Za-z0-9]*\.php\Z")
+DEV02_ASSET_FILES = {
+    "docs/architecture/modules.json", "docs/assets/CATALOG.md",
+    "docs/authority/RPD.md", "docs/authority/ACCEPTANCE_MATRIX.md",
+    "tests/fixtures/modules-with-second.json",
+    "tests/integration/exact_git_consumer.py",
+    "tests/python/test_asset_pack.py", "tests/private_file_store.php",
+}
+
+
+def dev02_review_metadata(api, sha: str, tree: str) -> dict:
+    meta = _owner_pr_metadata(api, sha, tree, repo_name=DEV02_REPO,
+                              repo_id=DEV02_REPO_ID, prefix="DEV02")
+    actual = api("GET", "/repos/" + DEV02_REPO + "/git/commits/" + sha)
+    if actual.get("sha") != sha or actual.get("tree", {}).get("sha") != tree:
+        raise InvalidTask("DEV02_SOURCE_TREE_IDENTITY")
+    return {key: meta[key] for key in ("base", "head", "tree")}
+
+
+def dev02_asset_changes(raw: bytes) -> list[str]:
+    """Only portable source/selection tests. No updater, dependencies, workflows, or deletion."""
+    fields = raw.split(b"\0")
+    if not fields or fields.pop() != b"" or not fields or len(fields) % 2 or len(fields) > 128:
+        raise InvalidTask("DEV02_ASSET_DIFF_FORMAT")
+    paths = []
+    for status, encoded in zip(fields[::2], fields[1::2]):
+        path = encoded.decode("ascii")
+        if status not in {b"A", b"M"} or not (path in DEV02_ASSET_FILES or DEV02_ASSET_SOURCE.fullmatch(path)):
+            raise InvalidTask("DEV02_ASSET_DIFF_SCOPE")
+        paths.append(path)
+    if len(paths) != len(set(paths)) or not any(DEV02_ASSET_SOURCE.fullmatch(p) for p in paths):
+        raise InvalidTask("DEV02_ASSET_SOURCE_REQUIRED")
+    return paths
+
+
+def dev02_review_file() -> Path:
+    return Path(os.environ["RUNNER_TEMP"]) / "vf-dev02-asset-review.json"
+
+
+def run_dev02_review() -> None:
+    """Reuse actual owning selection/consumer commands with only synthetic file inputs."""
+    from shared_test_execution import run_trusted_phase
+
+    meta = json.loads(dev02_review_file().read_text(encoding="utf-8"))
+    base, head, tree = (meta[key] for key in ("base", "head", "tree"))
+    if set(meta) != {"base", "head", "tree"} or not all(
+            isinstance(x, str) and GOV_SHA.fullmatch(x) for x in (base, head, tree)):
+        raise InvalidTask("DEV02_SOURCE_IDENTITY")
+    root = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="vf-dev02-asset-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+        env = {"PATH": os.defpath + ":/usr/local/bin", "HOME": tmp, "TMPDIR": tmp,
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+               "GIT_TERMINAL_PROMPT": "0"}
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, env=env,
+                                           stderr=subprocess.DEVNULL, timeout=30)
+
+        def clean():
+            return not git("status", "--porcelain", "--untracked-files=normal").strip()
+
+        if (git("rev-parse", "HEAD").decode().strip() != head
+                or git("rev-parse", "HEAD^{tree}").decode().strip() != tree
+                or git("rev-parse", "refs/remotes/origin/main").decode().strip() != base
+                or git("merge-base", base, head).decode().strip() != base or not clean()):
+            raise InvalidTask("DEV02_CHECKOUT_IDENTITY")
+        paths = dev02_asset_changes(git("diff", "--name-status", "--no-renames",
+                                        "--no-ext-diff", "-z", base, head, "--"))
+        for path in paths:
+            record = git("ls-tree", "-z", head, "--", path)
+            if (not record.startswith((b"100644 blob ", b"100755 blob "))
+                    or record.count(b"\0") != 1):
+                raise InvalidTask("DEV02_ASSET_REGULAR_FILE_REQUIRED")
+
+        commands = [("php-lint", ["php", "-l", path]) for path in paths if path.endswith(".php")]
+        commands += [
+            ("module-canary", ["php", "tests/evolution/test_second_module.php"]),
+            ("package-tests", ["python3", "-B", "-m", "unittest", "discover", "-s",
+                               "tests/python", "-p", "test_asset_pack.py", "-v"]),
+            ("exact-consumer", ["python3", "-B", "tests/integration/exact_git_consumer.py"]),
+        ]
+        for number, (phase, argv) in enumerate(commands, 1):
+            result = run_trusted_phase(argv, cwd=root, env=env, phase=phase, timeout=180)
+            if not result.ok:
+                print("DEV02_ASSET_STEP_" + str(number) + "=FAIL", flush=True)
+                raise InvalidTask("DEV02_ASSET_TEST_FAILED")
+            if phase == "exact-consumer":
+                proof = json.loads(result.private_output)
+                expected_modules = {"Storage": "STO01", "Security": "SEC01", "Observability": "OBS01"}
+                required = {expected_modules[p.split("/")[1]] for p in paths if DEV02_ASSET_SOURCE.fullmatch(p)}
+                if not isinstance(proof, dict):
+                    raise InvalidTask("DEV02_CONSUMER_IDENTITY")
+                modules, digests = proof.get("modules"), proof.get("sha256")
+                if (proof.get("status") != "EXACT_GIT_INDEPENDENT_CONSUMER_PASS"
+                        or proof.get("commit") != head or proof.get("source_copied") is not True
+                        or proof.get("remote_runtime_required") is not False
+                        or not isinstance(modules, list) or not all(isinstance(m, str) for m in modules)
+                        or len(modules) != len(set(modules)) or not required <= set(modules)
+                        or not isinstance(digests, list) or len(digests) != len(modules)
+                        or not all(isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for d in digests)):
+                    raise InvalidTask("DEV02_CONSUMER_IDENTITY")
+                if "STO01" in required:
+                    count = proof.get("storage_assertions")
+                    if type(count) is not int or not 1 <= count <= 1000:
+                        raise InvalidTask("DEV02_STORAGE_ASSERTIONS_MISSING")
+                    print("DEV02_STORAGE_ASSERTIONS=" + str(count))
+            print("DEV02_ASSET_STEP_" + str(number) + "=PASS", flush=True)
+        if not clean():
+            raise InvalidTask("DEV02_ASSET_TEST_DIRTY_CHECKOUT")
+    print("DEV02_ASSET_CONSUMER=PASS COUNT=" + str(len(commands)))
+    print("DEV02_EXACT_BASE=" + base)
+    print("DEV02_EXACT_HEAD=" + head)
+    print("DEV02_EXACT_TREE=" + tree)
+    print("DEV02_TEST_WORKSPACE_CLEANUP=PASS")
+
+
 def main() -> int:
     try:
+        if sys.argv[1:] == ["--verify-dev02-pr"]:
+            from shared_test_actions_bridge import GithubApiHTTPS
+            meta = dev02_review_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN")),
+                                         os.environ["VF_SHA"], os.environ["VF_TREE"])
+            with dev02_review_file().open("x", encoding="utf-8") as f:
+                json.dump(meta, f)
+            print("DEV02_EXACT_OWNER_PR=PASS")
+            return 0
+        if sys.argv[1:] == ["--run-dev02-review"]:
+            run_dev02_review()
+            return 0
         if sys.argv[1:] == ["--verify-gov-pr"]:
             from shared_test_actions_bridge import GithubApiHTTPS
             meta = gov_review_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN")),
