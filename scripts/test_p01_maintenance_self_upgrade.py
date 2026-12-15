@@ -422,6 +422,14 @@ class IssuedChannelScope(unittest.TestCase):
 
 
 class V520HistoryScope(unittest.TestCase):
+    def test_lock_profile_is_exact(self):
+        q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":1989,
+           "remote":"app01-v520-channel","review":copy.deepcopy(proof.V520_LOCK)}
+        self.assertEqual(proof.v520_request(q),proof.V520_LOCK)
+        bad=copy.deepcopy(q);bad["review"]["channel_tree"]="0"*40
+        with self.assertRaises(Exception):proof.v520_request(bad)
+        with self.assertRaises(Exception):proof.v520_request(dict(q,recipient_der="bad"))
+
     def test_exact_review_no_general_ui_admission(self):
         with tempfile.TemporaryDirectory() as d:
             f=Path(d)/"q.json"
