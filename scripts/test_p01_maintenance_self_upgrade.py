@@ -542,6 +542,16 @@ class App03IssuedChannelScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"APP03_EXACT_READ_PROFILE"):
                 proof.app03_request(bad)
 
+    def test_exact_unrelated_main_delta(self):
+        old={"projects/P04.json":("blob","100644","a"*40,1)}
+        live=dict(old)
+        live[proof.APP03_OTHER_PROJECT]=("blob","100644",proof.APP03_OTHER_BLOB,1123)
+        proof.app03_live_delta(old,live)
+        for bad in (old,dict(live,**{"projects/P04.json":("blob","100644","b"*40,1)}),
+                    dict(live,**{proof.APP03_OTHER_PROJECT:("blob","100644","c"*40,1123)})):
+            with self.assertRaisesRegex(ValueError,"APP03_LIVE_UNRELATED_CHANNEL_DELTA"):
+                proof.app03_live_delta(old,bad)
+
     def test_read_only_and_no_build(self):
         self.assertEqual(set(proof.APP03_FULLS),{"2.8.12","2.8.13","2.8.14"})
         self.assertEqual(proof.APP03_UPDATE["id"],883843069)
