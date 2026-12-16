@@ -87,9 +87,11 @@ class Git:
         p.need(result.returncode == 0, "HOLD_GIT_" + args[0].upper())
         return result.stdout
 
-    def fetch(self, bare, remote, ref):
+    def fetch(self, bare, remote, ref, *, depth=1):
+        p.need(type(depth) is int and depth in (1, 2), "HOLD_FETCH_DEPTH")
         self.run(None, ["init", "--bare", str(bare)])
-        self.run(bare, ["fetch", "--no-tags", "--depth=1", remote, ref], network=True, timeout=180)
+        self.run(bare, ["fetch", "--no-tags", "--depth=" + str(depth), remote, ref],
+                 network=True, timeout=180)
         return self.run(bare, ["rev-parse", "FETCH_HEAD"]).decode().strip()
 
 
@@ -151,16 +153,74 @@ def verify_readback(git, bare, source, hold, hold_tree, members, specs, project,
                "HOLD_REMOTE_ORIGINAL")
 
 
-def check_reserved(api, project, version, source, tree, main):
+def checked_ref(api, project, version, source, tree, main):
     repo, rid, ref = identity(project, version, source, tree)
     p.need(p.match(p.HEX, main), "HOLD_MAIN")
     p.need(p.scope(api, project) == repo, "HOLD_PRIVATE_SCOPE")
     p.commit_tree(api, repo, source, tree)
     p.main_is(api, repo, main)
     row = p.get(api, repo, "/git/ref/" + ref.removeprefix("refs/"))
-    p.need(row.get("ref") == ref and row.get("object", {}).get("sha") == source
+    tip = row.get("object", {}).get("sha")
+    p.need(row.get("ref") == ref and p.match(p.HEX, tip)
            and row.get("object", {}).get("type") == "commit", "HOLD_RESERVED_REF")
+    return repo, rid, ref, tip
+
+
+def check_reserved(api, project, version, source, tree, main):
+    repo, rid, ref, tip = checked_ref(api, project, version, source, tree, main)
+    p.need(tip == source, "HOLD_RESERVED_REF")
     return repo, rid, ref
+
+
+def resume(api, token, work_parent, *, project, version, source, tree, main,
+           originals, receipt, revalidate_admission):
+    """Read-only continuation of an already attempted original retention.
+
+    Call only after the owning workflow re-admits the exact old evidence,
+    spool and recovery condition. The token need only read the same private
+    repository. No push, reservation, rebuild, write retry or fallback.
+    A still-reserved ref, changed source or any unexpected member fails closed.
+    """
+    p.need(callable(revalidate_admission) and isinstance(token, str) and bool(token),
+           "HOLD_ADMISSION")
+    revalidate_admission()
+    repo, rid, ref, hold = checked_ref(api, project, version, source, tree, main)
+    p.need(hold != source, "HOLD_RESUME_NOT_RETAINED")
+    members, specs = original_members(project, version, source, tree, originals, receipt)
+    remote = "https://github.com/" + repo + ".git"
+    with tempfile.TemporaryDirectory(prefix="vf-private-hold-resume-",
+                                     dir=private_parent(work_parent)) as tmp:
+        git = Git(Path(tmp), token)
+        bare = Path(tmp) / "readback.git"
+        p.need(git.fetch(bare, remote, ref, depth=2) == hold, "HOLD_REMOTE_REF")
+        hold_tree = git.run(bare, ["rev-parse", hold + "^{tree}"]).decode().strip()
+        p.need(p.match(p.HEX, hold_tree), "HOLD_REMOTE_TREE")
+        parents = [x for x in git.run(bare, ["cat-file", "-p", hold]).decode().splitlines()
+                   if x.startswith("parent ")]
+        p.need(parents == ["parent " + source], "HOLD_REMOTE_PARENT")
+        p.need(git.run(bare, ["rev-parse", source + "^{tree}"]).decode().strip() == tree,
+               "HOLD_SOURCE_TREE")
+        # Full actual diff: exact additions, regular modes, immutable blob IDs.
+        # NUL framing also rejects ambiguous filenames without decoding them.
+        actual = git.run(bare, ["diff-tree", "--no-commit-id", "--raw", "--no-abbrev",
+                                "--no-renames", "-r", "-z", tree, hold_tree])
+        expected = {
+            (":000000 100644 " + "0" * 40 + " " + p.blob(raw) + " A").encode()
+            + b"\0" + path.encode()
+            for path, raw in members.items()
+        }
+        fields = actual.split(b"\0")
+        p.need(fields[-1] == b"" and len(fields) == 2 * len(expected) + 1
+               and {fields[i] + b"\0" + fields[i+1]
+                    for i in range(0, len(fields)-1, 2)} == expected,
+               "HOLD_RESUME_DIFF")
+        verify_readback(git, bare, source, hold, hold_tree, members, specs,
+                        project, version, originals)
+        revalidate_admission()
+        p.need(checked_ref(api, project, version, source, tree, main) ==
+               (repo, rid, ref, hold), "HOLD_REMOTE_DRIFT")
+    return {"repository": repo, "repository_id": rid, "ref": ref, "source": source,
+            "tree": tree, "hold": hold, "hold_tree": hold_tree, "assets": specs}
 
 
 def private_parent(work_parent):
