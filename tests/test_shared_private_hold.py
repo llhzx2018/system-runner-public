@@ -205,5 +205,123 @@ class NativeHoldTests(unittest.TestCase):
         self.assertEqual(list(self.workspace.iterdir()), [])
 
 
+    def resume(self, **changes):
+        return h.resume(self.api, "synthetic-read-only", self.workspace,
+                        **dict(self.kwargs(), originals=self.originals, receipt=self.receipt, **changes))
+
+    def test_resume_after_successful_push_interrupted_readback(self):
+        self.fixture()
+        local = self.local
+
+        class Interrupted(local):
+            def fetch(self, bare, remote, ref, **kw):
+                if bare.name == "readback.git":
+                    raise TimeoutError("synthetic readback interruption")
+                return super().fetch(bare, remote, ref, **kw)
+
+        with patch.object(h, "Git", Interrupted):
+            with self.assertRaises(TimeoutError):
+                self.retain()
+        hold = self.tip()
+        self.assertNotEqual(hold, self.source)
+        self.assertEqual(list(self.workspace.iterdir()), [])
+        self.calls.clear()
+        with patch.object(h, "Git", local), patch.object(h, "build_commit",
+                                                        side_effect=AssertionError("no rebuild")):
+            proof = self.resume()
+        self.assertEqual(proof["hold"], hold)
+        self.assertEqual(self.tip(), hold)
+        self.assertEqual(self.tip("refs/heads/main"), self.source)
+        self.assertEqual([x[0] for x in self.calls], ["fetch"])
+        self.assertIn("--depth=2", self.calls[0])
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_resume_reserved_ref_never_writes(self):
+        self.fixture()
+        with patch.object(h, "Git", self.local):
+            with self.assertRaisesRegex(ValueError, "HOLD_RESUME_NOT_RETAINED"):
+                self.resume()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.tip(), self.source)
+
+    def test_resume_rejects_extra_path_or_wrong_mode_or_bytes(self):
+        for fault in ("extra", "mode", "bytes"):
+            with self.subTest(fault=fault):
+                self.fixture()
+                with patch.object(h, "Git", self.local):
+                    proof = self.retain()
+                self.git.run(self.remote, ["read-tree", proof["hold"]])
+                members, _ = h.original_members(self.project, self.version, self.source,
+                                                  self.tree, self.originals, self.receipt)
+                path = sorted(members)[0]
+                raw = members[path]
+                if fault == "extra":
+                    path += ".extra"
+                if fault == "bytes":
+                    raw += b"unexpected"
+                blob = self.git.run(self.remote, ["hash-object", "-w", "--stdin", raw]).decode().strip()
+                mode = "100755" if fault == "mode" else "100644"
+                self.git.run(self.remote, ["update-index", "--add", "--cacheinfo",
+                                          mode + "," + blob + "," + path])
+                ht = self.git.run(self.remote, ["write-tree"]).decode().strip()
+                bad = self.git.run(self.remote, ["commit-tree", ht, "-p", self.source,
+                                                "-m", "synthetic wrong hold"]).decode().strip()
+                self.git.run(self.remote, ["update-ref", self.ref, bad])
+                self.calls.clear()
+                with patch.object(h, "Git", self.local):
+                    with self.assertRaisesRegex(ValueError, "HOLD_RESUME_DIFF"):
+                        self.resume()
+                self.assertEqual(self.tip(), bad)
+                self.assertEqual([x[0] for x in self.calls], ["fetch"])
+
+    def test_resume_rejects_wrong_parent(self):
+        self.fixture()
+        with patch.object(h, "Git", self.local):
+            proof = self.retain()
+        bad = self.git.run(self.remote, ["commit-tree", proof["hold_tree"], "-p", proof["hold"],
+                                        "-m", "synthetic wrong parent"]).decode().strip()
+        self.git.run(self.remote, ["update-ref", self.ref, bad])
+        self.calls.clear()
+        with patch.object(h, "Git", self.local):
+            with self.assertRaisesRegex(ValueError, "HOLD_REMOTE_PARENT"):
+                self.resume()
+        self.assertEqual(self.tip(), bad)
+        self.assertEqual([x[0] for x in self.calls], ["fetch"])
+
+    def test_resume_revalidates_main_and_ref_after_readback(self):
+        for fault in ("main", "hold"):
+            with self.subTest(fault=fault):
+                self.fixture()
+                with patch.object(h, "Git", self.local):
+                    self.retain()
+                self.calls.clear()
+                self.admissions = 0
+
+                def drift():
+                    self.admissions += 1
+                    if self.admissions == 2:
+                        ref = "refs/heads/main" if fault == "main" else self.ref
+                        other = self.git.run(self.remote, ["commit-tree", self.tree, "-p",
+                                                           self.source, "-m", fault]).decode().strip()
+                        self.git.run(self.remote, ["update-ref", ref, other])
+
+                with patch.object(h, "Git", self.local):
+                    with self.assertRaisesRegex(ValueError, "MAIN_DRIFT|HOLD_REMOTE_DRIFT"):
+                        self.resume(revalidate_admission=drift)
+                self.assertEqual([x[0] for x in self.calls], ["fetch"])
+                self.assertEqual(list(self.workspace.iterdir()), [])
+                self.git.run(self.remote, ["update-ref", "refs/heads/main", self.source])
+
+    def test_resume_rejects_unqualified_receipt_before_git(self):
+        self.fixture()
+        with patch.object(h, "Git", self.local):
+            self.retain()
+        self.calls.clear()
+        with patch.object(h, "Git", self.local):
+            with self.assertRaisesRegex(ValueError, "HOLD_ORIGINAL_RECEIPT"):
+                self.resume(receipt={**self.receipt, next(iter(self.receipt)): {}})
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
