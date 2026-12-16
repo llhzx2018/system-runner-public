@@ -259,7 +259,7 @@ class NativeHoldTests(unittest.TestCase):
                     path += ".extra"
                 if fault == "bytes":
                     raw += b"unexpected"
-                blob = self.git.run(self.remote, ["hash-object", "-w", "--stdin", raw]).decode().strip()
+                blob = self.git.run(self.remote, ["hash-object", "-w", "--stdin"], raw).decode().strip()
                 mode = "100755" if fault == "mode" else "100644"
                 self.git.run(self.remote, ["update-index", "--add", "--cacheinfo",
                                           mode + "," + blob + "," + path])
