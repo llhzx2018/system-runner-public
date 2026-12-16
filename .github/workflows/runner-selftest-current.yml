@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.event_name != 'pull_request' || github.head_ref != 'test/app06-266-e582ca5d-php85-proof-20261216'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -142,3 +143,129 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  app06-exact-negative-diagnostic:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.head_ref == 'test/app06-266-e582ca5d-php85-proof-20261216' &&
+      github.actor == 'llhzx2018' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      VF_SHA: e582ca5decaee9b2f29f29c377e3ab7b54834d59
+      VF_TREE: 446e467d09c1b0825d82d17cdbb5be308e9d4904
+      VF_BASE: 5974e13490559edc19564fe363df7a6df1dc2bc7
+    steps:
+      - name: Checkout accepted public control only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1d2b943639b5a6850ce3bac91c776cdb71011f0d
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Reuse merged exact Owner PR metadata gate
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-p08-control
+      - name: Exact private source transient checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-adops
+          ref: ${{ env.VF_SHA }}
+          path: transient-private-source
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retest only the original PHP85 assertion in a disposable genuine CLI runtime
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,re,shutil,subprocess,sys,tempfile
+          from pathlib import Path
+          public=Path.cwd()
+          sys.path.insert(0,str(public/"scripts"))
+          from shared_test_comment_request import P08_CONTROL_FILES,P08_REPO
+          from shared_test_execution import run_trusted_phase
+          root=public/"transient-private-source"
+          source,tree,base=(os.environ[x] for x in ("VF_SHA","VF_TREE","VF_BASE"))
+          def need(ok,code):
+              if not ok:raise SystemExit(code)
+          metadata=json.loads((Path(os.environ["RUNNER_TEMP"])/"vf-p08-stack-contract.json").read_text())
+          need(metadata==dict(base=base,main=base,head=source,tree=tree),"DIAGNOSTIC_METADATA")
+          need(root.is_dir() and not root.is_symlink(),"DIAGNOSTIC_CHECKOUT")
+          with tempfile.TemporaryDirectory(prefix="p08-negative-diagnostic-",dir=os.environ["RUNNER_TEMP"]) as tmp:
+              env={"PATH":os.defpath+":/usr/local/bin","HOME":tmp,"TMPDIR":tmp,"LANG":"C.UTF-8","LC_ALL":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+              def git(*args):
+                  return subprocess.check_output(["git",*args],cwd=root,env=env,stderr=subprocess.DEVNULL,timeout=30)
+              def val(*args):return git(*args).decode().strip()
+              need(val("rev-parse","HEAD")==source and val("rev-parse","HEAD^{tree}")==tree and val("rev-parse","refs/remotes/origin/main")==base and val("merge-base",base,source)==base and val("remote","get-url","origin") in {"https://github.com/"+P08_REPO,"https://github.com/"+P08_REPO+".git"} and not val("status","--porcelain","--untracked-files=all"),"DIAGNOSTIC_IDENTITY")
+              fields=git("diff","--name-status","--no-renames","--no-ext-diff","-z",base,source,"--").split(b"\0")
+              need(bool(fields) and fields.pop()==b"" and bool(fields) and len(fields)%2==0,"DIAGNOSTIC_DIFF_FORMAT")
+              seen=set()
+              for status,raw in zip(fields[::2],fields[1::2]):
+                  path=raw.decode("ascii")
+                  need(path in P08_CONTROL_FILES and path not in seen and status in {b"A",b"M"},"DIAGNOSTIC_DIFF_SCOPE")
+                  seen.add(path)
+                  for commit in (source,) if status==b"A" else (base,source):
+                      record=git("ls-tree","-z",commit,"--",path)
+                      need(record.startswith(b"100644 blob ") and record.count(b"\0")==1,"DIAGNOSTIC_REGULAR_FILE")
+              # All 71 successful tests and foundation remain accepted.
+              # Use the genuine official CLI toolchain already specified by the owning product.
+              toolchain=".github/containers/p08-php85-runtime.Dockerfile"
+              need(val("rev-parse",source+":"+toolchain)=="0315d7e510d7cb05311b830fe2ab2d6c802ee396","PHP85_TOOLCHAIN_BLOB")
+              need((root/toolchain).read_text().splitlines()[0]=="FROM php:8.5.13-cli-bookworm","PHP85_TOOLCHAIN_BASE")
+              image="vf-app06-php85-proof:"+os.environ["GITHUB_RUN_ID"]
+              need(re.fullmatch(r"vf-app06-php85-proof:[0-9]+",image) is not None,"IMAGE_SCOPE")
+              buildroot=Path(tmp)/"toolchain"
+              buildroot.mkdir(mode=0o700)
+              # No product source, credentials, or original package enters the build context.
+              (buildroot/"Dockerfile").write_text("FROM php:8.5.13-cli-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* && ln -s /usr/local/bin/php /usr/local/bin/php8.5\nRUN php8.5 -r 'exit(PHP_VERSION_ID === 80513 ? 0 : 1);'\n")
+              # Build only a disposable runtime, not the product. The existing host Docker configuration is unchanged.
+              built=run_trusted_phase(["docker","build","--tag",image,str(buildroot)],cwd=buildroot,env=env,phase="php85-toolchain",timeout=300)
+              print("P08_PHP85_TOOLCHAIN="+("PASS" if built.ok else "FAIL")+";CLASS="+built.reason)
+              need(built.ok,"PHP85_TOOLCHAIN_NOT_PROVEN")
+              name="vf-app06-php85-"+os.environ["GITHUB_RUN_ID"]
+              try:
+                  cmd=["docker","run","--rm","--name",name,"--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--user",str(os.getuid())+":"+str(os.getgid()),"--tmpfs","/tmp:rw,nosuid,nodev,exec,size=256m","--mount","type=bind,source="+str(root)+",target=/work,readonly","--workdir","/work","--env","HOME=/tmp","--env","TMPDIR=/tmp","--env","LANG=C.UTF-8","--env","PYTHONDONTWRITEBYTECODE=1",image]
+                  version=run_trusted_phase(cmd+["php8.5","-r","echo PHP_VERSION_ID;"],cwd=buildroot,env=env,phase="php85-version",timeout=20)
+                  need(version.ok and version.private_output.strip()==b"80513","PHP85_REAL_VERSION")
+                  print("P08_REAL_PHP_VERSION_ID=80513")
+                  result=run_trusted_phase(cmd+["python3","-B","-m","unittest","-v","tests.test_native_heavy_workflow.NativeHeavyWorkflowTests.test_r27_php85_real_parent_child_diagnostics"],cwd=buildroot,env=env,phase="php85-original-assertion",timeout=180)
+                  output=result.private_output
+                  if not result.ok:
+                      locations=re.findall(rb'File "[^"\r\n]*/tests/(test_native_heavy_workflow\.py|test_stack_contract\.py)", line ([0-9]{1,6}),',output)
+                      loc=locations[-1] if locations else (b"UNKNOWN",b"0")
+                      codes=(b"REAL_PHP85_REQUIRED",b"PHP85_FLOOR_NOT_PROVEN",b"R27_REAL_FIXTURE_NONZERO",b"R27_NON_CHANNEL_ASSERTION",b"R27_CONFIG_PROBE_FAILED",b"R27_TRACKED_SOURCE_CHANGED")
+                      fixed=next((x for x in codes if x in output),b"UNCLASSIFIED")
+                      print("P08_PHP85_ASSERTION=FAIL;ID=d657bdac8529d1a698547b0c6039ba5fce8d265157cbf55fa8d4b734dc6131aa;LINE="+loc[1].decode()+";CODE="+fixed.decode())
+                  need(result.ok and re.search(rb"(?m)^Ran 1 test in ",output) and re.search(rb"(?m)^OK$",output),"P08_ORIGINAL_PHP85_ASSERTION_NOT_PASS")
+                  print("P08_ORIGINAL_PHP85_ASSERTION=PASS")
+              finally:
+                  subprocess.run(["docker","rm","-f",name],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=False)
+                  subprocess.run(["docker","image","rm",image],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=True)
+              need(not val("status","--porcelain","--untracked-files=all"),"DIAGNOSTIC_DIRTY_CHECKOUT")
+              print("P08_UNCHANGED_SOURCE=PASS;EXACT_SOURCE="+source+";TREE="+tree)
+              print("P08_ONLY_FAILED_TEST_RETESTED=PASS")
+          PY
+      - name: Remove temporary private checkout and metadata
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          rm -rf -- transient-private-source
+          rm -f -- "$RUNNER_TEMP/vf-p08-stack-contract.json"
+          test ! -e transient-private-source
+          test ! -e "$RUNNER_TEMP/vf-p08-stack-contract.json"
+          echo 'P08_DIAGNOSTIC_CLEANUP=PASS'
