@@ -1501,6 +1501,74 @@ class SegmentedUpdateTests(unittest.TestCase):
 
 
 class App06HoldTests(unittest.TestCase):
+
+    def test_app06_reviewed_history_only_existing_control_paths(self):
+        repo, rid, _, _ = p.profile("APP06")
+        who = dict(login=p.OWNER, id=p.OID)
+        scope = dict(id=rid, full_name=repo, private=True)
+        base, head, merge, tree = ("1"*40, "2"*40, "3"*40, "4"*40)
+        path = ".github/workflows/vf-native-heavy.yml"
+        before = {path: ("blob", "100644", "5"*40, 10)}
+        after = {path: ("blob", "100644", "6"*40, 20)}
+        pr = dict(number=999, state="closed", merged=True, user=who, merged_by=who,
+                  head=dict(sha=head, repo=scope), base=dict(ref="main", repo=scope),
+                  merge_commit_sha=merge, changed_files=1)
+        rows = {
+            "/git/commits/"+merge: dict(sha=merge, tree=dict(sha=tree),
+                                         parents=[dict(sha=base),dict(sha=head)]),
+            "/git/commits/"+head: dict(sha=head,tree=dict(sha=tree)),
+            "/git/commits/"+base: dict(sha=base,tree=dict(sha=p.APP06_CONTROL_TREE)),
+            "/pulls/999": pr,
+            "/pulls/999/files?per_page=100": [dict(filename=path,status="modified",sha="6"*40)],
+            "/compare/"+base+"..."+head: dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=base)),
+        }
+        def get(_api, actual_repo, suffix, **kwargs):
+            self.assertEqual(actual_repo, repo)
+            return rows[suffix]
+        with patch.object(p, "get", side_effect=get):
+            proof = p.reviewed_control_history(object(),repo,base,p.APP06_CONTROL_TREE,merge,tree,
+                                               999,before,after)
+            self.assertEqual(proof,[dict(pr=999,source=head,tree=tree,merge=merge)])
+            for bad in (dict(after, **{"src/app.php":("blob","100644","7"*40,1)}),
+                        {path:("blob","100755","6"*40,20)}, {}):
+                with self.assertRaises(ValueError):
+                    p.reviewed_control_history(object(),repo,base,p.APP06_CONTROL_TREE,merge,tree,
+                                               999,before,bad)
+            pr["merged"]=False
+            with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+                p.reviewed_control_history(object(),repo,base,p.APP06_CONTROL_TREE,merge,tree,
+                                           999,before,after)
+
+    def test_app06_integrated_review_retains_exact_product_and_original_pins(self):
+        q, api = IntegratedIdentityTests().app06_dual()
+        q["integrated_tree"] = "9"*40
+        parent = "a"*40
+        control_tree = "b"*40
+        before = {k:v[1] for k,v in p.APP06_CONTROL_DIFF.items()}
+        after = copy.deepcopy(before)
+        for path in p.APP06_REVIEWED_CONTROL_FILES:
+            after[path] = ("blob","100644","c"*40,100)
+            row = next(x for x in api.after if x["path"] == path)
+            row.update(sha="c"*40,size=100)
+        original_call = api.call
+        def call(path,**kw):
+            if path.endswith("/git/commits/"+parent):
+                return dict(sha=parent,tree=dict(sha=control_tree))
+            row=original_call(path,**kw)
+            if path.endswith("/git/commits/"+q["integrated_source"]):
+                row["parents"]=[dict(sha=parent),dict(sha=q["source"])]
+            return row
+        api.call=call
+        with patch.object(p,"app06_reviewed_control_inventory",return_value=(before,after)) as review:
+            p.main_identity(api,p.profile("APP06")[0],q)
+            review.assert_called_once_with(api,p.profile("APP06")[0],parent,control_tree)
+            next(x for x in api.after if x["path"] in p.APP06_REVIEWED_CONTROL_FILES)["sha"]="d"*40
+            with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_DRIFT"):
+                p.main_identity(api,p.profile("APP06")[0],q)
+        with patch.object(p,"app06_reviewed_control_inventory",side_effect=ValueError("APP06_REVIEWED_CONTROL_PROOF_REQUIRED")):
+            with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_PROOF_REQUIRED"):
+                p.main_identity(api,p.profile("APP06")[0],q)
+
     def request(self):
         return dict(action="preserve", project="APP06", version="0.1.20",
                     source=p.APP06_SOURCE, tree=p.APP06_TREE, gov=H, owning=p.APP06_OWNING,
