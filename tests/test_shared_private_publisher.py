@@ -1501,10 +1501,154 @@ class SegmentedUpdateTests(unittest.TestCase):
 
 
 class App06HoldTests(unittest.TestCase):
+
+    def test_app06_reviewed_history_only_existing_control_paths(self):
+        repo, rid, _, _ = p.profile("APP06")
+        who = dict(login=p.OWNER, id=p.OID)
+        scope = dict(id=rid, full_name=repo, private=True)
+        base, head, merge, tree = ("1"*40, "2"*40, "3"*40, "4"*40)
+        path = ".github/workflows/vf-native-heavy.yml"
+        before = {path: ("blob", "100644", "5"*40, 10)}
+        after = {path: ("blob", "100644", "6"*40, 20)}
+        pr = dict(number=999, state="closed", merged=True, user=who, merged_by=who,
+                  head=dict(sha=head, repo=scope), base=dict(ref="main", repo=scope),
+                  merge_commit_sha=merge, changed_files=1)
+        rows = {
+            "/git/commits/"+merge: dict(sha=merge, tree=dict(sha=tree),
+                                         parents=[dict(sha=base),dict(sha=head)]),
+            "/git/commits/"+head: dict(sha=head,tree=dict(sha=tree)),
+            "/git/commits/"+base: dict(sha=base,tree=dict(sha=p.APP06_CONTROL_TREE)),
+            "/pulls/999": pr,
+            "/pulls/999/files?per_page=100": [dict(filename=path,status="modified",sha="6"*40)],
+            "/compare/"+base+"..."+head: dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=base)),
+        }
+        def get(_api, actual_repo, suffix, **kwargs):
+            self.assertEqual(actual_repo, repo)
+            return rows[suffix]
+        with patch.object(p, "get", side_effect=get):
+            proof = p.reviewed_control_history(object(),repo,base,p.APP06_CONTROL_TREE,merge,tree,
+                                               999,before,after)
+            self.assertEqual(proof,[dict(pr=999,source=head,tree=tree,merge=merge)])
+            for bad in (dict(after, **{"src/app.php":("blob","100644","7"*40,1)}),
+                        {path:("blob","100755","6"*40,20)}, {}):
+                with self.assertRaises(ValueError):
+                    p.reviewed_control_history(object(),repo,base,p.APP06_CONTROL_TREE,merge,tree,
+                                               999,before,bad)
+            pr["merged"]=False
+            with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+                p.reviewed_control_history(object(),repo,base,p.APP06_CONTROL_TREE,merge,tree,
+                                           999,before,after)
+
+    def test_app06_integrated_review_retains_exact_product_and_original_pins(self):
+        q, api = IntegratedIdentityTests().app06_dual()
+        q["integrated_tree"] = "9"*40
+        parent = "a"*40
+        control_tree = "b"*40
+        before = {k:v[1] for k,v in p.APP06_CONTROL_DIFF.items()}
+        legacy = copy.deepcopy(api.after)
+        after = copy.deepcopy(before)
+        for path in p.APP06_REVIEWED_CONTROL_FILES:
+            after[path] = ("blob","100644","c"*40,100)
+            row = next(x for x in api.after if x["path"] == path)
+            row.update(sha="c"*40,size=100)
+        original_call = api.call
+        def call(path,**kw):
+            if path.endswith("/git/commits/"+parent):
+                return dict(sha=parent,tree=dict(sha=control_tree))
+            if path.endswith("/git/trees/"+p.APP06_INTEGRATED_TREE+"?recursive=1"):
+                return dict(sha=p.APP06_INTEGRATED_TREE,truncated=False,tree=legacy)
+            row=original_call(path,**kw)
+            if path.endswith("/git/commits/"+q["integrated_source"]):
+                row["parents"]=[dict(sha=parent),dict(sha=q["source"])]
+            return row
+        api.call=call
+        with patch.object(p,"app06_reviewed_control_inventory",return_value=(before,after)) as review:
+            p.main_identity(api,p.profile("APP06")[0],q)
+            review.assert_called_once_with(api,p.profile("APP06")[0],parent,control_tree)
+            next(x for x in api.after if x["path"] in p.APP06_REVIEWED_CONTROL_FILES)["sha"]="d"*40
+            with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_DRIFT"):
+                p.main_identity(api,p.profile("APP06")[0],q)
+        with patch.object(p,"app06_reviewed_control_inventory",side_effect=ValueError("APP06_REVIEWED_CONTROL_PROOF_REQUIRED")):
+            with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_PROOF_REQUIRED"):
+                p.main_identity(api,p.profile("APP06")[0],q)
+
     def request(self):
         return dict(action="preserve", project="APP06", version="0.1.20",
                     source=p.APP06_SOURCE, tree=p.APP06_TREE, gov=H, owning=p.APP06_OWNING,
                     control=H, run=123, job=456, stage=H, bytes=100, sha256="a"*64)
+
+    def test_app06_overlapping_control_merge_preserves_product_side_bytes(self):
+        original = b"header\nold product\nunchanged 1\nunchanged 2\nunchanged 3\nold control\nend\n"
+        legacy = original.replace(b"old product",b"reviewed product")
+        after = original.replace(b"old control",b"reviewed control")
+        expected = legacy.replace(b"old control",b"reviewed control")
+        entries = {p.blob(raw):raw for raw in (original,legacy,after,expected)}
+        def entry(raw):
+            return ("blob","100644",p.blob(raw),len(raw))
+        def read(_api,_repo,row):
+            return entries[row["sha"]]
+        with patch.object(p,"blob_data",side_effect=read):
+            p.app06_control_merge_bytes(object(),p.profile("APP06")[0],
+                                       entry(legacy),entry(original),entry(after),entry(expected))
+            with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_MERGE_BYTES"):
+                p.app06_control_merge_bytes(object(),p.profile("APP06")[0],
+                                           entry(legacy),entry(original),entry(after),entry(after))
+            conflict = original.replace(b"old product",b"conflicting control")
+            entries[p.blob(conflict)]=conflict
+            with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_MERGE_BYTES"):
+                p.app06_control_merge_bytes(object(),p.profile("APP06")[0],
+                                           entry(legacy),entry(original),entry(conflict),entry(conflict))
+
+    def test_app06_split_control_witness_requires_real_single_retest_and_cleanup(self):
+        repo=p.profile("APP06")[0]
+        source,tree="1"*40,"2"*40
+        who=dict(login=p.OWNER,id=p.OID)
+        rows={}
+        common=["Set up job","Checkout accepted public control only",
+                "Reuse merged exact Owner PR metadata gate","Exact private source transient checkout",
+                "Remove temporary private checkout and metadata","Post Exact private source transient checkout",
+                "Post Checkout accepted public control only","Complete job"]
+        cases=[
+            (49783239815,153371621843,"18aae377be281ed87299ad956998528bfee5a8c0","failure",
+             "Diagnose only failed negative suite with fixed redacted assertion evidence",[
+                 "P08_EXACT_OWNER_PR=PASS","P08_FOUNDATION_REUSED=YES","P08_PHP85_EXECUTABLE=ABSENT",
+                 "P08_NEGATIVE_TEST_COUNT=72","P08_NEGATIVE_FAILURE_COUNT=1","P08_RECOVERY_GUARD=PASS",
+                 "P08_ASSERTION=FAIL;ID=d657bdac8529d1a698547b0c6039ba5fce8d265157cbf55fa8d4b734dc6131aa;FILE=test_native_heavy_workflow.py;LINE=1296;CODE=REAL_PHP85_REQUIRED",
+                 "P08_DIAGNOSTIC_CLEANUP=PASS"]),
+            (49784981167,153377572876,"c3f04c6aba4557a2c1274ac5a407a2afc1f3523d","success",
+             "Retest only the original PHP85 assertion in a disposable genuine CLI runtime",[
+                 "P08_EXACT_OWNER_PR=PASS","P08_PHP85_TOOLCHAIN=PASS;CLASS=EXIT_ZERO",
+                 "P08_REAL_PHP_VERSION_ID=80513","P08_ORIGINAL_PHP85_ASSERTION=PASS",
+                 "P08_ONLY_FAILED_TEST_RETESTED=PASS","P08_DIAGNOSTIC_CLEANUP=PASS",
+                 "P08_UNCHANGED_SOURCE=PASS;EXACT_SOURCE="+source+";TREE="+tree]),
+        ]
+        for run,job,head,outcome,step,lines in cases:
+            path="/actions/runs/"+str(run)
+            rows[(p.REPO,path)]=dict(id=run,repository=dict(id=p.RID),head_repository=dict(id=p.RID),
+               head_sha=head,event="pull_request",path=".github/workflows/runner-selftest-current.yml",
+               workflow_id=336688641,run_attempt=1,status="completed",conclusion=outcome,actor=who,triggering_actor=who)
+            rows[(p.REPO,path+"/attempts/1/jobs?per_page=100")]=dict(total_count=2,jobs=[
+               dict(id=job,run_id=run,name="app06-exact-negative-diagnostic",conclusion=outcome,labels=["ubuntu-24.04"],
+                    steps=[dict(name=k,conclusion="success") for k in common]+[dict(name=step,conclusion=outcome)]),
+               dict(id=job+1,name="selftest",conclusion="skipped",steps=[])])
+            rows[(p.REPO,"/actions/jobs/"+str(job)+"/logs")]=self.logs(lines)
+        for commit in ("d125f31580b15a0426819c1384952cf300d5a9bc",source):
+            rows[(repo,"/git/commits/"+commit)]=dict(sha=commit,tree=dict(sha=tree))
+        def get(_api,r,path,**kwargs):
+            return rows[(r,path)]
+        with patch.object(p,"get",side_effect=get):
+            self.assertEqual(p.app06_reviewed_control_witness(object(),repo),(source,tree))
+            key=(p.REPO,"/actions/jobs/153377572876/logs")
+            correct=rows[key]
+            for marker in (b"P08_REAL_PHP_VERSION_ID=80513",b"P08_DIAGNOSTIC_CLEANUP=PASS",
+                           b"P08_ONLY_FAILED_TEST_RETESTED=PASS"):
+                rows[key]=correct.replace(marker,b"REMOVED")
+                with self.assertRaisesRegex(ValueError,"APP06_REVIEWED_CONTROL_RETEST"):
+                    p.app06_reviewed_control_witness(object(),repo)
+            rows[key]=correct
+            rows[(repo,"/git/commits/d125f31580b15a0426819c1384952cf300d5a9bc")]["tree"]["sha"]="f"*40
+            with self.assertRaisesRegex(ValueError,"GIT_COMMIT_TREE"):
+                p.app06_reviewed_control_witness(object(),repo)
 
     def test_exact_preserve_only_not_generic_write(self):
         q=self.request()
