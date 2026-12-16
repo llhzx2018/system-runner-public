@@ -1968,10 +1968,48 @@ def app06_integrated_review(api, repo, q, original, integrated):
     tree = control.get("tree", {}).get("sha")
     need(control.get("sha") == parents[0] and match(HEX, tree), "GIT_COMMIT_TREE")
     before, after = app06_reviewed_control_inventory(api, repo, parents[0], tree)
+    # The previous approved integration already contains both branches'
+    # test edits. Its exact tree and before/after pins are still mandatory.
+    legacy = tree_inventory(api, repo, APP06_INTEGRATED_TREE)
+    delta = lambda a, z: {k for k in set(a) | set(z) if a.get(k) != z.get(k)}
+    need(delta(original, legacy) == set(APP06_CONTROL_DIFF), "APP06_REVIEWED_CONTROL_DRIFT")
     for path, (old, reviewed) in APP06_CONTROL_DIFF.items():
-        need(original.get(path) == old and before.get(path) == reviewed
-             and integrated.get(path) == after.get(path), "APP06_REVIEWED_CONTROL_DRIFT")
+        need(original.get(path) == old and legacy.get(path) == reviewed, "APP06_REVIEWED_CONTROL_DRIFT")
+    reviewed_delta = delta(before, after)
+    need(reviewed_delta <= APP06_REVIEWED_CONTROL_FILES
+         and delta(legacy, integrated) == reviewed_delta, "APP06_REVIEWED_CONTROL_DRIFT")
+    for path in reviewed_delta:
+        if legacy.get(path) == before.get(path):
+            need(integrated.get(path) == after.get(path), "APP06_REVIEWED_CONTROL_DRIFT")
+        else:
+            # Read-only deterministic three-way text merge. Do not replace
+            # the independently reviewed product-side changes, and do not
+            # trust an unreviewed merge resolution or a new fixed blob pin.
+            app06_control_merge_bytes(api, repo, legacy.get(path), before.get(path),
+                                      after.get(path), integrated.get(path))
     main_is(api, repo, q["integrated_source"])
+
+
+def app06_control_merge_bytes(api, repo, legacy, before, after, integrated):
+    import tempfile
+    def raw(entry):
+        need(entry is not None and entry[:2] == ("blob", "100644")
+             and match(HEX, entry[2]) and type(entry[3]) is int and 0 < entry[3] <= 2*1024*1024,
+             "APP06_REVIEWED_CONTROL_BLOB")
+        return blob_data(api, repo, {"sha": entry[2], "size": entry[3]})
+    current, base, incoming, expected = (raw(x) for x in (legacy, before, after, integrated))
+    with tempfile.TemporaryDirectory(prefix="vf-reviewed-control-") as temp:
+        folder = Path(temp)
+        files = [folder / name for name in ("integrated-before", "control-before", "control-after")]
+        for file, data in zip(files, (current, base, incoming)):
+            write_private(file, data)
+        result = subprocess.run(["/usr/bin/git", "--no-replace-objects", "merge-file", "-p", "--",
+                                 *map(str, files)], cwd=folder, capture_output=True, timeout=30,
+                                env={"PATH": "/usr/bin:/bin", "HOME": temp, "LANG": "C.UTF-8",
+                                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                                     "GIT_TERMINAL_PROMPT": "0"})
+        need(result.returncode == 0 and result.stdout == expected,
+             "APP06_REVIEWED_CONTROL_MERGE_BYTES")
 
 
 def app06_run_proof(api, q, repo):
