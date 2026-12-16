@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.event_name != 'pull_request' || github.head_ref != 'test/app06-266-exact-negative-diagnostic-20261216'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -142,3 +143,115 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  app06-exact-negative-diagnostic:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.head_ref == 'test/app06-266-exact-negative-diagnostic-20261216' &&
+      github.actor == 'llhzx2018' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      VF_SHA: d125f31580b15a0426819c1384952cf300d5a9bc
+      VF_TREE: 446e467d09c1b0825d82d17cdbb5be308e9d4904
+      VF_BASE: 5974e13490559edc19564fe363df7a6df1dc2bc7
+    steps:
+      - name: Checkout accepted public control only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1d2b943639b5a6850ce3bac91c776cdb71011f0d
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Reuse merged exact Owner PR metadata gate
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-p08-control
+      - name: Exact private source transient checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-adops
+          ref: ${{ env.VF_SHA }}
+          path: transient-private-source
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Diagnose only failed negative suite with fixed redacted assertion evidence
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,re,shutil,subprocess,sys,tempfile
+          from pathlib import Path
+          public=Path.cwd()
+          sys.path.insert(0,str(public/"scripts"))
+          from shared_test_comment_request import P08_CONTROL_FILES,P08_REPO
+          from shared_test_execution import run_trusted_phase
+          root=public/"transient-private-source"
+          source,tree,base=(os.environ[x] for x in ("VF_SHA","VF_TREE","VF_BASE"))
+          def need(ok,code):
+              if not ok:raise SystemExit(code)
+          metadata=json.loads((Path(os.environ["RUNNER_TEMP"])/"vf-p08-stack-contract.json").read_text())
+          need(metadata==dict(base=base,main=base,head=source,tree=tree),"DIAGNOSTIC_METADATA")
+          need(root.is_dir() and not root.is_symlink(),"DIAGNOSTIC_CHECKOUT")
+          with tempfile.TemporaryDirectory(prefix="p08-negative-diagnostic-",dir=os.environ["RUNNER_TEMP"]) as tmp:
+              env={"PATH":os.defpath+":/usr/local/bin","HOME":tmp,"TMPDIR":tmp,"LANG":"C.UTF-8","LC_ALL":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+              def git(*args):
+                  return subprocess.check_output(["git",*args],cwd=root,env=env,stderr=subprocess.DEVNULL,timeout=30)
+              def val(*args):return git(*args).decode().strip()
+              need(val("rev-parse","HEAD")==source and val("rev-parse","HEAD^{tree}")==tree and val("rev-parse","refs/remotes/origin/main")==base and val("merge-base",base,source)==base and val("remote","get-url","origin") in {"https://github.com/"+P08_REPO,"https://github.com/"+P08_REPO+".git"} and not val("status","--porcelain","--untracked-files=all"),"DIAGNOSTIC_IDENTITY")
+              fields=git("diff","--name-status","--no-renames","--no-ext-diff","-z",base,source,"--").split(b"\0")
+              need(bool(fields) and fields.pop()==b"" and bool(fields) and len(fields)%2==0,"DIAGNOSTIC_DIFF_FORMAT")
+              seen=set()
+              for status,raw in zip(fields[::2],fields[1::2]):
+                  path=raw.decode("ascii")
+                  need(path in P08_CONTROL_FILES and path not in seen and status in {b"A",b"M"},"DIAGNOSTIC_DIFF_SCOPE")
+                  seen.add(path)
+                  for commit in (source,) if status==b"A" else (base,source):
+                      record=git("ls-tree","-z",commit,"--",path)
+                      need(record.startswith(b"100644 blob ") and record.count(b"\0")==1,"DIAGNOSTIC_REGULAR_FILE")
+              # The already accepted foundation phase is intentionally not invoked.
+              print("P08_FOUNDATION_REUSED=YES")
+              print("P08_PHP85_EXECUTABLE="+("PRESENT" if shutil.which("php8.5",path="/usr/local/bin:/usr/bin:/bin") else "ABSENT"))
+              result=run_trusted_phase(["python3","-B","-m","unittest","-v","tests.test_stack_contract"],cwd=root,env=env,phase="stack-negative-diagnostic",timeout=180)
+              output=result.private_output
+              # Never print raw private output, assertion text, paths or traceback.
+              blocks=re.split(rb"(?m)^(FAIL|ERROR): (test_[A-Za-z0-9_]+) \((tests\.[A-Za-z0-9_.]+)\)\s*$",output)
+              n=0
+              for i in range(1,len(blocks)-3,4):
+                  kind,name,qual,body=blocks[i:i+4]
+                  n+=1
+                  ident=hashlib.sha256(name+b" "+qual).hexdigest()
+                  locations=re.findall(rb'File "[^"\r\n]*/tests/(test_native_heavy_workflow\.py|test_stack_contract\.py)", line ([0-9]{1,6}),',body)
+                  loc=locations[-1] if locations else (b"UNKNOWN",b"0")
+                  fixed=next((x for x in (b"REAL_PHP85_REQUIRED",b"PHP85_FLOOR_NOT_PROVEN",b"GOV_BLOB_HASH",b"GOV_PROOF_IDENTITY") if x in body),b"UNCLASSIFIED")
+                  print("P08_ASSERTION="+kind.decode()+";ID="+ident+";FILE="+loc[0].decode()+";LINE="+loc[1].decode()+";CODE="+fixed.decode())
+              count=re.search(rb"(?m)^Ran ([0-9]+) tests? in ",output)
+              print("P08_NEGATIVE_TEST_COUNT="+(count[1].decode() if count else "UNKNOWN"))
+              print("P08_NEGATIVE_FAILURE_COUNT="+str(n))
+              print("P08_RECOVERY_GUARD="+("PASS" if re.search(rb"(?m)^test_v020_new_hold_request_preserves_one_attempt_and_requires_terminal_input_failure .* \.\.\. ok$",output) else "NOT_PROVEN"))
+              print("P08_NEGATIVE_REASON="+result.reason)
+              need(not val("status","--porcelain","--untracked-files=all"),"DIAGNOSTIC_DIRTY_CHECKOUT")
+              need(result.ok and any(line.startswith(b"OK") for line in output.splitlines()),"P08_NEGATIVE_DIAGNOSTIC_NOT_PASS")
+          PY
+      - name: Remove temporary private checkout and metadata
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          rm -rf -- transient-private-source
+          rm -f -- "$RUNNER_TEMP/vf-p08-stack-contract.json"
+          test ! -e transient-private-source
+          test ! -e "$RUNNER_TEMP/vf-p08-stack-contract.json"
+          echo 'P08_DIAGNOSTIC_CLEANUP=PASS'
