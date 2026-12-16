@@ -2,16 +2,20 @@
 from __future__ import annotations
 import base64
 import fcntl
+import errno
 import hashlib
 import json
 import os
 import re
 import stat
+import socket
+import time
+import urllib.error
 import tempfile
 import urllib.request
 from pathlib import Path
 
-REPO = "llhzx2018/core-free-runner-public"
+REPO = "llhzx2018/system-runner-public"
 HOLD_REPO = "llhzx2018/system-runner-public"
 HOLD_COMMIT = "adc19ec0e949316b130d66057e6f75ce045a092a"
 HOLD_LIMIT = 524288
@@ -48,30 +52,54 @@ def read_verified(path: Path, expected: str, limit=LIMIT) -> bytes:
         raise ValueError("CACHE_IDENTITY_MISMATCH")
     return data
 
+def _recoverable_transport(exc: OSError) -> bool:
+    # HTTP responses (including auth/rate limits), TLS, invalid identity and
+    # unknown failures are not transport retries. Never fall back after denial.
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    return isinstance(reason, TimeoutError) or (
+        isinstance(reason, OSError) and reason.errno in
+        (errno.ETIMEDOUT, errno.ECONNRESET)
+    )
+
+
 def fetch_public(commit: str, name: str, expected: str) -> bytes:
-    # Both endpoints are anonymous reads of the same public immutable object.
-    # No private product token or data is transmitted.
+    # Anonymous reads of the same public immutable object. At most one
+    # alternate endpoint, only for a known recoverable transport failure.
+    if not HEX.fullmatch(commit) or name not in FILES or not HEX.fullmatch(expected):
+        raise ValueError("CACHE_PIN_INVALID")
     urls = (
         ("raw", f"https://raw.githubusercontent.com/{REPO}/{commit}/scripts/{name}"),
         ("blob", f"https://api.github.com/repos/{REPO}/git/blobs/{expected}"),
     )
-    for kind, url in urls:
+    for attempt, (kind, url) in enumerate(urls):
+        req = urllib.request.Request(url, headers={"User-Agent": "VF-Shared-Engine/1", "Accept": "application/vnd.github+json" if kind == "blob" else "application/octet-stream"})
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "VF-Shared-Engine/1", "Accept": "application/vnd.github+json" if kind == "blob" else "application/octet-stream"})
             with urllib.request.urlopen(req, timeout=20) as response:
                 data = response.read(2 * LIMIT + 1)
-            if len(data) > 2 * LIMIT:
+        except OSError as exc:
+            if attempt == 0 and _recoverable_transport(exc):
+                time.sleep(90)
                 continue
-            if kind == "blob":
+            raise RuntimeError("PUBLIC_ENGINE_FETCH_FAILED") from None
+        if len(data) > 2 * LIMIT:
+            raise ValueError("DOWNLOAD_IDENTITY_MISMATCH")
+        if kind == "blob":
+            try:
                 item = json.loads(data)
                 if item.get("sha") != expected or item.get("encoding") != "base64":
-                    continue
+                    raise ValueError("DOWNLOAD_IDENTITY_MISMATCH")
                 data = base64.b64decode("".join(item["content"].split()), validate=True)
-            if len(data) <= LIMIT and blob_id(data) == expected:
-                return data
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    raise RuntimeError("PUBLIC_ENGINE_FETCH_OR_IDENTITY_FAILED")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ValueError("DOWNLOAD_IDENTITY_MISMATCH") from None
+        if len(data) > LIMIT or blob_id(data) != expected:
+            raise ValueError("DOWNLOAD_IDENTITY_MISMATCH")
+        return data
+    raise RuntimeError("PUBLIC_ENGINE_FETCH_FAILED")
+
 
 def materialize(cache_parent: Path, destination: Path, *, commit: str,
                 blobs: dict[str, str], fetch=fetch_public) -> dict:
