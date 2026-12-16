@@ -207,7 +207,7 @@ class NativeHoldTests(unittest.TestCase):
 
     def resume(self, **changes):
         return h.resume(self.api, "synthetic-read-only", self.workspace,
-                        **dict(self.kwargs(), originals=self.originals, receipt=self.receipt, **changes))
+                        **(dict(self.kwargs(), originals=self.originals, receipt=self.receipt) | changes))
 
     def test_resume_after_successful_push_interrupted_readback(self):
         self.fixture()
