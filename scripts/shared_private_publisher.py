@@ -535,11 +535,13 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
     """
     app03 = repo == profile("APP03")[0]
     dev01 = repo == profile("DEV01")[0] and source == DEV01_V085_SOURCE and tree == DEV01_V085_TREE
-    need((app03 or dev01) and match(HEX, source) and match(HEX, tree) and
+    app06 = repo == profile("APP06")[0] and tree == APP06_CONTROL_TREE
+    need((app03 or dev01 or app06) and match(HEX, source) and match(HEX, tree) and
          match(HEX, integrated_source) and match(HEX, integrated_tree) and integrated_source != source
          and pos(latest_pr), "REVIEWED_CONTROL_SCOPE")
-    allowed = APP03_CONTROL_FILES if app03 else set(DEV01_V085_CONTROL_DIFF)
-    rid = profile("APP03" if app03 else "DEV01")[1]
+    allowed = (APP03_CONTROL_FILES if app03 else APP06_REVIEWED_CONTROL_FILES if app06
+               else set(DEV01_V085_CONTROL_DIFF))
+    rid = profile("APP03" if app03 else "APP06" if app06 else "DEV01")[1]
     if dev01:
         need(all(original.get(path) == pair[0] for path, pair in DEV01_V085_CONTROL_DIFF.items()),
              "REVIEWED_CONTROL_BLOB")
@@ -684,7 +686,7 @@ def main_identity(api, repo, q):
         allowed = frozenset(APP08_V015_CONTROL_DIFF)
     app06_transition = (q["project"] == "APP06" and repo == profile("APP06")[0]
                         and q["version"] == "0.1.20" and q["source"] == APP06_SOURCE
-                        and q["tree"] == APP06_TREE and integrated_tree == APP06_INTEGRATED_TREE)
+                        and q["tree"] == APP06_TREE)
     if app06_transition:
         allowed = frozenset(APP06_CONTROL_DIFF)
     dev01_transition = (q["project"] == "DEV01" and repo == profile("DEV01")[0]
@@ -733,9 +735,12 @@ def main_identity(api, repo, q):
         return
     if app06_transition:
         need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
-        for path, (before, after) in APP06_CONTROL_DIFF.items():
-            need(original.get(path) == before and integrated.get(path) == after,
-                 "APP06_REVIEWED_CONTROL_DRIFT")
+        if integrated_tree == APP06_INTEGRATED_TREE:
+            for path, (before, after) in APP06_CONTROL_DIFF.items():
+                need(original.get(path) == before and integrated.get(path) == after,
+                     "APP06_REVIEWED_CONTROL_DRIFT")
+        else:
+            app06_integrated_review(api, repo, q, original, integrated)
         return
     if dev01_transition:
         need(set(changed) == allowed, "INTEGRATION_DIFF_NOT_WHITELISTED")
@@ -1664,6 +1669,11 @@ APP06_CONTROL_DIFF = {
 }
 APP06_OWNING = "5dda66b28babd31436b06d0e4a1bc287c0a34782"
 APP06_HEAVY_BLOB = "c1efb8958f9a1a9739469423b93e940e13b3d86b"
+APP06_REVIEWED_CONTROL_FILES = frozenset({
+    ".github/checks/p08_v020_bootstrap_acceptance.py",
+    ".github/workflows/vf-native-heavy.yml",
+    "tests/test_native_heavy_workflow.py",
+})
 APP06_HOLD_REF = "private-hold/app06-v0.1.20"
 APP06_ENVELOPE = "APP06-ORIGINAL-HANDOFF.zip"
 APP06_LIMIT = 25 * 1024 * 1024
@@ -1847,6 +1857,123 @@ def app06_prior_run_proof(api, repo):
         need(all(lines.count(marker) == 1 for marker in required), "APP06_PRIOR_MARKERS")
 
 
+
+def app06_reviewed_control_witness(api, repo):
+    """Historical split control proof: 71 unchanged tests plus the one real
+    PHP 8.5.13 retest. Neither a failed run alone nor a caller marker is proof.
+    This is only the already-reviewed v020 control transition, not a Hosted
+    product/hold admission or a general exception for failed jobs.
+    """
+    common = {"Set up job", "Checkout accepted public control only",
+              "Reuse merged exact Owner PR metadata gate",
+              "Exact private source transient checkout",
+              "Remove temporary private checkout and metadata",
+              "Post Exact private source transient checkout",
+              "Post Checkout accepted public control only", "Complete job"}
+    evidence = (
+        (49783239815, 153371621843, "18aae377be281ed87299ad956998528bfee5a8c0",
+         "failure", "Diagnose only failed negative suite with fixed redacted assertion evidence"),
+        (49784981167, 153377572876, "c3f04c6aba4557a2c1274ac5a407a2afc1f3523d",
+         "success", "Retest only the original PHP85 assertion in a disposable genuine CLI runtime"),
+    )
+    outputs = []
+    for run_id, job_id, head, outcome, step in evidence:
+        path = "/actions/runs/" + str(run_id)
+        run = get(api, REPO, path)
+        need(run.get("id") == run_id and run.get("repository", {}).get("id") == RID
+             and run.get("head_repository", {}).get("id") == RID
+             and run.get("head_sha") == head and run.get("event") == "pull_request"
+             and run.get("path") == ".github/workflows/runner-selftest-current.yml"
+             and run.get("workflow_id") == 336688641 and run.get("run_attempt") == 1
+             and run.get("status") == "completed" and run.get("conclusion") == outcome
+             and owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})),
+             "APP06_REVIEWED_CONTROL_RUN")
+        jobs = get(api, REPO, path + "/attempts/1/jobs?per_page=100")
+        rows = jobs.get("jobs", [])
+        found = [j for j in rows if j.get("id") == job_id]
+        need(jobs.get("total_count") == len(rows) == 2 and len(found) == 1,
+             "APP06_REVIEWED_CONTROL_JOB")
+        job = found[0]
+        steps = job.get("steps", [])
+        status = {s.get("name"): s.get("conclusion") for s in steps}
+        need(job.get("run_id") == run_id and job.get("name") == "app06-exact-negative-diagnostic"
+             and job.get("conclusion") == outcome and job.get("labels") == ["ubuntu-24.04"]
+             and len(steps) == len(status) and set(status) == common | {step}
+             and all(status.get(k) == "success" for k in common) and status.get(step) == outcome,
+             "APP06_REVIEWED_CONTROL_JOB")
+        outputs.append(app06_job_lines(get(api, REPO, "/actions/jobs/" + str(job_id) + "/logs", binary=True)))
+    diagnostic, retest = outputs
+    required = {
+        "P08_EXACT_OWNER_PR=PASS", "P08_FOUNDATION_REUSED=YES",
+        "P08_PHP85_EXECUTABLE=ABSENT", "P08_NEGATIVE_TEST_COUNT=72",
+        "P08_NEGATIVE_FAILURE_COUNT=1", "P08_RECOVERY_GUARD=PASS",
+        "P08_ASSERTION=FAIL;ID=d657bdac8529d1a698547b0c6039ba5fce8d265157cbf55fa8d4b734dc6131aa;FILE=test_native_heavy_workflow.py;LINE=1296;CODE=REAL_PHP85_REQUIRED",
+        "P08_DIAGNOSTIC_CLEANUP=PASS",
+    }
+    need(all(diagnostic.count(x) == 1 for x in required)
+         and len([x for x in diagnostic if x.startswith("P08_ASSERTION=")]) == 1,
+         "APP06_REVIEWED_CONTROL_DIAGNOSTIC")
+    required = {"P08_EXACT_OWNER_PR=PASS", "P08_PHP85_TOOLCHAIN=PASS;CLASS=EXIT_ZERO",
+                "P08_REAL_PHP_VERSION_ID=80513", "P08_ORIGINAL_PHP85_ASSERTION=PASS",
+                "P08_ONLY_FAILED_TEST_RETESTED=PASS", "P08_DIAGNOSTIC_CLEANUP=PASS"}
+    matches = [re.fullmatch(r"P08_UNCHANGED_SOURCE=PASS;EXACT_SOURCE=([a-f0-9]{40});TREE=([a-f0-9]{40})", x)
+               for x in retest if x.startswith("P08_UNCHANGED_SOURCE=")]
+    need(all(retest.count(x) == 1 for x in required) and len(matches) == 1 and matches[0]
+         and not any(x.startswith("##[error]") for x in retest), "APP06_REVIEWED_CONTROL_RETEST")
+    source, tree = matches[0].groups()
+    # The first reviewed diagnostic used the earlier source with identical
+    # bytes. Bind BOTH actual commits; never infer equality from test names.
+    commit_tree(api, repo, "d125f31580b15a0426819c1384952cf300d5a9bc", tree)
+    commit_tree(api, repo, source, tree)
+    return source, tree
+
+
+def app06_reviewed_control_inventory(api, repo, head, tree):
+    need(repo == profile("APP06")[0], "APP06_REVIEWED_CONTROL_SCOPE")
+    prior = get(api, repo, "/pulls/265")
+    base = prior.get("merge_commit_sha")
+    need(prior.get("number") == 265 and prior.get("state") == "closed" and prior.get("merged") is True
+         and owner(prior.get("user", {})) and owner(prior.get("merged_by", {}))
+         and prior.get("head", {}).get("sha") == APP06_CONTROL
+         and prior.get("base", {}).get("ref") == "main" and match(HEX, base)
+         and all(prior.get(side, {}).get("repo", {}).get("id") == profile("APP06")[1]
+                 and prior[side]["repo"].get("full_name") == repo
+                 and prior[side]["repo"].get("private") is True for side in ("head", "base")),
+         "APP06_REVIEWED_CONTROL_BASE")
+    old_merge = commit_tree(api, repo, base, APP06_CONTROL_TREE)
+    parents = old_merge.get("parents", [])
+    need(len(parents) == 2 and parents[1].get("sha") == APP06_CONTROL, "APP06_REVIEWED_CONTROL_BASE")
+    before = tree_inventory(api, repo, APP06_CONTROL_TREE)
+    after = tree_inventory(api, repo, tree)
+    associated = get(api, repo, "/commits/" + head + "/pulls?per_page=100")
+    need(isinstance(associated, list) and len(associated) < 100, "REVIEWED_CONTROL_PR_INVENTORY")
+    latest = [x for x in associated if x.get("merge_commit_sha") == head
+              and x.get("state") == "closed" and x.get("merged_at")]
+    need(len(latest) == 1 and pos(latest[0].get("number")), "REVIEWED_CONTROL_PR")
+    history = reviewed_control_history(api, repo, base, APP06_CONTROL_TREE, head, tree,
+                                       latest[0]["number"], before, after)
+    witness = app06_reviewed_control_witness(api, repo)
+    identities = [(x["source"], x["tree"]) for x in history]
+    need(len(identities) == len(set(identities)) and set(identities) == {witness},
+         "APP06_REVIEWED_CONTROL_PROOF_REQUIRED")
+    return before, after
+
+
+def app06_integrated_review(api, repo, q, original, integrated):
+    combined = commit_tree(api, repo, q["integrated_source"], q["integrated_tree"])
+    parents = [x.get("sha") for x in combined.get("parents", [])]
+    need(len(parents) == 2 and parents[1] == q["source"] and match(HEX, parents[0]),
+         "REVIEWED_CONTROL_PRODUCT_MERGE")
+    control = get(api, repo, "/git/commits/" + parents[0])
+    tree = control.get("tree", {}).get("sha")
+    need(control.get("sha") == parents[0] and match(HEX, tree), "GIT_COMMIT_TREE")
+    before, after = app06_reviewed_control_inventory(api, repo, parents[0], tree)
+    for path, (old, reviewed) in APP06_CONTROL_DIFF.items():
+        need(original.get(path) == old and before.get(path) == reviewed
+             and integrated.get(path) == after.get(path), "APP06_REVIEWED_CONTROL_DRIFT")
+    main_is(api, repo, q["integrated_source"])
+
+
 def app06_run_proof(api, q, repo):
     path = "/actions/runs/" + str(q["run"])
     run = get(api, repo, path)
@@ -1865,9 +1992,12 @@ def app06_run_proof(api, q, repo):
     app06_ancestor(api, repo, head, main)
     commit = get(api, repo, "/git/commits/" + head)
     tree = commit.get("tree", {}).get("sha")
-    need(commit.get("sha") == head and match(HEX, tree) and
-         tree_entry(api, repo, tree, APP07_WORKFLOW).get("sha") == APP06_HEAVY_BLOB,
-         "APP06_HOLD_CONTROL_DRIFT")
+    need(commit.get("sha") == head and match(HEX, tree), "APP06_HOLD_CONTROL_DRIFT")
+    if tree == APP06_CONTROL_TREE:
+        need(tree_entry(api, repo, tree, APP07_WORKFLOW).get("sha") == APP06_HEAVY_BLOB,
+             "APP06_HOLD_CONTROL_DRIFT")
+    else:
+        app06_reviewed_control_inventory(api, repo, head, tree)
     jobs = get(api, repo, path + "/attempts/1/jobs?per_page=100")
     need(jobs.get("total_count") == len(jobs.get("jobs", [])) == 1, "APP06_HOLD_JOB_INVENTORY")
     job = jobs["jobs"][0]
