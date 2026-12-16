@@ -360,6 +360,13 @@ def review():
             ("P04_CONTROL_ARCHITECTURE_ACTUAL_DIFF",["python3","-B",".github/checks/architecture_gate.py","--manifest",str(root/".github/checks/code_architecture.json"),"--gov-root",str(gov),"--git-root",str(root),"--base-sha",meta["base"],"--head-sha",meta["head"]],["PROJECT_ARCHITECTURE=STRUCTURAL_PASS;"]),
             ("P04_CONTROL_NEW_FIXTURES",["python3","-I","-B",str(Path(__file__).resolve()),"--fixtures",str(root)],["P04_CONTROL_WRAPPER_RECEIPTS=PASS","P04_CONTROL_SUCCESSOR_HANDOFF_FIXTURE=PASS","P04_CONTROL_ONLINE_ASSERTION_FIXTURES=PASS"]),
         ]
+        # The existing owning guard module covers the changed cache/API
+        # surface. Run it only on actual affected control changes, without
+        # credentials, in the same existing trusted phase/cleanup path.
+        if {".github/checks/p04_native_hold.py", ".github/checks/test_p04_native_hold.py"} & set(meta["paths"]):
+            cmds.insert(1, ("P04_CONTROL_AFFECTED_HOLD_GUARDS",
+                ["python3","-I","-B","-m","unittest","discover","-s",".github/checks",
+                 "-p","test_p04_native_hold.py","-q"], ["Ran ","OK"]))
         for phase,argv,markers in cmds:
             result=run_trusted_phase(argv,cwd=root,env=env,phase=phase,timeout=300)
             if not result.ok or not all(any(line.startswith(x.encode()) for line in result.private_output.splitlines()) for x in markers):
