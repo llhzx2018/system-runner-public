@@ -754,13 +754,16 @@ def run_p08_stack_contract():
         phases = [
             ("stack-foundation", ["python3", "-B", "scripts/check_stack_contract.py", "--phase", "foundation"], b"P08_STACK_FOUNDATION=SOURCE_CHECK_PASS"),
             ("stack-negative", ["python3", "-B", "-m", "unittest", "-v", "tests.test_stack_contract"], b"OK"),
-            ("hold-recovery-guard", ["python3", "-B", "-m", "unittest", "-v", "tests.test_native_heavy_workflow.NativeHeavyWorkflowTests.test_v020_new_hold_request_preserves_one_attempt_and_requires_terminal_input_failure"], b"OK"),
         ]
         for name, argv, marker in phases:
             result = run_trusted_phase(argv, cwd=root, env=env, phase=name, timeout=180)
             if not result.ok or not any(line.startswith(marker) for line in result.private_output.splitlines()):
                 print("P08_" + name.upper().replace("-", "_") + "=FAIL", flush=True)
                 raise InvalidTask("P08_CONTROL_TEST_FAILED")
+            if name == "stack-negative" and not any(
+                    line.startswith(b"test_v020_new_hold_request_preserves_one_attempt_and_requires_terminal_input_failure ")
+                    and line.endswith(b" ... ok") for line in result.private_output.splitlines()):
+                raise InvalidTask("P08_RECOVERY_GUARD_EVIDENCE")
             print("P08_" + name.upper().replace("-", "_") + "=PASS", flush=True)
         if val("status", "--porcelain", "--untracked-files=all"):
             raise InvalidTask("P08_DIRTY_CHECKOUT")
@@ -873,6 +876,12 @@ def main() -> int:
         return 0
     except (InvalidTask, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         # Only fixed internal identifiers are printed for the control-review lane.
+        if sys.argv[1:] in (["--verify-p08-control"], ["--run-p08-stack-contract"]):
+            code = str(exc)
+            if re.fullmatch(r"(?:P08_[A-Z0-9_]{1,64}|GITHUB_API_[A-Z0-9_]{1,64}|GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED|UNTRUSTED_GITHUB_REDIRECT)", code):
+                print("P08_CONTROL_BLOCKER=" + code)
+            else:
+                print("P08_CONTROL_BLOCKER=UNCLASSIFIED")
         if sys.argv[1:] in (["--verify-p04-control"], ["--run-p04-control"]):
             code = str(exc)
             if re.fullmatch(r"(?:CONTROL_[A-Z0-9_]{1,64}|GITHUB_API_[A-Z0-9_]{1,64}|GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED|UNTRUSTED_GITHUB_REDIRECT|INTEGRATION_[A-Z0-9_]{1,64}|GIT_COMMIT_TREE)", code):
