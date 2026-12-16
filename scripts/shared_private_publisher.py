@@ -268,7 +268,7 @@ def dev01_reviewed_control_request(q):
          and all(pos(r[k]) for k in ("pr", "run", "job"))
          and all(match(HEX, r[k]) for k in ("source", "tree", "merge"))
          and r["merge"] == q.get("integrated_source") and r["tree"] == q.get("integrated_tree")
-         and len({q["source"], DEV01_V085_CONTROL, r["source"], r["merge"]}) == 4,
+         and len({q["source"], r["source"], r["merge"]}) == 3,
          "REVIEWED_CONTROL_REQUEST")
     proofs = [p for p in q.get("proofs", []) if p.get("repo") == "OWNING"
               and p.get("run") == r["run"] and p.get("job") == r["job"]
@@ -473,44 +473,98 @@ def app03_control_identity(api, repo, q, original, integrated, changed):
     main_is(api, repo, q["integrated_source"])
 
 
+def reviewed_control_history(api, repo, source, tree, integrated_source, integrated_tree,
+                             latest_pr, original, integrated, latest_head=None, check_pr_files=True):
+    """Verify the complete reviewed control-only first-parent history.
+
+    DEV01 uses this same policy in its owning admission and Publisher.
+    The immutable release identity and allowed regular control paths are
+    the boundary, not the number or SHA of subsequent control merges.
+    Only Publisher needs the additional independent PR-files API witness;
+    owning admission compares the entire exact local Git inventories.
+    """
+    need(repo == profile("DEV01")[0] and source == DEV01_V085_SOURCE
+         and tree == DEV01_V085_TREE and match(HEX, integrated_source)
+         and match(HEX, integrated_tree) and integrated_source != source
+         and pos(latest_pr), "REVIEWED_CONTROL_SCOPE")
+    allowed = set(DEV01_V085_CONTROL_DIFF)
+    need(all(original.get(path) == pair[0] for path, pair in DEV01_V085_CONTROL_DIFF.items()),
+         "REVIEWED_CONTROL_BLOB")
+    def delta(a, z):
+        changed = {k for k in set(a) | set(z) if a.get(k) != z.get(k)}
+        need(bool(changed) and changed <= allowed, "REVIEWED_CONTROL_DIFF")
+        for path in changed:
+            for entry in (a.get(path), z.get(path)):
+                need(entry is not None and entry[:2] == ("blob", "100644")
+                     and type(entry[3]) is int and 0 < entry[3] <= 2*1024*1024,
+                     "REVIEWED_CONTROL_BLOB")
+        return changed
+
+    delta(original, integrated)
+    cursor, current_tree, current = integrated_source, integrated_tree, integrated
+    seen, numbers = set(), set()
+    first = True
+    while cursor != source:
+        # A capacity bound, not a required number of merges. Fail closed on
+        # missing history, unexpected direct commits, cycles or excessive work.
+        need(cursor not in seen and len(seen) < 64, "REVIEWED_CONTROL_HISTORY")
+        seen.add(cursor)
+        merge = commit_tree(api, repo, cursor, current_tree)
+        parents = [x.get("sha") for x in merge.get("parents", [])]
+        need(len(parents) == 2 and len(set(parents + [cursor])) == 3
+             and all(match(HEX, x) for x in parents), "REVIEWED_CONTROL_NORMAL_MERGE")
+        parent, head = parents
+        if first:
+            number = latest_pr
+            need(latest_head is None or latest_head == head, "REVIEWED_CONTROL_PR")
+        else:
+            associated = get(api, repo, "/commits/" + cursor + "/pulls?per_page=100")
+            need(isinstance(associated, list) and len(associated) < 100, "REVIEWED_CONTROL_PR_INVENTORY")
+            matches = [x for x in associated if x.get("merge_commit_sha") == cursor
+                       and x.get("state") == "closed" and x.get("merged_at")]
+            need(len(matches) == 1 and pos(matches[0].get("number")), "REVIEWED_CONTROL_PR")
+            number = matches[0]["number"]
+        need(number not in numbers, "REVIEWED_CONTROL_HISTORY")
+        numbers.add(number)
+        pr = get(api, repo, "/pulls/" + str(number))
+        def same(side):
+            rr = pr.get(side, {}).get("repo", {})
+            return rr.get("id") == profile("DEV01")[1] and rr.get("full_name") == repo and rr.get("private") is True
+        need(pr.get("number") == number and pr.get("state") == "closed" and pr.get("merged") is True
+             and owner(pr.get("user", {})) and owner(pr.get("merged_by", {}))
+             and same("head") and same("base") and pr.get("head", {}).get("sha") == head
+             and pr.get("base", {}).get("ref") == "main" and pr.get("merge_commit_sha") == cursor,
+             "REVIEWED_CONTROL_PR")
+        commit_tree(api, repo, head, current_tree)
+        relation = get(api, repo, "/compare/" + parent + "..." + head)
+        need(relation.get("too_large") is not True and relation.get("status") == "ahead"
+             and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == parent,
+             "REVIEWED_CONTROL_BASE_ANCESTRY")
+        parent_commit = get(api, repo, "/git/commits/" + parent)
+        parent_tree = parent_commit.get("tree", {}).get("sha")
+        need(parent_commit.get("sha") == parent and match(HEX, parent_tree), "GIT_COMMIT_TREE")
+        if parent == source:
+            need(parent_tree == tree, "GIT_COMMIT_TREE")
+            before = original
+        else:
+            before = tree_inventory(api, repo, parent_tree)
+        changed = delta(before, current)
+        need(type(pr.get("changed_files")) is int and pr["changed_files"] == len(changed),
+             "REVIEWED_CONTROL_PR_FILES")
+        if check_pr_files:
+            rows = get(api, repo, "/pulls/" + str(number) + "/files?per_page=100")
+            need(isinstance(rows, list) and len(rows) == len(changed)
+                 and {x.get("filename") for x in rows} == changed, "REVIEWED_CONTROL_PR_FILES")
+            for row in rows:
+                need(row.get("status") == "modified" and row.get("sha") == current[row["filename"]][2],
+                     "REVIEWED_CONTROL_PR_BLOB")
+        cursor, current_tree, current, first = parent, parent_tree, before, False
+
+
 def dev01_control_identity(api, repo, q, original, integrated, changed):
     r, proof = reviewed_control_request(q)
-    need(repo == profile("DEV01")[0], "REVIEWED_CONTROL_SCOPE")
-    pr = get(api, repo, "/pulls/" + str(r["pr"]))
-    def same(side):
-        rr = pr.get(side, {}).get("repo", {})
-        return rr.get("id") == profile("DEV01")[1] and rr.get("full_name") == repo and rr.get("private") is True
-    need(pr.get("number") == r["pr"] and pr.get("state") == "closed"
-         and pr.get("merged") is True and owner(pr.get("user", {})) and owner(pr.get("merged_by", {}))
-         and same("head") and same("base") and pr.get("head", {}).get("sha") == r["source"]
-         and pr.get("base", {}).get("ref") == "main" and pr.get("merge_commit_sha") == r["merge"],
-         "REVIEWED_CONTROL_PR")
-    commit_tree(api, repo, r["source"], r["tree"])
-    merge = commit_tree(api, repo, r["merge"], r["tree"])
-    need([p.get("sha") for p in merge.get("parents", [])] == [DEV01_V085_CONTROL, r["source"]],
-         "REVIEWED_CONTROL_NORMAL_MERGE")
-    base = DEV01_V085_CONTROL
-    commit_tree(api, repo, base, DEV01_V085_CONTROL_TREE)
-    relation = get(api, repo, "/compare/" + base + "..." + r["source"])
-    need(relation.get("too_large") is not True and relation.get("status") == "ahead"
-         and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == base,
-         "REVIEWED_CONTROL_BASE_ANCESTRY")
-    before = tree_inventory(api, repo, DEV01_V085_CONTROL_TREE)
-    allowed = set(DEV01_V085_CONTROL_DIFF)
-    previous_delta = {k for k in set(original) | set(before) if original.get(k) != before.get(k)}
-    delta = {k for k in set(before) | set(integrated) if before.get(k) != integrated.get(k)}
-    need(previous_delta == set(changed) == delta == allowed, "REVIEWED_CONTROL_DIFF")
-    rows = get(api, repo, "/pulls/" + str(r["pr"]) + "/files?per_page=100")
-    need(isinstance(rows, list) and len(rows) == pr.get("changed_files") == len(delta)
-         and {x.get("filename") for x in rows} == delta, "REVIEWED_CONTROL_PR_FILES")
-    for path in delta:
-        a, z = before.get(path), integrated.get(path)
-        pinned_original, pinned_control = DEV01_V085_CONTROL_DIFF[path]
-        need(original.get(path) == pinned_original and a == pinned_control
-             and z is not None and z[:2] == ("blob", "100644") and 0 < z[3] <= 2*1024*1024,
-             "REVIEWED_CONTROL_BLOB")
-        row = next(x for x in rows if x.get("filename") == path)
-        need(row.get("status") == "modified" and row.get("sha") == z[2], "REVIEWED_CONTROL_PR_BLOB")
+    reviewed_control_history(api, repo, q["source"], q["tree"], r["merge"], r["tree"],
+                             r["pr"], original, integrated, latest_head=r["source"])
 
     # Existing owning entry provides independent preflight, package and retain
     # proofs on the actual adopted control. No status marker or failed run is

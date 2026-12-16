@@ -881,75 +881,102 @@ class ReviewedApp03ControlTests(unittest.TestCase):
 
 
 class Dev01ReviewedControlTests(unittest.TestCase):
-    def fixture(self):
+    def fixture(self, count=3):
         q = req("DEV01", "0.8.5")
-        q.update(source=p.DEV01_V085_SOURCE, tree=p.DEV01_V085_TREE,
-                 integrated_source="2"*40, integrated_tree="3"*40)
-        r = dict(pr=84, source="4"*40, tree=q["integrated_tree"], merge=q["integrated_source"], run=12, job=13)
-        q["reviewed_control"] = r
-        steps = [("v085-hold-preflight", "DEV01 bounded preflight"),
-                 ("v085-package", "DEV01 bounded package"),
-                 ("v085-retain", "DEV01 bounded retain")]
-        q["proofs"] = [dict(repo="OWNING", run=12, job=13+i, head=r["merge"], attempt=1, step=step)
-                       for i, (_, step) in enumerate(steps)]
+        q.update(source=p.DEV01_V085_SOURCE, tree=p.DEV01_V085_TREE)
         api = IntegrationAPI(q)
-        api.after = copy.deepcopy(api.before)
-        before = copy.deepcopy(api.before)
-        rows = []
-        for path, (original, previous) in p.DEV01_V085_CONTROL_DIFF.items():
+        for path, (original, _) in p.DEV01_V085_CONTROL_DIFF.items():
             api.before.append(dict(path=path, type=original[0], mode=original[1], sha=original[2], size=original[3]))
-            before.append(dict(path=path, type=previous[0], mode=previous[1], sha=previous[2], size=previous[3]))
-            api.after.append(dict(path=path, type="blob", mode="100644", sha="8"*40, size=123))
-            rows.append(dict(filename=path, status="modified", sha="8"*40))
         repo, rid, _, _ = p.profile("DEV01")
         who = dict(login=p.OWNER, id=p.OID)
         scope = dict(id=rid, full_name=repo, private=True)
-        job_rows = []
-        for i,(name, step) in enumerate(steps):
-            names = [step, "Erase only owned private control checkout"]
-            if name == "v085-package": names.append("Erase exact source after failed admission")
-            job_rows.append(dict(id=13+i, name=name, run_id=12, conclusion="success",
-                                 steps=[dict(name=x, conclusion="success") for x in names]))
-        extra = {
-            "/pulls/84": dict(number=84, state="closed", merged=True, user=who, merged_by=who,
-                             head=dict(sha=r["source"], repo=scope), base=dict(ref="main", repo=scope),
-                             merge_commit_sha=r["merge"], changed_files=2),
-            "/pulls/84/files?per_page=100": rows,
-            "/git/commits/"+r["source"]: dict(sha=r["source"], tree=dict(sha=r["tree"])),
-            "/git/commits/"+r["merge"]: dict(sha=r["merge"], tree=dict(sha=r["tree"]),
-                                           parents=[dict(sha=p.DEV01_V085_CONTROL), dict(sha=r["source"])]),
-            "/git/commits/"+p.DEV01_V085_CONTROL: dict(sha=p.DEV01_V085_CONTROL, tree=dict(sha=p.DEV01_V085_CONTROL_TREE)),
-            "/compare/"+p.DEV01_V085_CONTROL+"..."+r["source"]: dict(status="ahead", behind_by=0, merge_base_commit=dict(sha=p.DEV01_V085_CONTROL)),
-            "/git/trees/"+p.DEV01_V085_CONTROL_TREE+"?recursive=1": dict(sha=p.DEV01_V085_CONTROL_TREE,truncated=False,tree=before),
-            "/actions/runs/12": dict(id=12,repository=dict(id=rid),head_sha=r["merge"],head_branch="main",
-                                     path=".github/workflows/shared-admission.yml",event="issue_comment",run_attempt=1,
-                                     status="completed",conclusion="success",actor=who,triggering_actor=who),
-            "/actions/runs/12/attempts/1/jobs?per_page=100": dict(total_count=3,jobs=job_rows),
-        }
-        original_call = api.call
-        def call(path, **kw):
-            suffix = path.removeprefix("repos/"+repo)
+        sha = lambda n: format(n, "040x")
+        previous, prior_tree, inventory = q["source"], q["tree"], copy.deepcopy(api.before)
+        extra, history = {}, []
+        for i in range(count):
+            head, merge, tree = sha(100+i*3), sha(101+i*3), sha(102+i*3)
+            number = 170+i*7
+            current = copy.deepcopy(inventory)
+            paths = list(p.DEV01_V085_CONTROL_DIFF)
+            changed = paths if i == 0 else [paths[i % len(paths)]]
+            rows = []
+            for path in changed:
+                row = next(z for z in current if z["path"] == path)
+                row.update(sha=sha(500+i*3+paths.index(path)), size=125+i)
+                rows.append(dict(filename=path, status="modified", sha=row["sha"]))
+            extra.update({
+                "/pulls/"+str(number): dict(number=number, state="closed", merged=True, user=who, merged_by=who,
+                    head=dict(sha=head, repo=scope), base=dict(ref="main", repo=scope),
+                    merge_commit_sha=merge, changed_files=len(changed)),
+                "/pulls/"+str(number)+"/files?per_page=100": rows,
+                "/commits/"+merge+"/pulls?per_page=100": [dict(number=number, state="closed", merged_at="2026-12-15T12:00:00Z", merge_commit_sha=merge)],
+                "/git/commits/"+head: dict(sha=head, tree=dict(sha=tree)),
+                "/git/commits/"+merge: dict(sha=merge, tree=dict(sha=tree), parents=[dict(sha=previous),dict(sha=head)]),
+                "/compare/"+previous+"..."+head: dict(status="ahead", behind_by=0, merge_base_commit=dict(sha=previous)),
+                "/git/trees/"+tree+"?recursive=1": dict(sha=tree, truncated=False, tree=current),
+            })
+            history.append((number, head, merge, tree, previous))
+            previous, prior_tree, inventory = merge, tree, current
+        q.update(integrated_source=previous, integrated_tree=prior_tree)
+        api.main=q["integrated_source"]
+        api.after=inventory
+        api.merge_base=q["source"]
+        number,head,merge,tree,_=history[-1]
+        r = dict(pr=number, source=head, tree=tree, merge=merge, run=12, job=13)
+        q["reviewed_control"] = r
+        steps = [("v085-hold-preflight", "DEV01 bounded preflight"),
+                 ("v085-package", "DEV01 bounded package"),("v085-retain", "DEV01 bounded retain")]
+        q["proofs"] = [dict(repo="OWNING",run=12,job=13+i,head=merge,attempt=1,step=step)
+                       for i,(_,step) in enumerate(steps)]
+        jobs=[]
+        for i,(name,step) in enumerate(steps):
+            names=[step,"Erase only owned private control checkout"]
+            if name=="v085-package": names.append("Erase exact source after failed admission")
+            jobs.append(dict(id=13+i,name=name,run_id=12,conclusion="success",steps=[dict(name=x,conclusion="success") for x in names]))
+        extra.update({
+            "/actions/runs/12": dict(id=12,repository=dict(id=rid),head_sha=merge,head_branch="main",
+               path=".github/workflows/shared-admission.yml",event="issue_comment",run_attempt=1,status="completed",
+               conclusion="success",actor=who,triggering_actor=who),
+            "/actions/runs/12/attempts/1/jobs?per_page=100": dict(total_count=3,jobs=jobs),
+        })
+        original_call=api.call
+        def call(path,**kw):
+            suffix=path.removeprefix("repos/"+repo)
             if suffix in extra: return extra[suffix]
-            return original_call(path, **kw)
-        api.call = call
-        return q, api, extra
+            return original_call(path,**kw)
+        api.call=call
+        return q,api,extra,history
 
     def test_post_release_reviewed_control(self):
-        q,api,_=self.fixture()
-        self.assertEqual(parse(q),q)
-        p.main_identity(api,p.profile("DEV01")[0],q)
+        for count in (1,2,3,5):
+            q,api,_,_=self.fixture(count)
+            with self.subTest(count=count):
+                self.assertEqual(parse(q),q)
+                p.main_identity(api,p.profile("DEV01")[0],q)
+
+    def test_owning_history_uses_same_complete_diff_gate(self):
+        q,api,x,h=self.fixture()
+        repo=p.profile("DEV01")[0]
+        original=p.tree_inventory(api,repo,q["tree"])
+        integrated=p.tree_inventory(api,repo,q["integrated_tree"])
+        def check():
+            p.reviewed_control_history(api,repo,q["source"],q["tree"],q["integrated_source"],q["integrated_tree"],
+                 q["reviewed_control"]["pr"],original,integrated,check_pr_files=False)
+        check()
+        x["/git/trees/"+h[0][3]+"?recursive=1"]["tree"].append(
+            dict(path="src/hidden.php",type="blob",mode="100644",sha="9"*40,size=1))
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_DIFF"): check()
 
     def test_requires_original_scope_and_exact_control_request(self):
-        for change in (dict(version="0.8.6"), dict(source="9"*40), dict(tree="9"*40),
-                       dict(integrated_source="9"*40), dict(integrated_tree="9"*40),
-                       dict(proofs=[]), dict(action="resume"), dict(project="APP02")):
-            q,_,_=self.fixture()
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                parse(dict(q,**change))
+        for change in (dict(version="0.8.6"),dict(source="9"*40),dict(tree="9"*40),
+                       dict(integrated_source="9"*40),dict(integrated_tree="9"*40),
+                       dict(proofs=[]),dict(action="resume"),dict(project="APP02")):
+            q,_,_,_=self.fixture()
+            with self.subTest(change=change),self.assertRaises(ValueError): parse(dict(q,**change))
 
     def test_rejects_control_drift_and_failed_or_missing_machine_proof(self):
         for change,reason in (
-            ("unmerged","REVIEWED_CONTROL_PR"),("wrong_parent","REVIEWED_CONTROL_NORMAL_MERGE"),
+            ("unmerged","REVIEWED_CONTROL_PR"),("wrong_parent","REVIEWED_CONTROL_PR"),
             ("wrong_source","REVIEWED_CONTROL_PR"),("unreviewed_file","REVIEWED_CONTROL_DIFF"),
             ("product_drift","REVIEWED_CONTROL_DIFF"),("before_drift","REVIEWED_CONTROL_BLOB"),
             ("wrong_file","REVIEWED_CONTROL_PR_BLOB"),("failed_run","REVIEWED_CONTROL_RUN"),
@@ -957,28 +984,46 @@ class Dev01ReviewedControlTests(unittest.TestCase):
             ("zero_steps","REVIEWED_CONTROL_JOB"),("cleanup_fail","REVIEWED_CONTROL_JOB"),
             ("wrong_proof","REVIEWED_CONTROL_PROOF_REQUIRED"),("main_drift","MAIN_DRIFT"),
             ("truncated","INTEGRATION_DIFF_TRUNCATED"),("version_drift","INTEGRATION_VERSION_DRIFT"),
+            ("hidden_intermediate_drift","REVIEWED_CONTROL_DIFF"),("missing_association","REVIEWED_CONTROL_PR"),
+            ("wrong_merger","REVIEWED_CONTROL_PR"),("direct_commit","REVIEWED_CONTROL_NORMAL_MERGE"),
+            ("diverged_head","REVIEWED_CONTROL_BASE_ANCESTRY"),("mode_drift","REVIEWED_CONTROL_BLOB"),
+            ("incomplete_files","REVIEWED_CONTROL_PR_FILES"),("ambiguous_association","REVIEWED_CONTROL_PR"),
+            ("intermediate_truncated","INTEGRATION_DIFF_TRUNCATED"),
         ):
-            q,api,x=self.fixture()
+            q,api,x,h=self.fixture()
             r=q["reviewed_control"]
+            number,head,merge,tree,parent=h[-1]
+            pr=x["/pulls/"+str(number)]
+            final=x["/git/trees/"+tree+"?recursive=1"]
+            middle=x["/git/trees/"+h[0][3]+"?recursive=1"]
+            assoc=x["/commits/"+h[0][2]+"/pulls?per_page=100"]
             jobs=x["/actions/runs/12/attempts/1/jobs?per_page=100"]["jobs"]
-            if change=="unmerged": x["/pulls/84"]["merged"]=False
-            elif change=="wrong_parent": x["/git/commits/"+r["merge"]]["parents"].reverse()
-            elif change=="wrong_source": x["/pulls/84"]["head"]["sha"]="9"*40
+            if change=="unmerged": pr["merged"]=False
+            elif change=="wrong_parent": x["/git/commits/"+merge]["parents"].reverse()
+            elif change=="wrong_source": pr["head"]["sha"]="9"*40
             elif change=="unreviewed_file": api.after.append(dict(path="scripts/other.py",type="blob",mode="100644",sha="9"*40,size=1))
             elif change=="product_drift": next(z for z in api.after if z["path"]=="src/app.php")["sha"]="9"*40
-            elif change=="before_drift": x["/git/trees/"+p.DEV01_V085_CONTROL_TREE+"?recursive=1"]["tree"][-1]["sha"]="9"*40
-            elif change=="wrong_file": x["/pulls/84/files?per_page=100"][0]["sha"]="9"*40
+            elif change=="before_drift": api.before[-1]["sha"]="9"*40
+            elif change=="wrong_file": x["/pulls/"+str(number)+"/files?per_page=100"][0]["sha"]="9"*40
             elif change=="failed_run": x["/actions/runs/12"]["conclusion"]="failure"
             elif change=="wrong_run_head": x["/actions/runs/12"]["head_sha"]="9"*40
             elif change=="missing_job":
-                jobs.pop()
-                x["/actions/runs/12/attempts/1/jobs?per_page=100"]["total_count"]=2
+                jobs.pop(); x["/actions/runs/12/attempts/1/jobs?per_page=100"]["total_count"]=2
             elif change=="zero_steps": jobs[1]["steps"]=[]
             elif change=="cleanup_fail": jobs[2]["steps"][-1]["conclusion"]="failure"
             elif change=="wrong_proof": q["proofs"].pop()
             elif change=="main_drift": api.main="9"*40
-            elif change=="truncated": api.truncated=True
+            elif change=="truncated": final["truncated"]=True
             elif change=="version_drift": next(z for z in api.after if z["path"]=="VERSION")["sha"]="9"*40
+            elif change=="hidden_intermediate_drift": next(z for z in middle["tree"] if z["path"]=="src/app.php")["sha"]="9"*40
+            elif change=="missing_association": assoc.clear()
+            elif change=="wrong_merger": x["/pulls/"+str(h[0][0])]["merged_by"]={"id":1,"login":"other"}
+            elif change=="direct_commit": x["/git/commits/"+h[0][2]]["parents"].pop()
+            elif change=="diverged_head": x["/compare/"+parent+"..."+head]["status"]="diverged"
+            elif change=="mode_drift": next(z for z in api.after if z["path"] in p.DEV01_V085_CONTROL_DIFF)["mode"]="100755"
+            elif change=="incomplete_files": x["/pulls/"+str(number)+"/files?per_page=100"].pop()
+            elif change=="ambiguous_association": assoc.append(dict(assoc[0],number=999))
+            elif change=="intermediate_truncated": middle["truncated"]=True
             with self.subTest(change=change),self.assertRaisesRegex(ValueError,reason):
                 p.main_identity(api,p.profile("DEV01")[0],q)
 
