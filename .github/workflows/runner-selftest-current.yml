@@ -155,7 +155,7 @@ jobs:
       github.triggering_actor == 'llhzx2018' &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     env:
       VF_SHA: d125f31580b15a0426819c1384952cf300d5a9bc
       VF_TREE: 446e467d09c1b0825d82d17cdbb5be308e9d4904
@@ -185,7 +185,7 @@ jobs:
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Diagnose only failed negative suite with fixed redacted assertion evidence
+      - name: Retest only the original PHP85 assertion in a disposable genuine CLI runtime
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -221,29 +221,43 @@ jobs:
                   for commit in (source,) if status==b"A" else (base,source):
                       record=git("ls-tree","-z",commit,"--",path)
                       need(record.startswith(b"100644 blob ") and record.count(b"\0")==1,"DIAGNOSTIC_REGULAR_FILE")
-              # The already accepted foundation phase is intentionally not invoked.
-              print("P08_FOUNDATION_REUSED=YES")
-              print("P08_PHP85_EXECUTABLE="+("PRESENT" if shutil.which("php8.5",path="/usr/local/bin:/usr/bin:/bin") else "ABSENT"))
-              result=run_trusted_phase(["python3","-B","-m","unittest","-v","tests.test_stack_contract"],cwd=root,env=env,phase="stack-negative-diagnostic",timeout=180)
-              output=result.private_output
-              # Never print raw private output, assertion text, paths or traceback.
-              blocks=re.split(rb"(?m)^(FAIL|ERROR): (test_[A-Za-z0-9_]+) \((tests\.[A-Za-z0-9_.]+)\)\s*$",output)
-              n=0
-              for i in range(1,len(blocks)-3,4):
-                  kind,name,qual,body=blocks[i:i+4]
-                  n+=1
-                  ident=hashlib.sha256(name+b" "+qual).hexdigest()
-                  locations=re.findall(rb'File "[^"\r\n]*/tests/(test_native_heavy_workflow\.py|test_stack_contract\.py)", line ([0-9]{1,6}),',body)
-                  loc=locations[-1] if locations else (b"UNKNOWN",b"0")
-                  fixed=next((x for x in (b"REAL_PHP85_REQUIRED",b"PHP85_FLOOR_NOT_PROVEN",b"GOV_BLOB_HASH",b"GOV_PROOF_IDENTITY") if x in body),b"UNCLASSIFIED")
-                  print("P08_ASSERTION="+kind.decode()+";ID="+ident+";FILE="+loc[0].decode()+";LINE="+loc[1].decode()+";CODE="+fixed.decode())
-              count=re.search(rb"(?m)^Ran ([0-9]+) tests? in ",output)
-              print("P08_NEGATIVE_TEST_COUNT="+(count[1].decode() if count else "UNKNOWN"))
-              print("P08_NEGATIVE_FAILURE_COUNT="+str(n))
-              print("P08_RECOVERY_GUARD="+("PASS" if re.search(rb"(?m)^test_v020_new_hold_request_preserves_one_attempt_and_requires_terminal_input_failure .* \.\.\. ok$",output) else "NOT_PROVEN"))
-              print("P08_NEGATIVE_REASON="+result.reason)
+              # All 71 successful tests and foundation remain accepted.
+              # Use the genuine official CLI toolchain already specified by the owning product.
+              toolchain=".github/containers/p08-php85-runtime.Dockerfile"
+              need(val("rev-parse",source+":"+toolchain)=="0315d7e510d7cb05311b830fe2ab2d6c802ee396","PHP85_TOOLCHAIN_BLOB")
+              need((root/toolchain).read_text().splitlines()[0]=="FROM php:8.5.13-cli-bookworm","PHP85_TOOLCHAIN_BASE")
+              image="vf-app06-php85-proof:"+os.environ["GITHUB_RUN_ID"]
+              need(re.fullmatch(r"vf-app06-php85-proof:[0-9]+",image) is not None,"IMAGE_SCOPE")
+              buildroot=Path(tmp)/"toolchain"
+              buildroot.mkdir(mode=0o700)
+              # No product source, credentials, or original package enters the build context.
+              (buildroot/"Dockerfile").write_text("FROM php:8.5.13-cli-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* && ln -s /usr/local/bin/php /usr/local/bin/php8.5\nRUN php8.5 -r 'exit(PHP_VERSION_ID === 80513 ? 0 : 1);'\n")
+              # Build only a disposable runtime, not the product. The existing host Docker configuration is unchanged.
+              built=run_trusted_phase(["docker","build","--tag",image,str(buildroot)],cwd=buildroot,env=env,phase="php85-toolchain",timeout=300)
+              print("P08_PHP85_TOOLCHAIN="+("PASS" if built.ok else "FAIL")+";CLASS="+built.reason)
+              need(built.ok,"PHP85_TOOLCHAIN_NOT_PROVEN")
+              name="vf-app06-php85-"+os.environ["GITHUB_RUN_ID"]
+              try:
+                  cmd=["docker","run","--rm","--name",name,"--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--user",str(os.getuid())+":"+str(os.getgid()),"--tmpfs","/tmp:rw,nosuid,nodev,exec,size=256m","--mount","type=bind,source="+str(root)+",target=/work,readonly","--workdir","/work","--env","HOME=/tmp","--env","TMPDIR=/tmp","--env","LANG=C.UTF-8","--env","PYTHONDONTWRITEBYTECODE=1",image]
+                  version=run_trusted_phase(cmd+["php8.5","-r","echo PHP_VERSION_ID;"],cwd=buildroot,env=env,phase="php85-version",timeout=20)
+                  need(version.ok and version.private_output.strip()==b"80513","PHP85_REAL_VERSION")
+                  print("P08_REAL_PHP_VERSION_ID=80513")
+                  result=run_trusted_phase(cmd+["python3","-B","-m","unittest","-v","tests.test_native_heavy_workflow.NativeHeavyWorkflowTests.test_r27_php85_real_parent_child_diagnostics"],cwd=buildroot,env=env,phase="php85-original-assertion",timeout=180)
+                  output=result.private_output
+                  if not result.ok:
+                      locations=re.findall(rb'File "[^"\r\n]*/tests/(test_native_heavy_workflow\.py|test_stack_contract\.py)", line ([0-9]{1,6}),',output)
+                      loc=locations[-1] if locations else (b"UNKNOWN",b"0")
+                      codes=(b"REAL_PHP85_REQUIRED",b"PHP85_FLOOR_NOT_PROVEN",b"R27_REAL_FIXTURE_NONZERO",b"R27_NON_CHANNEL_ASSERTION",b"R27_CONFIG_PROBE_FAILED",b"R27_TRACKED_SOURCE_CHANGED")
+                      fixed=next((x for x in codes if x in output),b"UNCLASSIFIED")
+                      print("P08_PHP85_ASSERTION=FAIL;FILE="+loc[0].decode()+";LINE="+loc[1].decode()+";CODE="+fixed.decode()+";CLASS="+result.reason)
+                  need(result.ok and re.search(rb"(?m)^Ran 1 test in ",output) and re.search(rb"(?m)^OK$",output),"P08_ORIGINAL_PHP85_ASSERTION_NOT_PASS")
+                  print("P08_ORIGINAL_PHP85_ASSERTION=PASS")
+              finally:
+                  subprocess.run(["docker","rm","-f",name],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=False)
+                  subprocess.run(["docker","image","rm",image],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=True)
               need(not val("status","--porcelain","--untracked-files=all"),"DIAGNOSTIC_DIRTY_CHECKOUT")
-              need(result.ok and any(line.startswith(b"OK") for line in output.splitlines()),"P08_NEGATIVE_DIAGNOSTIC_NOT_PASS")
+              print("P08_UNCHANGED_SOURCE=PASS;EXACT_SOURCE="+source+";TREE="+tree)
+              print("P08_ONLY_FAILED_TEST_RETESTED=PASS")
           PY
       - name: Remove temporary private checkout and metadata
         if: always()
