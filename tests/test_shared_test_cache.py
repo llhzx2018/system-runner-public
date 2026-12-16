@@ -54,6 +54,13 @@ class CacheTests(unittest.TestCase):
 
 
 class HoldCacheTests(unittest.TestCase):
+    def test_reviewed_fixed_pins_are_complete(self):
+        import shared_test_cache as c
+        self.assertTrue(c.HEX.fullmatch(c.HOLD_COMMIT))
+        self.assertEqual(len(c.HOLD_FILES),7)
+        self.assertTrue(all(c.HEX.fullmatch(pin) for _,pin in c.HOLD_FILES.values()))
+        self.assertEqual(c.HOLD_FILES["pages_contract.py"][1],"f8d6cd679b809a439ead6eae3ed3e758ae3d1ec2")
+
     def test_fixed_hold_bundle_cold_warm_and_corruption(self):
         from unittest.mock import patch
         import shared_test_cache as c
