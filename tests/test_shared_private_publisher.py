@@ -899,7 +899,8 @@ class ReviewedApp03ControlTests(unittest.TestCase):
         inv["sha"]=r["tree"]
         inv["tree"][-1]["sha"]="e"*40
         rows[a+"/git/trees/"+r["tree"]+"?recursive=1"]=inv
-        rows[a+"/git/trees/"+q["integrated_tree"]+"?recursive=1"]["tree"][-1]["sha"]="e"*40
+        final=rows[a+"/git/trees/"+q["integrated_tree"]+"?recursive=1"]["tree"]
+        final[-1]=dict(final[-1],sha="e"*40)
         pr=copy.deepcopy(rows[a+"/pulls/88"]);pr.update(number=91,merge_commit_sha=r["merge"],changed_files=1)
         pr["head"]["sha"]=r["source"]
         rows[a+"/pulls/91"]=pr
@@ -922,7 +923,7 @@ class ReviewedApp03ControlTests(unittest.TestCase):
         q["proofs"].insert(0,dict(proof,run=12,job=13))
         # Intermediate product mutation is forbidden even when reverted.
         middle=rows[a+"/git/trees/"+first["tree"]+"?recursive=1"]
-        middle["tree"][1]["sha"]="1"*40
+        middle["tree"][1]=dict(middle["tree"][1],sha="1"*40)
         with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_DIFF"):
             p.main_identity(api,p.profile("APP03")[0],q)
 
