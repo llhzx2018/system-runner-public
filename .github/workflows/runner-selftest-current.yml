@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.event_name != 'pull_request' || github.head_ref != 'test/app03-87-historical-hosted-20261216'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -142,3 +143,246 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  app03-exact-historical-transition:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.event.pull_request.base.sha == '1d2b943639b5a6850ce3bac91c776cdb71011f0d' &&
+      github.head_ref == 'test/app03-87-historical-hosted-20261216' &&
+      github.actor == 'llhzx2018' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VF_SHA: 661a4b76a40b328466dea6448e626c68d82b9d58
+      VF_TREE: 49339a1b88ad65e6f0385ba40a1d5de4f0152340
+      VF_MAIN: 62c252d7a31502e5ab7d1f82943929c51fbe1aca
+      VF_BASE: 4a7c67bfc9de73ab61bb7c0d5db212cf4e97a48b
+    steps:
+      - name: Checkout existing reviewed public control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1d2b943639b5a6850ce3bac91c776cdb71011f0d
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify exact private reservation, Owner PR and original historical inputs
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,re,sys,urllib.request,urllib.error,urllib.parse
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/"scripts"))
+          from shared_test_comment_request import p04_structure_metadata
+          from shared_test_actions_bridge import GithubApiHTTPS
+          e=os.environ
+          def need(ok,code):
+              if not ok:raise RuntimeError(code)
+          token=e.pop("VF_PRIVATE_READ_TOKEN","")
+          repo="/repos/llhzx2018/app-cloud"
+          try:
+              need(bool(token) and e["GITHUB_REPOSITORY"]=="llhzx2018/system-runner-public" and e["GITHUB_REPOSITORY_ID"]=="1334918847" and e["GITHUB_RUN_ATTEMPT"]=="1","HOSTED_SCOPE")
+              api=GithubApiHTTPS(token)
+              meta=p04_structure_metadata(api,e["VF_SHA"],e["VF_TREE"])
+              need(meta["base"]==e["VF_BASE"] and meta["main"]==e["VF_MAIN"] and meta["head"]==e["VF_SHA"] and meta["tree"]==e["VF_TREE"],"EXACT_OWNER_PR")
+              ref=api("GET",repo+"/git/ref/heads/private-hold/app03-v2.8.15")
+              need(ref.get("ref")=="refs/heads/private-hold/app03-v2.8.15" and ref.get("object",{}).get("sha")==e["VF_SHA"],"RESERVATION")
+              spool=Path(e["RUNNER_TEMP"])/("vf-app03-"+e["GITHUB_RUN_ID"])
+              spool.mkdir(mode=0o700);issued=spool/"issued";issued.mkdir(mode=0o700)
+              (spool/"identity.json").write_text(json.dumps(meta,sort_keys=True))
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args,**kwargs):return None
+              opener=urllib.request.build_opener(NoRedirect())
+              def download(version,release,asset,size,digest,kind,record):
+                  name="VF_Infra_V"+version+"_"+kind+".zip"
+                  rows=[x for x in record.get("assets",[]) if x.get("id")==asset]
+                  need(record.get("id")==release and record.get("tag_name")=="v"+version and record.get("draft") is False and record.get("prerelease") is False and len(rows)==1,"ISSUED_RELEASE")
+                  row=rows[0]
+                  need(row.get("name")==name and row.get("state")=="uploaded" and row.get("size")==size and row.get("digest")=="sha256:"+digest,"ISSUED_ASSET")
+                  url="https://api.github.com"+repo+"/releases/assets/"+str(asset)
+                  req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token,"Accept":"application/octet-stream","X-GitHub-Api-Version":"2022-11-28","User-Agent":"VF-APP03-Issued/1"})
+                  try:
+                      with opener.open(req,timeout=60) as res:raw=res.read(size+1)
+                  except urllib.error.HTTPError as exc:
+                      if exc.code not in (301,302,303,307,308):raise RuntimeError("ISSUED_HTTP_"+str(exc.code)) from None
+                      loc=exc.headers.get("Location","")
+                      u=urllib.parse.urlsplit(loc)
+                      need(u.scheme=="https" and u.netloc in {"release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com"} and not u.fragment and not re.search(r"[\x00-\x20\x7f\\]",loc),"ISSUED_REDIRECT")
+                      with opener.open(urllib.request.Request(loc,headers={"User-Agent":"VF-APP03-Issued/1"}),timeout=90) as res:raw=res.read(size+1)
+                  need(len(raw)==size and hashlib.sha256(raw).hexdigest()==digest,"ISSUED_BYTES")
+                  (issued/name).write_bytes(raw)
+                  print("P04_ISSUED_"+kind+"_"+version.replace(".","_")+"=PASS",flush=True)
+              prior=api("GET",repo+"/releases/tags/v2.8.14")
+              tag=api("GET",repo+"/git/ref/tags/v2.8.14")
+              obj=tag.get("object",{})
+              need(tag.get("ref")=="refs/tags/v2.8.14" and obj.get("type")=="commit" and re.fullmatch(r"[0-9a-f]{40}",obj.get("sha","")),"ISSUED_TAG")
+              relation=api("GET",repo+"/compare/"+obj["sha"]+"..."+e["VF_MAIN"]+"?per_page=1")
+              need(relation.get("status") in ("ahead","identical"),"ISSUED_TAG_ANCESTRY")
+              older=api("GET",repo+"/releases/379896011")
+              download("2.8.14",482815618,883843011,643943,"82c4d8858c37bae7cecc1415ce34ba2f07e0e41bd79894999f654cbf39a22f74","FULL",prior)
+              download("2.8.12",379896011,538235898,624374,"a8144f46c78fea31e3c2508a1e34f2d122835e4fcf66a63d50ac95f861500634","FULL",older)
+              download("2.8.14",482815618,883843069,1376333,"299847dc37a5f6f48bacb75ab50346527ee90c3a32345b9112b8766bffab51f6","UPDATE",prior)
+              print("P04_HOSTED_RESERVED_HOLD_AND_INPUTS=PASS")
+          except Exception as exc:
+              code=str(exc)
+              print("P04_INPUT_BLOCKER="+(code if re.fullmatch(r"[A-Z0-9_]{1,100}",code) else type(exc).__name__),flush=True)
+              raise SystemExit(2) from None
+          PY
+      - name: Exact frozen private candidate checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-cloud
+          ref: ${{ env.VF_SHA }}
+          path: transient-private-source
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact previously reviewed owning acceptance control checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-cloud
+          ref: ${{ env.VF_MAIN }}
+          path: transient-private-control
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Prepare disposable existing PHP and Chromium test dependencies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          spool="$RUNNER_TEMP/vf-app03-$GITHUB_RUN_ID"
+          mkdir -m 700 "$spool/runtime" "$spool/home"
+          if ! php -r "exit(PHP_VERSION_ID>=80100 && extension_loaded('pdo_sqlite') && extension_loaded('sqlite3') && extension_loaded('curl') && extension_loaded('zip') ? 0 : 1);" >/dev/null 2>&1; then
+            sudo apt-get update >"$spool/dependency.log" 2>&1
+            sudo apt-get install -y php-cli php-sqlite3 php-curl php-zip >>"$spool/dependency.log" 2>&1
+          fi
+          php -r "exit(PHP_VERSION_ID>=80100 && extension_loaded('pdo_sqlite') && extension_loaded('sqlite3') && extension_loaded('curl') && extension_loaded('zip') ? 0 : 1);"
+          HOME="$spool/home" npm install --prefix "$spool/runtime" --no-save --ignore-scripts --silent playwright >"$spool/playwright.log" 2>&1
+          HOME="$spool/home" "$spool/runtime/node_modules/.bin/playwright" install --with-deps chromium >>"$spool/playwright.log" 2>&1
+          echo 'P04_HOSTED_RUNTIME_CAPABILITY=PASS'
+      - name: Single build and original real historical HTTP upgrade and rollback
+        id: acceptance
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -I -B - <<'PY'
+          import os,re,sys,json,subprocess,stat
+          from pathlib import Path
+          public=Path.cwd();sys.path.insert(0,str(public/"scripts"))
+          from shared_test_execution import run_trusted_phase
+          root=public/"transient-private-source";control=public/"transient-private-control"
+          e=os.environ;spool=Path(e["RUNNER_TEMP"])/("vf-app03-"+e["GITHUB_RUN_ID"])
+          env={"PATH":e["PATH"],"HOME":str(spool/"home"),"TMPDIR":str(spool),"LANG":"C.UTF-8","LC_ALL":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+          def need(ok,code):
+              if not ok:raise SystemExit(code)
+          def git(p,*args):
+              return subprocess.check_output(["git","-C",str(p),*args],env=env,stderr=subprocess.DEVNULL,timeout=30).decode().strip()
+          need(os.geteuid()!=0 and not root.is_symlink() and not control.is_symlink() and stat.S_IMODE(spool.stat().st_mode)==0o700,"DISPOSABLE_SCOPE")
+          need(git(root,"rev-parse","HEAD")==e["VF_SHA"] and git(root,"rev-parse","HEAD^{tree}")==e["VF_TREE"] and git(root,"rev-parse","refs/remotes/origin/main")==e["VF_MAIN"] and git(root,"merge-base",e["VF_MAIN"],e["VF_SHA"])==e["VF_BASE"] and not git(root,"status","--porcelain"),"EXACT_CANDIDATE")
+          need(git(control,"rev-parse","HEAD")==e["VF_MAIN"] and not git(control,"status","--porcelain"),"EXACT_CONTROL")
+          need(git(control,"rev-parse","HEAD:.github/checks/p04_native_successor.py")=="f2d23a856375e3f0536687840ac349c202f4a2f8" and git(control,"rev-parse","HEAD:.github/checks/p04_native_fixture.py")=="dc1fb80e01d2534bffa331f4b1bc6f3fb2a51140","REVIEWED_HARNESS")
+          need((root/"VERSION").read_text().strip()=="2.8.15" and not (spool/"originals").exists() and not (spool/"build-receipt.json").exists(),"SINGLE_BUILD")
+          modules=root/"node_modules";need(not os.path.lexists(modules),"NODE_MODULE_SCOPE")
+          modules.symlink_to(spool/"runtime/node_modules",target_is_directory=True)
+          try:
+              harness=control/".github/checks/p04_native_successor.py"
+              result=run_trusted_phase([sys.executable,"-I","-B",str(harness),str(root),str(spool),e["VF_SHA"],e["VF_TREE"],"2.8.14","2.8.15"],cwd=root,env=env,phase="p04-historical-http-atomic",timeout=1800)
+              lines=result.private_output.splitlines()
+              required={b"P04_CLEAN_FULL_HTTP=PASS",b"P04_NATIVE_ONLINE_FIXTURE=PASS",b"P04_AUTHORIZATION_BROWSER=PASS",b"P04_HISTORY_RECONCILED=PASS",b"P04_HTTP_ROLLBACK=PASS",b"P04_HISTORICAL_HTTP_ATOMIC_GATE=PASS"}
+              for line in lines:
+                  if line in required or re.fullmatch(rb"P04_TRANSITION_FAILURE_CLASS=[A-Za-z0-9_]{1,80}",line):
+                      print(line.decode("ascii"),flush=True)
+              if not result.ok:
+                  code=next((x for x in reversed(lines) if re.fullmatch(rb"[A-Z][A-Z0-9_]{1,80}",x)),b"UNCLASSIFIED")
+                  print("P04_HISTORICAL_BLOCKER="+code.decode()+";CLASS="+result.reason,flush=True)
+              need(result.ok and required<=set(lines),"P04_HISTORICAL_ACCEPTANCE_NOT_PASS")
+          finally:
+              modules.unlink()
+          need(not git(root,"status","--porcelain") and not git(control,"status","--porcelain"),"EXACT_SOURCE_UNCHANGED")
+          print("P04_HOSTED_HISTORICAL_HTTP_ATOMIC=PASS")
+          PY
+      - name: Seal only original bytes for existing encrypted private handoff
+        id: seal
+        if: always()
+        env:
+          VF_ACCEPTANCE: ${{ steps.acceptance.outcome }}
+          VF_RECIPIENT_DER: 'MIIETTCCArWgAwIBAgIUOI04y0SQCSfT8z1m7CPJkgOa/RcwDQYJKoZIhvcNAQELBQAwNjE0MDIGA1UEAwwrVkYgQVBQMDMgdjIuOC4xNSB0ZW1wb3Jhcnkgb3JpZ2luYWwgaGFuZG9mZjAeFw0yNjEyMTYxMTIzMTVaFw0yNjEyMjMxMTIzMTVaMDYxNDAyBgNVBAMMK1ZGIEFQUDAzIHYyLjguMTUgdGVtcG9yYXJ5IG9yaWdpbmFsIGhhbmRvZmYwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDMtXvfgiLifxM98cMGaZYR+i7lEdlQnrNVMRJxU7mVUEjh5/6e1yE+hxmuGA0+mHEZgkkESpGDpF0vMx+AVQa9G2+CViUFrTFjrGLBhnOh6Df5XYreudFB8LzyMGKKqy9SDiIftr5E++4A6nm6+/ubT7U5pRDdbAUnTMIYcF8DyP7iB3fyp9t0cPWhq4NJ4S0qZiePSw9qsMyE55my49UxuvrtbZhXfkWBIxRbPyYjFFmpSKhBeq4rHo6pSqJmQLxlPgCtRE2vDGQ6M8wgxTbfI+Wo7hXNcMPCP26gw42b2BI33EcYKm5+ikNtj0XxmkhkxkMTeSkLwCE+JOFgh42sxgKUHEIyDwn2u1K021zuTGjFM18pC0RQF8JPkqn5quRc1KpcO0CxMW7SURPKKujdmjR/lzPWODXlM5cBwz0uRO6m3pdOM7aSZinhW3Tatl/IrpC5NreemR+p7U8jHLXdS5N2akOQqK4ZZIT+rmukUAI/RpVCsvXiPLWNN9AeWhUCAwEAAaNTMFEwHQYDVR0OBBYEFCuM36zELO9PiUXq5s/ukhY3ppqIMB8GA1UdIwQYMBaAFCuM36zELO9PiUXq5s/ukhY3ppqIMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAD60QN/raQtyfzRo5p5gOLh7j5LmHYs37HQZTqdlgasOpsd56fjmbVlUqqFgmUFNmhrfURug/PtrOCZs4g5B9S4h3QM+EHKu1nE9p/1R4EsTPNzrx1ueB3pw4eIqLez3Mb8FVRlRs9WYPZhEToPbUdR6hGR5FoQy/1/hBERGx0OzX1Iv2X4fHBSeWYrjCIlm3t0eLA3j+QlFL2s5x1z4putWmdfz1/1zFDy8r7kiXW/xJdwlJOJZcFPHs5uuD2+04S3Nmkz6fX3qyjHfFztyf3yMFb3CElXgqTuSs28QKMnftpNvOr3Vs2KnGbM7qdkipU8ra7JCpy+aTdqy7hYbUnJ1UpMEQDZSnLV+4CfffJ1bhCq8wDrPSAZ76cZbUnKkuiwR5IQ0n5qN58lPfyw/CBJCtn7FYvhoQkMA5nrcRtUxBToXDphIm3T5NMp6yDelogwasfwLK1RpSpKO6QQkprH0vR1sxa5rVrhpZQq+vU56Fg6eFEw5iqXFj5GKFEixTw=='
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -I -B - <<'PY'
+          import base64,hashlib,json,os,stat,subprocess,tarfile
+          from pathlib import Path
+          e=os.environ;spool=Path(e["RUNNER_TEMP"])/("vf-app03-"+e["GITHUB_RUN_ID"])
+          def need(ok,code):
+              if not ok:raise SystemExit(code)
+          receipt=spool/"build-receipt.json"
+          if not receipt.is_file():
+              print("P04_COMPLETE_BUILD_SPOOL=NOT_CREATED")
+              raise SystemExit(0)
+          need(not spool.is_symlink() and stat.S_IMODE(spool.stat().st_mode)==0o700 and not receipt.is_symlink(),"SPOOL_SCOPE")
+          build=json.loads(receipt.read_text());qualified=e["VF_ACCEPTANCE"]=="success"
+          names={"VF_Infra_V2.8.15_FULL.zip","VF_Infra_V2.8.15_UPDATE.zip"}
+          need(build["source"]==e["VF_SHA"] and build["tree"]==e["VF_TREE"] and set(build["files"])==names,"BUILD_RECEIPT")
+          ledger=build["files"]
+          if qualified:
+              tr=spool/"transition-receipt.json";need(tr.is_file() and not tr.is_symlink(),"TRANSITION_RECEIPT")
+              transition=json.loads(tr.read_text())
+              names|={"SHA256SUMS","RELEASE_PROVENANCE.json"}
+              need(transition["source"]==e["VF_SHA"] and transition["tree"]==e["VF_TREE"] and set(transition["files"])==names and all(transition["files"][k]==v for k,v in ledger.items()),"TRANSITION_IDENTITY")
+              ledger=transition["files"]
+          originals=spool/"originals"
+          need(originals.is_dir() and not originals.is_symlink(),"ORIGINAL_SCOPE")
+          for name in sorted(names):
+              p=originals/name
+              need(p.is_file() and not p.is_symlink() and p.stat().st_size<=16*1024*1024,"ORIGINAL_FILE")
+              data=p.read_bytes()
+              need(ledger[name]=={"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest(),"blob":hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()},"ORIGINAL_BYTES")
+          handoff=spool/"handoff-receipt.json"
+          handoff.write_text(json.dumps({"source":e["VF_SHA"],"tree":e["VF_TREE"],"main":e["VF_MAIN"],"run":e["GITHUB_RUN_ID"],"qualified":qualified,"files":ledger},sort_keys=True))
+          tar=spool/"originals.tar"
+          with tarfile.open(tar,"w") as tf:
+              for name in sorted(names):tf.add(originals/name,arcname=name,recursive=False)
+              tf.add(handoff,arcname="handoff-receipt.json",recursive=False)
+          der=spool/"recipient.der";der.write_bytes(base64.b64decode(e["VF_RECIPIENT_DER"],validate=True))
+          pem=spool/"recipient.pem"
+          def cmd(args):
+              need(subprocess.run(args,capture_output=True,timeout=120).returncode==0,"CMS_HANDOFF")
+          cmd(["openssl","x509","-inform","DER","-in",str(der),"-out",str(pem)])
+          cmd(["openssl","x509","-in",str(pem),"-checkend","3600","-noout"])
+          sealed=spool/"originals.tar.cms"
+          cmd(["openssl","cms","-encrypt","-binary","-aes-256-cbc","-in",str(tar),"-out",str(sealed),"-outform","DER",str(pem)])
+          tar.unlink()
+          print("P04_ENCRYPTED_HANDOFF=PASS;QUALIFIED="+str(qualified).upper()+";BYTES="+str(sealed.stat().st_size)+";SHA256="+hashlib.sha256(sealed.read_bytes()).hexdigest())
+          with open(e["GITHUB_OUTPUT"],"a") as out:out.write("handoff=yes\n")
+          PY
+      - name: Upload only encrypted CMS original handoff
+        if: always() && steps.seal.outputs.handoff == 'yes'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: app03-v2815-originals-encrypted
+          path: ${{ runner.temp }}/vf-app03-${{ github.run_id }}/originals.tar.cms
+          if-no-files-found: error
+          retention-days: 2
+      - name: Erase temporary private checkout, original spool, and all runtime logs
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          rm -rf -- transient-private-source transient-private-control "$RUNNER_TEMP/vf-app03-$GITHUB_RUN_ID"
+          test ! -e transient-private-source && test ! -e transient-private-control && test ! -e "$RUNNER_TEMP/vf-app03-$GITHUB_RUN_ID"
+          echo 'P04_HOSTED_PRIVATE_CLEANUP=PASS'
