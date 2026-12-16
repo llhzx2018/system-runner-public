@@ -880,6 +880,54 @@ class ReviewedApp03ControlTests(unittest.TestCase):
                 parse(dict(q,**change))
 
 
+    def test_app03_multiple_reviewed_control_merges(self):
+        q,api,rows,a,b=self.fixture()
+        first=copy.deepcopy(q["reviewed_control"])
+        r=dict(pr=91,source="e"*40,tree="f"*40,merge="c"*40,run=22,job=23)
+        q["reviewed_control"]=r
+        proof=dict(q["proofs"][0],run=22,job=23)
+        q["proofs"].append(proof)
+        base="4"*40
+        rows[a+"/git/commits/"+q["integrated_source"]]["parents"]=[dict(sha=r["merge"]),dict(sha=q["source"])]
+        def commit(head,tree,parents=()):
+            return dict(sha=head,tree=dict(sha=tree),parents=[dict(sha=x) for x in parents])
+        rows[a+"/git/commits/"+r["source"]]=commit(r["source"],r["tree"])
+        rows[a+"/git/commits/"+r["merge"]]=commit(r["merge"],r["tree"],[first["merge"],r["source"]])
+        rows[a+"/compare/"+first["merge"]+"..."+q["source"]]=dict(status="diverged",behind_by=2,ahead_by=1,merge_base_commit=dict(sha=base))
+        rows[a+"/compare/"+first["merge"]+"..."+r["source"]]=dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=first["merge"]))
+        inv=copy.deepcopy(rows[a+"/git/trees/"+first["tree"]+"?recursive=1"])
+        inv["sha"]=r["tree"]
+        inv["tree"][-1]["sha"]="e"*40
+        rows[a+"/git/trees/"+r["tree"]+"?recursive=1"]=inv
+        final=rows[a+"/git/trees/"+q["integrated_tree"]+"?recursive=1"]["tree"]
+        final[-1]=dict(final[-1],sha="e"*40)
+        pr=copy.deepcopy(rows[a+"/pulls/88"]);pr.update(number=91,merge_commit_sha=r["merge"],changed_files=1)
+        pr["head"]["sha"]=r["source"]
+        rows[a+"/pulls/91"]=pr
+        rows[a+"/pulls/91/files?per_page=100"]=[dict(filename=inv["tree"][-1]["path"],status="modified",sha="e"*40)]
+        rows[a+"/commits/"+first["merge"]+"/pulls?per_page=100"]=[dict(number=88,merge_commit_sha=first["merge"],state="closed",merged_at="2026-12-15T08:03:00Z")]
+        run=copy.deepcopy(rows[b+"/actions/runs/12"]);run.update(id=22,display_title="VF Shared comment-2234")
+        rows[b+"/actions/runs/22"]=run
+        comment=copy.deepcopy(rows[b+"/issues/comments/1234"]);comment["id"]=2234
+        comment["body"]=comment["body"].replace(first["source"],r["source"]).replace(first["tree"],r["tree"])
+        rows[b+"/issues/comments/2234"]=comment
+        jobs=copy.deepcopy(rows[b+"/actions/runs/12/attempts/1/jobs?per_page=100"])
+        jobs["jobs"][0].update(id=23,run_id=22)
+        rows[b+"/actions/runs/22/attempts/1/jobs?per_page=100"]=jobs
+        self.assertEqual(parse(q),q)
+        p.main_identity(api,p.profile("APP03")[0],q)
+        # Missing proof for any actual reviewed normal merge fails closed.
+        q["proofs"].pop(0)
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PROOF_REQUIRED"):
+            p.main_identity(api,p.profile("APP03")[0],q)
+        q["proofs"].insert(0,dict(proof,run=12,job=13))
+        # Intermediate product mutation is forbidden even when reverted.
+        middle=rows[a+"/git/trees/"+first["tree"]+"?recursive=1"]
+        middle["tree"][1]=dict(middle["tree"][1],sha="1"*40)
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_DIFF"):
+            p.main_identity(api,p.profile("APP03")[0],q)
+
+
 class Dev01ReviewedControlTests(unittest.TestCase):
     def fixture(self, count=3):
         q = req("DEV01", "0.8.5")

@@ -12,6 +12,19 @@ import urllib.request
 from pathlib import Path
 
 REPO = "llhzx2018/core-free-runner-public"
+HOLD_REPO = "llhzx2018/system-runner-public"
+HOLD_COMMIT = "adc19ec0e949316b130d66057e6f75ce045a092a"
+HOLD_LIMIT = 524288
+# Fixed reviewed common hold import closure, not caller-selected paths or pins.
+HOLD_FILES = {
+    "shared_private_hold.py": ("scripts/shared_private_hold.py", "256debb2ac3f978bf108c75ca72e7aaf64de37a4"),
+    "shared_private_publisher.py": ("scripts/shared_private_publisher.py", "45eb80478b8419c5e375f52ec1b62b7a2d26bb7a"),
+    "pages_runtime.py": ("scripts/pages_runtime.py", "404c10eb9b0f7464be12a5c109ee03c9b5ed3ade"),
+    "pages_contract.py": ("scripts/pages_contract.py", "f8d6cd679b809a439ead6eae3d1ec2"),
+    "pages_release_admission.py": ("scripts/pages_release_admission.py", "59616f5119f0d5a936689b29011b90ccfb352950"),
+    "pages_readonly_target.py": ("scripts/pages_readonly_target.py", "0f72c5ad1f83452f3f3cdd3ed3e21bbdfc2384fb"),
+    "targets.json": ("ops/pages/targets.json", "18d87c172cc9ffe2d151c3d27a8af5486b0521e5"),
+}
 LIMIT = 131072
 FILES = {"shared_test_execution.py", "shared_test_result.py"}
 HEX = re.compile(r"[0-9a-f]{40}\Z")
@@ -24,14 +37,14 @@ def safe_dir(path: Path) -> None:
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
         raise ValueError("CACHE_DIRECTORY_UNSAFE")
 
-def read_verified(path: Path, expected: str) -> bytes:
+def read_verified(path: Path, expected: str, limit=LIMIT) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         st = os.fstat(stream.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size > LIMIT:
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size > limit:
             raise ValueError("CACHE_FILE_UNSAFE")
-        data = stream.read(LIMIT + 1)
-    if len(data) > LIMIT or blob_id(data) != expected:
+        data = stream.read(limit + 1)
+    if len(data) > limit or blob_id(data) != expected:
         raise ValueError("CACHE_IDENTITY_MISMATCH")
     return data
 
@@ -68,6 +81,30 @@ def materialize(cache_parent: Path, destination: Path, *, commit: str,
     """
     if not HEX.fullmatch(commit) or set(blobs) != FILES or any(not HEX.fullmatch(x) for x in blobs.values()):
         raise ValueError("CACHE_PIN_INVALID")
+    return _materialize(cache_parent, destination, commit, blobs, fetch, LIMIT)
+
+
+def fetch_hold_public(commit, name, expected):
+    # Single anonymous immutable GET on a cold cache. No fallback after
+    # denial, identity mismatch or transport failure; no retry budget reset.
+    if commit != HOLD_COMMIT or name not in HOLD_FILES or HOLD_FILES[name][1] != expected:
+        raise ValueError("CACHE_PIN_INVALID")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    url = "https://raw.githubusercontent.com/" + HOLD_REPO + "/" + commit + "/" + HOLD_FILES[name][0]
+    req = urllib.request.Request(url, headers={"User-Agent": "VF-Shared-Hold-Cache/1"})
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as response:
+        return response.read(HOLD_LIMIT + 1)
+
+
+def materialize_hold(cache_parent: Path, destination: Path, fetch=fetch_hold_public):
+    """Same existing cache and atomic writer, fixed public hold bundle only."""
+    return _materialize(cache_parent, destination, HOLD_COMMIT,
+                        {n: row[1] for n, row in HOLD_FILES.items()}, fetch, HOLD_LIMIT)
+
+
+def _materialize(cache_parent, destination, commit, blobs, fetch, limit):
     safe_dir(cache_parent)
     safe_dir(destination)
     root = cache_parent / "public-engine-cache"
@@ -86,11 +123,11 @@ def materialize(cache_parent: Path, destination: Path, *, commit: str,
         for name, expected in sorted(blobs.items()):
             target = version / name
             try:
-                data = read_verified(target, expected)
+                data = read_verified(target, expected, limit)
                 hits += 1
             except FileNotFoundError:
                 data = fetch(commit, name, expected)
-                if not isinstance(data, bytes) or len(data) > LIMIT or blob_id(data) != expected:
+                if not isinstance(data, bytes) or len(data) > limit or blob_id(data) != expected:
                     raise ValueError("DOWNLOAD_IDENTITY_MISMATCH")
                 with tempfile.NamedTemporaryFile(dir=version, prefix=".pending-", delete=False) as tmp:
                     pending = Path(tmp.name)

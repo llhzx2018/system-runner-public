@@ -51,3 +51,32 @@ class CacheTests(unittest.TestCase):
         os.chmod(self.cache,0o755)
         with self.assertRaisesRegex(ValueError,"CACHE_DIRECTORY_UNSAFE"):
             self.run_cache("a")
+
+
+class HoldCacheTests(unittest.TestCase):
+    def test_fixed_hold_bundle_cold_warm_and_corruption(self):
+        from unittest.mock import patch
+        import shared_test_cache as c
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); parent=root/'queue'; parent.mkdir(mode=0o700)
+            data={n: ('public-fixture:'+n).encode() for n in c.HOLD_FILES}
+            pins={n:(row[0],c.blob_id(data[n])) for n,row in c.HOLD_FILES.items()}
+            calls=[]
+            def fetch(commit,name,pin):
+                self.assertEqual(commit,c.HOLD_COMMIT); calls.append(name); return data[name]
+            with patch.object(c,'HOLD_FILES',pins):
+                for n in ('cold','warm','bad'):
+                    (root/n).mkdir(mode=0o700)
+                self.assertEqual(c.materialize_hold(parent,root/'cold',fetch)['misses'],7)
+                self.assertEqual(c.materialize_hold(parent,root/'warm',lambda *a:self.fail('network on hit'))['hits'],7)
+                self.assertEqual(len(calls),7)
+                for n in data:self.assertEqual((root/'warm'/n).read_bytes(),data[n])
+                (parent/'public-engine-cache'/c.HOLD_COMMIT/next(iter(data))).write_bytes(b'tampered')
+                with self.assertRaisesRegex(ValueError,'CACHE_IDENTITY_MISMATCH'):
+                    c.materialize_hold(parent,root/'bad',lambda *a:self.fail('retry on corruption'))
+
+    def test_fixed_profile_rejects_wrong_source_before_network(self):
+        import shared_test_cache as c
+        for commit,name,pin in ((c.HOLD_COMMIT,'../private.php','a'*40),('b'*40,'targets.json',c.HOLD_FILES['targets.json'][1]),(c.HOLD_COMMIT,'targets.json','c'*40)):
+            with self.assertRaisesRegex(ValueError,'CACHE_PIN_INVALID'):
+                c.fetch_hold_public(commit,name,pin)
