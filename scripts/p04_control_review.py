@@ -370,7 +370,18 @@ def review():
         for phase,argv,markers in cmds:
             result=run_trusted_phase(argv,cwd=root,env=env,phase=phase,timeout=300)
             if not result.ok or not all(any(line.startswith(x.encode()) for line in result.private_output.splitlines()) for x in markers):
-                # Never expose private source or exception text.
+                # Only fixed known failure markers, never raw private output.
+                if phase == "P04_CONTROL_NEW_FIXTURES":
+                    for line in result.private_output.splitlines():
+                        if line in {b"P04_CONTROL_FIXTURE_BLOCKER="+k.encode() for k in (
+                            "CACHE_DIRECTORY_UNSAFE", "CACHE_LOCK_UNSAFE", "CACHE_BOOTSTRAP_UNSAFE",
+                            "CACHE_BOOTSTRAP_IDENTITY", "CACHE_IDENTITY_MISMATCH", "CACHE_FILE_UNSAFE",
+                            "CACHE_PIN_INVALID", "DOWNLOAD_IDENTITY_MISMATCH", "PINNED_PUBLIC_MODULE",
+                            "CACHE_RECEIPT", "CACHE_MEMBER_INVENTORY", "LOCK_PARENT", "FIXTURE_PREFLIGHT_ORDER",
+                            "FIXTURE_PREFLIGHT", "FIXTURE_NO_REPEAT", "FIXTURE_EXPECTED_FAILURE",
+                            "FIXTURE_FALSE_PASS", "FIXTURE_RETAIN_CLEANUP", "FIXTURE_REJECT_RETAINS",
+                            "FIXTURE_WRITE_SCOPE", "FIXTURE_READ_SCOPE", "UNCLASSIFIED", "OSERROR", "IMPORTERROR")}:
+                            print(line.decode("ascii"),flush=True)
                 print(phase+"=FAIL;REASON="+result.reason,flush=True)
                 raise ValueError("CONTROL_REVIEW_FAILED")
             print(phase+"=PASS",flush=True)
@@ -383,6 +394,23 @@ if __name__=="__main__":
     try:
         need(len(sys.argv)==3 and sys.argv[1]=="--fixtures","CONTROL_ARGS")
         fixture_checks(Path(sys.argv[2]))
-    except Exception:
+    except Exception as exc:
+        # Fixed diagnostic categories only; never print a traceback, URL,
+        # file path, candidate text, credentials or arbitrary exception data.
+        allowed = {
+            "CACHE_DIRECTORY_UNSAFE", "CACHE_LOCK_UNSAFE", "CACHE_BOOTSTRAP_UNSAFE",
+            "CACHE_BOOTSTRAP_IDENTITY", "CACHE_IDENTITY_MISMATCH", "CACHE_FILE_UNSAFE",
+            "CACHE_PIN_INVALID", "DOWNLOAD_IDENTITY_MISMATCH", "PINNED_PUBLIC_MODULE",
+            "CACHE_RECEIPT", "CACHE_MEMBER_INVENTORY", "LOCK_PARENT",
+            "FIXTURE_PREFLIGHT_ORDER", "FIXTURE_PREFLIGHT", "FIXTURE_NO_REPEAT",
+            "FIXTURE_EXPECTED_FAILURE", "FIXTURE_FALSE_PASS", "FIXTURE_RETAIN_CLEANUP",
+            "FIXTURE_REJECT_RETAINS", "FIXTURE_WRITE_SCOPE", "FIXTURE_READ_SCOPE",
+        }
+        code = str(exc) if type(exc) in (ValueError, RuntimeError) and str(exc) in allowed else "UNCLASSIFIED"
+        if isinstance(exc, OSError):
+            code = "OSERROR"
+        if isinstance(exc, ImportError):
+            code = "IMPORTERROR"
+        print("P04_CONTROL_FIXTURE_BLOCKER="+code,flush=True)
         print("P04_CONTROL_FIXTURE_FAILED",flush=True)
         raise SystemExit(1) from None
