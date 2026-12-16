@@ -75,12 +75,18 @@ def validate(job: object) -> dict:
                 or job["allow_public_ephemeral"] is not False or job["timeout_seconds"] > 600):
             raise InvalidTask("P04_CONTROL_REVIEW_SCOPE")
     elif job["project"] == "P04" or job["test_id"] == "p04-source-structure":
-        if (job["project"] != "P04" or source != {"repo": "llhzx2018/app-cloud",
-                "sha": "54a55d76881fd20b211eb847340733cf5487b84d", "tree_sha": "25aff07923ba0d80651c93a38a736ba945d09e66"}
+        if (job["project"] != "P04" or source["repo"] != "llhzx2018/app-cloud" or source["tree_sha"] is None
                 or job["test_id"] != "p04-source-structure" or job["kind"] != "lint"
                 or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"
                 or job["allow_public_ephemeral"] is not False):
             raise InvalidTask("P04_SOURCE_STRUCTURE_SCOPE")
+    if job["test_id"] == "p08-stack-contract" or (job["project"] == "P08" and source["repo"] == "llhzx2018/app-adops"):
+        if (job["project"] != "P08" or source["repo"] != "llhzx2018/app-adops"
+                or source["tree_sha"] is None or job["test_id"] != "p08-stack-contract"
+                or job["kind"] != "unit" or job["profile"] != "light"
+                or job["privacy"] != "PUBLIC_SAFE" or job["allow_public_ephemeral"] is not False
+                or job["timeout_seconds"] > 600):
+            raise InvalidTask("P08_STACK_CONTRACT_SCOPE")
     if job["project"] == "DEV01" or job["test_id"] == "dev01-page-review":
         if (job["project"] != "DEV01" or source["repo"] != "llhzx2018/dev-ui"
                 or source["tree_sha"] is None or job["test_id"] != "dev01-page-review"

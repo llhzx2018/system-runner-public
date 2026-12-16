@@ -24,12 +24,12 @@ OWNER = "llhzx2018"
 CONTROL_PR = 4475
 PREFIX = "VFTEST_REQUEST_V1\n"
 MAX_BODY_BYTES = 3000
-TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "p04-control-review", "dev01-page-review"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "p04-control-review", "dev01-page-review", "p08-stack-contract"}
 PROJECT_REPOS = {
     "P11": {"vf-startnew"},
     "P12": {"vf-doc"},
     "P07": {"vf-server-ops", "app-server-ops"},
-    "P08": {"vf-adops"},
+    "P08": {"vf-adops", "app-adops"},
     "S01": {"vf-tools-theme", "vf-tools-ops", "vf-tools-m3u8"},
     "GOV01": {"gov-doc"},
     "DEV02": {"dev-web"},
@@ -92,11 +92,11 @@ def parse_owner_comment(event: dict, *, actor: str, triggering_actor: str) -> di
     except (ValueError, UnicodeError) as exc:
         raise InvalidTask("INVALID_REQUEST_JSON") from exc
     job = validate(request)
-    if job["project"] == "P04" and (comment.get("author_association") != "OWNER" or
+    if (job["project"] == "P04" or job["test_id"] == "p08-stack-contract") and (comment.get("author_association") != "OWNER" or
             comment.get("created_at") != comment.get("updated_at") or not comment.get("created_at") or
             comment.get("user", {}).get("id") != 211045687 or
             event.get("sender", {}).get("id") != 211045687):
-        raise InvalidTask("P04_OWNER_COMMENT_IDENTITY")
+        raise InvalidTask("P04_OWNER_COMMENT_IDENTITY" if job["project"] == "P04" else "P08_OWNER_COMMENT_IDENTITY")
     repo = job["source"]["repo"].split("/", 1)[-1]
     if repo not in PROJECT_REPOS[job["project"]]:
         raise InvalidTask("PROJECT_REPO_MISMATCH")
@@ -405,7 +405,58 @@ P04_GOV = "2e20ab58897a054430e5a24ef06617dc526dd093"
 P04_MANIFEST = ".github/checks/code_architecture.json"
 
 
+def exact_product_review_metadata(api, sha, tree, repo_name, repo_id, prefix):
+    """Fixed product profiles only; validate the complete live Owner PR before checkout."""
+    root = "/repos/" + repo_name
+    def same(repo):
+        return (repo.get("id"), repo.get("full_name"), repo.get("private")) == (repo_id, repo_name, True)
+    repo = api("GET", root)
+    if not same(repo) or repo.get("default_branch") != "main":
+        raise InvalidTask(prefix + "_REPOSITORY")
+    main = api("GET", root + "/git/ref/heads/main").get("object", {}).get("sha")
+    if not all(isinstance(x, str) and GOV_SHA.fullmatch(x) for x in (main, sha, tree)) or main == sha:
+        raise InvalidTask(prefix + "_IDENTITY")
+    pulls = api("GET", root + "/commits/" + sha + "/pulls?per_page=100")
+    if not isinstance(pulls, list) or len(pulls) >= 100:
+        raise InvalidTask(prefix + "_PR_LOOKUP")
+    matches = [x for x in pulls if x.get("state") == "open" and x.get("head", {}).get("sha") == sha
+               and x.get("base", {}).get("ref") == "main"]
+    if len(matches) != 1 or type(matches[0].get("number")) is not int or matches[0]["number"] <= 0:
+        raise InvalidTask(prefix + "_PR_UNIQUE")
+    number = matches[0]["number"]
+    pr = api("GET", root + "/pulls/" + str(number))
+    head, base = pr.get("head", {}), pr.get("base", {})
+    if (pr.get("number") != number or pr.get("state") != "open"
+            or pr.get("user", {}).get("login") != OWNER or pr.get("user", {}).get("id") != 211045687
+            or head.get("sha") != sha or base.get("sha") != main or base.get("ref") != "main"
+            or not same(head.get("repo", {})) or not same(base.get("repo", {}))):
+        raise InvalidTask(prefix + "_EXACT_PR")
+    commit = api("GET", root + "/git/commits/" + sha)
+    if commit.get("sha") != sha or commit.get("tree", {}).get("sha") != tree:
+        raise InvalidTask(prefix + "_SOURCE_TREE")
+    relation = api("GET", root + "/compare/" + main + "..." + sha + "?per_page=1")
+    ancestor = relation.get("merge_base_commit", {}).get("sha")
+    if (relation.get("status") not in {"ahead", "diverged"} or relation.get("too_large") is True
+            or not isinstance(ancestor, str) or not GOV_SHA.fullmatch(ancestor) or ancestor == sha):
+        raise InvalidTask(prefix + "_ANCESTRY")
+    return dict(base=ancestor, head=sha, tree=tree, main=main)
+
+
 def p04_structure_metadata(api, sha, tree):
+    if (sha, tree) == (P04_SOURCE, P04_TREE):
+        return p04_historical_structure_metadata(api, sha, tree)
+    meta = exact_product_review_metadata(api, sha, tree, P04_REPO, P04_ID, "P04")
+    gr = api("GET", "/repos/" + GOV_REPO)
+    if (gr.get("id"), gr.get("full_name"), gr.get("private"), gr.get("default_branch")) != (GOV_REPO_ID, GOV_REPO, True, "main"):
+        raise InvalidTask("P04_GOV_REPOSITORY")
+    gov = api("GET", "/repos/" + GOV_REPO + "/git/ref/heads/main").get("object", {}).get("sha")
+    if not isinstance(gov, str) or not GOV_SHA.fullmatch(gov):
+        raise InvalidTask("P04_GOV_MAIN")
+    meta["gov_main"] = gov
+    return meta
+
+
+def p04_historical_structure_metadata(api, sha, tree):
     if (sha, tree) != (P04_SOURCE, P04_TREE):
         raise InvalidTask("P04_FROZEN_IDENTITY")
     root = "/repos/" + P04_REPO
@@ -439,7 +490,12 @@ def p04_review_file():
 def run_p04_structure():
     from shared_test_execution import run_trusted_phase
     meta = json.loads(p04_review_file().read_text(encoding="utf-8"))
-    if meta != dict(base=P04_BASE, head=P04_SOURCE, tree=P04_TREE, main=P04_MAIN, gov_main=P04_GOV):
+    if set(meta) != {"base", "head", "tree", "main", "gov_main"} or not all(
+            isinstance(x, str) and GOV_SHA.fullmatch(x) for x in meta.values()):
+        raise InvalidTask("P04_METADATA")
+    base, head, tree, main, gov_main = (meta[k] for k in ("base", "head", "tree", "main", "gov_main"))
+    historical = (head, tree) == (P04_SOURCE, P04_TREE)
+    if historical and meta != dict(base=P04_BASE, head=P04_SOURCE, tree=P04_TREE, main=P04_MAIN, gov_main=P04_GOV):
         raise InvalidTask("P04_METADATA")
     root = Path.cwd()
     gov = root.parent / "transient-gov-source"
@@ -455,21 +511,34 @@ def run_p04_structure():
                                            stderr=subprocess.DEVNULL, timeout=30).decode().strip()
         def clean(where):
             return not git(where, "status", "--porcelain", "--untracked-files=all")
-        if (git(root, "rev-parse", "HEAD") != P04_SOURCE or git(root, "rev-parse", "HEAD^{tree}") != P04_TREE
-                or git(root, "rev-parse", "refs/remotes/origin/main") != P04_MAIN
-                or git(root, "merge-base", P04_BASE, P04_SOURCE) != P04_BASE
+        if (git(root, "rev-parse", "HEAD") != head or git(root, "rev-parse", "HEAD^{tree}") != tree
+                or git(root, "rev-parse", "refs/remotes/origin/main") != main
+                or git(root, "merge-base", main, head) != base
                 or git(root, "remote", "get-url", "origin") not in
                     {"https://github.com/" + P04_REPO, "https://github.com/" + P04_REPO + ".git"}
-                or git(gov, "rev-parse", "HEAD") != P04_GOV
+                or git(gov, "rev-parse", "HEAD") != gov_main
                 or git(gov, "remote", "get-url", "origin") not in
                     {"https://github.com/" + GOV_REPO, "https://github.com/" + GOV_REPO + ".git"}
                 or not clean(root) or not clean(gov)):
             raise InvalidTask("P04_CHECKOUT_IDENTITY")
         old = json.loads((root / P04_MANIFEST).read_text(encoding="utf-8"))
-        live = json.loads(git(root, "show", P04_MAIN + ":" + P04_MANIFEST))
-        if old["gov_manifest"]["repository"] != "llhzx2018/vf-infra":
-            raise InvalidTask("P04_LEGACY_MANIFEST")
-        old["gov_manifest"]["repository"] = P04_REPO
+        live = json.loads(git(root, "show", main + ":" + P04_MANIFEST))
+        if historical:
+            if old["gov_manifest"]["repository"] != "llhzx2018/vf-infra":
+                raise InvalidTask("P04_LEGACY_MANIFEST")
+            old["gov_manifest"]["repository"] = P04_REPO
+        else:
+            # Product-only diff: no changes to trusted architecture/authority/dependency gates.
+            changes = git(root, "diff", "--name-only", "--no-renames", base, head, "--").splitlines()
+            if (not changes or any(p != "VERSION" and not p.startswith(("public/", "src/", "scripts/", "tests/unit/"))
+                                   for p in changes)):
+                raise InvalidTask("P04_PRODUCT_DIFF_SCOPE")
+            for path in (".github/checks", "scripts/repository-health-gate.py", "scripts/check-migrations.py",
+                         "scripts/check_p04_control_plane_contract.py", "tests/unit/test_p04_control_plane_contract.py"):
+                if git(root, "diff", "--name-only", base, head, "--", path):
+                    raise InvalidTask("P04_TEST_GATE_CHANGED")
+            if old["gov_manifest"]["repository"] != P04_REPO:
+                raise InvalidTask("P04_CANONICAL_MANIFEST")
         if old != live:
             raise InvalidTask("P04_MANIFEST_DRIFT")
         manifest = Path(tmp) / "architecture.json"
@@ -477,7 +546,7 @@ def run_p04_structure():
         commands = [
             ("P04_ARCHITECTURE_FIXTURES", ["python3", "-B", "-m", "unittest", "discover", "-s", ".github/checks", "-p", "test_architecture_gate.py", "-v"], None),
             ("P04_GOV_ARCHITECTURE_FIXTURES", ["python3", "-B", "-m", "unittest", "discover", "-s", str(gov / "governance/agent"), "-p", "test_code_architecture_lint.py", "-q"], None),
-            ("P04_ARCHITECTURE_ACTUAL_DIFF", ["python3", "-B", ".github/checks/architecture_gate.py", "--manifest", str(manifest), "--gov-root", str(gov), "--git-root", str(root), "--base-sha", P04_BASE, "--head-sha", P04_SOURCE], ("PROJECT_ARCHITECTURE=STRUCTURAL_PASS;GOV_SHA=" + P04_GOV + ";PRODUCT_SHA=" + P04_SOURCE + ";").encode()),
+            ("P04_ARCHITECTURE_ACTUAL_DIFF", ["python3", "-B", ".github/checks/architecture_gate.py", "--manifest", str(manifest), "--gov-root", str(gov), "--git-root", str(root), "--base-sha", base, "--head-sha", head], ("PROJECT_ARCHITECTURE=STRUCTURAL_PASS;GOV_SHA=" + gov_main + ";PRODUCT_SHA=" + head + ";").encode()),
             ("P04_REPOSITORY_HEALTH", ["python3", "-B", "scripts/repository-health-gate.py"], b"REPOSITORY_HEALTH_GATE_PASS"),
             ("P04_SCHEMA_FIXTURE", ["python3", "-B", "scripts/check-migrations.py"], b"MIGRATION_001_014_PASS"),
             ("P04_CONTROL_PLANE_NEGATIVE_FIXTURES", ["python3", "-B", "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_p04_control_plane_contract.py"], None),
@@ -495,7 +564,7 @@ def run_p04_structure():
             print(name + "=PASS", flush=True)
         if not clean(root) or not clean(gov):
             raise InvalidTask("P04_DIRTY_CHECKOUT")
-        print("P04_ARCHITECTURE_EXACT_SOURCE=" + P04_SOURCE + ";BASE=" + P04_BASE + ";GOV=" + P04_GOV, flush=True)
+        print("P04_ARCHITECTURE_EXACT_SOURCE=" + head + ";BASE=" + base + ";GOV=" + gov_main, flush=True)
         print("P04_SOURCE_STRUCTURE_ONLY=PASS", flush=True)
     print("P04_TEST_WORKSPACE_CLEANUP=PASS", flush=True)
 
@@ -631,8 +700,87 @@ def run_dev01_page_review() -> None:
     print("DEV01_TEST_WORKSPACE_CLEANUP=PASS")
 
 
+P08_REPO = "llhzx2018/app-adops"
+P08_ID = 1452541191
+P08_CONTROL_FILES = {".github/checks/p08_v020_bootstrap_acceptance.py",
+                     ".github/workflows/vf-native-heavy.yml", "tests/test_native_heavy_workflow.py"}
+
+
+def p08_review_file():
+    return Path(os.environ["RUNNER_TEMP"]) / "vf-p08-stack-contract.json"
+
+
+def p08_control_metadata(api, sha, tree):
+    meta = exact_product_review_metadata(api, sha, tree, P08_REPO, P08_ID, "P08")
+    if meta["base"] != meta["main"]:
+        raise InvalidTask("P08_CONTROL_MAIN_DRIFT")
+    return meta
+
+
+def run_p08_stack_contract():
+    from shared_test_execution import run_trusted_phase
+    meta = json.loads(p08_review_file().read_text(encoding="utf-8"))
+    if (set(meta) != {"base", "head", "tree", "main"} or meta["base"] != meta["main"]
+            or not all(isinstance(x, str) and GOV_SHA.fullmatch(x) for x in meta.values())):
+        raise InvalidTask("P08_METADATA")
+    base, head, tree = (meta[k] for k in ("base", "head", "tree"))
+    root = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="vf-p08-review-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+        env = {"PATH": os.defpath + ":/usr/local/bin", "HOME": tmp, "TMPDIR": tmp,
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, env=env, stderr=subprocess.DEVNULL, timeout=30)
+        def val(*args):
+            return git(*args).decode().strip()
+        if (root.is_symlink() or val("rev-parse", "HEAD") != head or val("rev-parse", "HEAD^{tree}") != tree
+                or val("rev-parse", "refs/remotes/origin/main") != base or val("merge-base", base, head) != base
+                or val("remote", "get-url", "origin") not in {"https://github.com/" + P08_REPO, "https://github.com/" + P08_REPO + ".git"}
+                or val("status", "--porcelain", "--untracked-files=all")):
+            raise InvalidTask("P08_CHECKOUT_IDENTITY")
+        fields = git("diff", "--name-status", "--no-renames", "--no-ext-diff", "-z", base, head, "--").split(b"\0")
+        if not fields or fields.pop() != b"" or not fields or len(fields) % 2:
+            raise InvalidTask("P08_CONTROL_DIFF_FORMAT")
+        seen = set()
+        for status, raw in zip(fields[::2], fields[1::2]):
+            path = raw.decode("ascii")
+            if path not in P08_CONTROL_FILES or path in seen or status not in {b"M", b"A"}:
+                raise InvalidTask("P08_CONTROL_DIFF_SCOPE")
+            seen.add(path)
+            for commit in (head,) if status == b"A" else (base, head):
+                record = git("ls-tree", "-z", commit, "--", path)
+                if not record.startswith(b"100644 blob ") or record.count(b"\0") != 1:
+                    raise InvalidTask("P08_CONTROL_REGULAR_FILE")
+        phases = [
+            ("stack-foundation", ["python3", "-B", "scripts/check_stack_contract.py", "--phase", "foundation"], b"P08_STACK_FOUNDATION=SOURCE_CHECK_PASS"),
+            ("stack-negative", ["python3", "-B", "-m", "unittest", "-v", "tests.test_stack_contract"], b"OK"),
+            ("hold-recovery-guard", ["python3", "-B", "-m", "unittest", "-v", "tests.test_native_heavy_workflow.NativeHeavyWorkflowTests.test_v020_new_hold_request_preserves_one_attempt_and_requires_terminal_input_failure"], b"OK"),
+        ]
+        for name, argv, marker in phases:
+            result = run_trusted_phase(argv, cwd=root, env=env, phase=name, timeout=180)
+            if not result.ok or not any(line.startswith(marker) for line in result.private_output.splitlines()):
+                print("P08_" + name.upper().replace("-", "_") + "=FAIL", flush=True)
+                raise InvalidTask("P08_CONTROL_TEST_FAILED")
+            print("P08_" + name.upper().replace("-", "_") + "=PASS", flush=True)
+        if val("status", "--porcelain", "--untracked-files=all"):
+            raise InvalidTask("P08_DIRTY_CHECKOUT")
+        print("P08_EXACT_SOURCE=" + head + ";TREE=" + tree + ";BASE=" + base)
+    print("P08_CONTROL_STACK_ONLY=PASS")
+
+
+
 def main() -> int:
     try:
+        if sys.argv[1:] == ["--verify-p08-control"]:
+            from shared_test_actions_bridge import GithubApiHTTPS
+            meta = p08_control_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")), os.environ["VF_SHA"], os.environ["VF_TREE"])
+            with p08_review_file().open("x", encoding="utf-8") as f:
+                json.dump(meta, f)
+            print("P08_EXACT_OWNER_PR=PASS")
+            return 0
+        if sys.argv[1:] == ["--run-p08-stack-contract"]:
+            run_p08_stack_contract()
+            return 0
         if sys.argv[1:] == ["--verify-dev01-pr"]:
             from shared_test_actions_bridge import GithubApiHTTPS
             meta = dev01_review_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN")),

@@ -88,7 +88,7 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad["comment"]["body"] = PREFIX + json.dumps(dict(j, **{field:value}))
             with self.assertRaises(InvalidTask):
                 admit(bad)
-        for field, value in (("sha","a"*40),("tree_sha","b"*40),("repo","llhzx2018/other")):
+        for field, value in (("sha","invalid"),("tree_sha",None),("repo","llhzx2018/other")):
             bad = copy.deepcopy(e)
             q = copy.deepcopy(j)
             q["source"][field] = value
@@ -159,6 +159,41 @@ class TestOwnerCommentGateway(unittest.TestCase):
             try:
                 with self.assertRaises(ValueError):metadata(fetch,source,tree)
             finally:rows[key][field]=original
+
+
+    def test_dynamic_product_identity_and_p08_scope(self):
+        from shared_test_comment_request import exact_product_review_metadata, p08_control_metadata, P08_REPO, P08_ID
+        sha, tree, base = "a"*40, "b"*40, "c"*40
+        repo = dict(id=P08_ID, full_name=P08_REPO, private=True, default_branch="main")
+        root = "/repos/" + P08_REPO
+        pr = dict(number=42, state="open", user=dict(login=OWNER,id=211045687),
+                  head=dict(sha=sha,repo=repo),base=dict(sha=base,ref="main",repo=repo))
+        responses = {root:repo, root+"/git/ref/heads/main":dict(object=dict(sha=base)),
+                     root+"/commits/"+sha+"/pulls?per_page=100":[pr],root+"/pulls/42":pr,
+                     root+"/git/commits/"+sha:dict(sha=sha,tree=dict(sha=tree)),
+                     root+"/compare/"+base+"..."+sha+"?per_page=1":dict(status="ahead",merge_base_commit=dict(sha=base))}
+        self.assertEqual(p08_control_metadata(lambda method,path:responses[path],sha,tree)["base"],base)
+        for path,field,value in ((root,"id",1),(root+"/pulls/42","state","closed"),
+                                 (root+"/pulls/42","user",dict(login=OWNER,id=1)),
+                                 (root+"/git/commits/"+sha,"tree",dict(sha="f"*40)),
+                                 (root+"/compare/"+base+"..."+sha+"?per_page=1","merge_base_commit",dict(sha="d"*40))):
+            bad=copy.deepcopy(responses)
+            bad[path][field]=value
+            with self.assertRaises(InvalidTask):
+                p08_control_metadata(lambda method,path:bad[path],sha,tree)
+        j=request()
+        j.update(project="P08",test_id="p08-stack-contract",kind="unit")
+        j["source"]=dict(repo=P08_REPO,sha=sha,tree_sha=tree)
+        e=event(j)
+        e["comment"].update(author_association="OWNER",created_at="2026-12-16T00:00:00Z",updated_at="2026-12-16T00:00:00Z")
+        e["comment"]["user"]["id"]=211045687
+        e["sender"]={"id":211045687}
+        self.assertEqual(admit(e)["repo"],"app-adops")
+        for changed in (dict(test_id="python-syntax"),dict(privacy="PRIVATE_EVIDENCE"),dict(profile="heavy")):
+            bad=copy.deepcopy(e)
+            bad["comment"]["body"]=PREFIX+json.dumps(dict(j,**changed))
+            with self.assertRaises(InvalidTask):
+                admit(bad)
 
     def test_p04_structure_metadata_exact(self):
         from shared_test_comment_request import (p04_structure_metadata, P04_SOURCE, P04_TREE, P04_REPO,
