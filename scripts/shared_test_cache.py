@@ -20,7 +20,7 @@ HOLD_FILES = {
     "shared_private_hold.py": ("scripts/shared_private_hold.py", "256debb2ac3f978bf108c75ca72e7aaf64de37a4"),
     "shared_private_publisher.py": ("scripts/shared_private_publisher.py", "45eb80478b8419c5e375f52ec1b62b7a2d26bb7a"),
     "pages_runtime.py": ("scripts/pages_runtime.py", "404c10eb9b0f7464be12a5c109ee03c9b5ed3ade"),
-    "pages_contract.py": ("scripts/pages_contract.py", "f8d6cd679b809a439ead6eae3d1ec2"),
+    "pages_contract.py": ("scripts/pages_contract.py", "f8d6cd679b809a439ead6eae3ed3e758ae3d1ec2"),
     "pages_release_admission.py": ("scripts/pages_release_admission.py", "59616f5119f0d5a936689b29011b90ccfb352950"),
     "pages_readonly_target.py": ("scripts/pages_readonly_target.py", "0f72c5ad1f83452f3f3cdd3ed3e21bbdfc2384fb"),
     "targets.json": ("ops/pages/targets.json", "18d87c172cc9ffe2d151c3d27a8af5486b0521e5"),
@@ -87,7 +87,8 @@ def materialize(cache_parent: Path, destination: Path, *, commit: str,
 def fetch_hold_public(commit, name, expected):
     # Single anonymous immutable GET on a cold cache. No fallback after
     # denial, identity mismatch or transport failure; no retry budget reset.
-    if commit != HOLD_COMMIT or name not in HOLD_FILES or HOLD_FILES[name][1] != expected:
+    if (commit != HOLD_COMMIT or name not in HOLD_FILES or HOLD_FILES[name][1] != expected
+            or not HEX.fullmatch(expected)):
         raise ValueError("CACHE_PIN_INVALID")
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -100,8 +101,10 @@ def fetch_hold_public(commit, name, expected):
 
 def materialize_hold(cache_parent: Path, destination: Path, fetch=fetch_hold_public):
     """Same existing cache and atomic writer, fixed public hold bundle only."""
-    return _materialize(cache_parent, destination, HOLD_COMMIT,
-                        {n: row[1] for n, row in HOLD_FILES.items()}, fetch, HOLD_LIMIT)
+    pins = {n: row[1] for n, row in HOLD_FILES.items()}
+    if not HEX.fullmatch(HOLD_COMMIT) or len(pins) != 7 or not all(HEX.fullmatch(pin) for pin in pins.values()):
+        raise ValueError("CACHE_PIN_INVALID")
+    return _materialize(cache_parent, destination, HOLD_COMMIT, pins, fetch, HOLD_LIMIT)
 
 
 def _materialize(cache_parent, destination, commit, blobs, fetch, limit):
