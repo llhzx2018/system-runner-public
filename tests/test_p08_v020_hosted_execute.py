@@ -29,25 +29,37 @@ class HostedExecutionTests(unittest.TestCase):
 
     def test_exact_pr_ci_required(self):
         head = 'a' * 40
-        data = {}
-        for i, (workflow, job, steps) in enumerate((
-            ('pages-security-gate.yml', 'S03 Pages Security Required',
-             ['Check Pages reserved environment and entire workflow estate']),
-            ('runner-selftest-current.yml', 'selftest',
-             ['Verify official Actions adapter owner/cancel/Run-correlation safety',
-              'Verify temporary P08 Hosted orchestration without private inputs'])), 1):
-            data['/actions/workflows/'+workflow+'/runs?head_sha='+head+'&event=pull_request&per_page=100'] = {
-                'total_count':1, 'workflow_runs':[{'id':i,'head_sha':head,'event':'pull_request',
-                    'status':'completed','conclusion':'success','run_attempt':1,
-                    'repository':{'id':int(gate.REPO_ID)}}]}
-            data['/actions/runs/'+str(i)+'/attempts/1/jobs?per_page=100'] = {
-                'total_count':1,'jobs':[{'name':job,'conclusion':'success','run_id':i,
-                    'steps':[{'name':s,'conclusion':'success'} for s in steps]}]}
-        execute.require_pr_ci(data.__getitem__,head)
-        key = '/actions/runs/2/attempts/1/jobs?per_page=100'
-        data[key]['jobs'][0]['steps'][-1]['conclusion']='skipped'
+        workflow = 'pages-security-gate.yml'
+        steps = ['Check Pages reserved environment and entire workflow estate']
+        data = {
+            '/actions/workflows/'+workflow+'/runs?head_sha='+head+'&event=pull_request&per_page=100': {
+                'total_count': 1, 'workflow_runs': [
+                    {'id':1,'head_sha':head,'event':'pull_request',
+                     'status':'completed','conclusion':'success','run_attempt':1,
+                     'repository':{'id':int(gate.REPO_ID)}}]},
+            '/actions/runs/1/attempts/1/jobs?per_page=100': {
+                'total_count':1,'jobs':[{'name':'S03 Pages Security Required',
+                    'conclusion':'success','run_id':1,
+                    'steps':[{'name':x,'conclusion':'success'} for x in steps]}]},
+        }
+        execute.require_pr_ci(data.__getitem__, head)
+        data['/actions/runs/1/attempts/1/jobs?per_page=100']['jobs'][0]['steps'][0]['conclusion']='skipped'
         with self.assertRaisesRegex(ValueError,'HOSTED_PR_CI_STEPS'):
-            execute.require_pr_ci(data.__getitem__,head)
+            execute.require_pr_ci(data.__getitem__, head)
+
+    def test_exact_owner_approval_record(self):
+        head = {'id':7808154828,'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
+                'author_association':'OWNER',
+                'issue_url':'https://api.github.com/repos/'+gate.REPO+'/issues/5082',
+                'created_at':'2026-12-17T13:53:32Z',
+                'updated_at':'2026-12-17T13:53:32Z',
+                'body':('APP06 v0.1.20 — OWNER 一次性制品批次恢复 GO，'
+                        '批准 #7807911741；先 PASS dry-run；'
+                        + gate.SOURCE + ' ' + gate.TREE)}
+        execute.verify_owner_recovery_go(lambda path: head)
+        head['updated_at'] = '2026-12-17T13:54:00Z'
+        with self.assertRaisesRegex(ValueError, 'HOSTED_OWNER_RECOVERY_GO'):
+            execute.verify_owner_recovery_go(lambda path: head)
 
     def test_fixed_repository_identity(self):
         row = {'id': gate.PRODUCT_ID, 'full_name': gate.PRODUCT, 'private': True, 'default_branch': 'main'}
