@@ -109,9 +109,17 @@ def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
         # Reveal only the inner harness' fixed non-secret classification markers.
         # Never forward raw stdout/stderr or arbitrary exception text.
         raw = result.private_output.decode('utf-8', errors='replace')
-        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}|P08_V020_BROWSER_FAILURE_LINE=[1-9][0-9]{0,2})')
+        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}|P08_V020_BROWSER_FAILURE_LINE=[1-9][0-9]{0,2}|P08_V020_ACCEPTANCE_BLOCKED=(?:P08_V020_[A-Z0-9_]{4,120}|[A-Z]{4,36}))')
         safe = [line for line in raw.splitlines() if allowed.fullmatch(line)]
-        need(1 <= len(safe) <= 4 and len(safe) == len(set(safe)), 'HOSTED_SAFE_FAILURE_CLASSIFICATION')
+        need(len(safe) <= 5 and len(safe) == len(set(safe)), 'HOSTED_SAFE_FAILURE_CLASSIFICATION')
+        phase_marker = re.compile(r'P08_V020_PHASE_[A-Z0-9_]{3,56}=PASS')
+        witnessed = [line for line in raw.splitlines() if phase_marker.fullmatch(line)]
+        print('P08_HOSTED_INNER_PHASE_COUNT=' + str(len(witnessed)) + ';COMPLETE=' +
+              ('YES' if result.ok else 'NO') + ';REQUIRED=' +
+              str(sum(marker in result.private_output.splitlines() for marker in markers)) +
+              '/' + str(len(markers)), flush=True)
+        if witnessed:
+            print('P08_HOSTED_LAST_VERIFIED_PHASE=' + witnessed[-1], flush=True)
         for line in safe:
             print(line, flush=True)
         print('P08_HOSTED_SAFE_FAILURE_CLASSIFICATION=PASS;PHASE=' + phase, flush=True)

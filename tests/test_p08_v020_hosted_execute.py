@@ -184,6 +184,18 @@ class HostedExecutionTests(unittest.TestCase):
         self.assertIn('P08_V020_BROWSER_FAILURE_LINE=42', stream.getvalue())
         self.assertNotIn('private Playwright', stream.getvalue())
 
+    def test_private_failure_with_no_known_code_still_stops_and_only_shows_safe_receipt(self):
+        result = SimpleNamespace(ok=False, private_output=(
+            b'P08_V020_PHASE_DB_START=PASS\\n'
+            b'P08_V020_ACCEPTANCE_BLOCKED=P08_V020_HTTP_RECOVERY_PHASE\\n'
+            b'private credential NEVER log this\\n'))
+        stream = StringIO()
+        with patch.object(execute, 'run_trusted_phase', return_value=result), redirect_stdout(stream):
+            with self.assertRaisesRegex(ValueError, 'HOSTED_PHASE_FPM_HTTP'):
+                execute.cmd(['/bin/false'], Path('.'), {}, 'FPM_HTTP', safe_failure=True)
+        self.assertIn('P08_V020_ACCEPTANCE_BLOCKED=P08_V020_HTTP_RECOVERY_PHASE', stream.getvalue())
+        self.assertNotIn('private credential', stream.getvalue())
+
     def test_probe_and_http_share_same_pid1_safe_wrapper(self):
         source = inspect.getsource(execute.acceptance)
         self.assertEqual(source.count('reason_reader = http_reason_only_copy(http)'), 1)
