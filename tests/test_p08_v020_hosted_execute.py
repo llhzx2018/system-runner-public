@@ -197,6 +197,37 @@ class HostedExecutionTests(unittest.TestCase):
             ast.parse(code)
             self.assertNotIn('test.skip',code)
 
+    def test_new_adapter_derivative_is_two_constant_only_and_pinned(self):
+        original = (
+            b'RELEASE = 467154207\n'
+            b'SOURCE = "adedf9b67b76add98dee39b66879f12b245e10bd"\n'
+            b'MANIFEST = "13e93fb193e263d92ca5457018d90f5741c572ea1faa92aa3da25f45041b23cf"\n'
+            b'CANDIDATE = "184a835d7f14a9ace01fb3d1cfe7a8199805d3ca"\n'
+            b'CANDIDATE_TREE = "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d"\n'
+        )
+        digest = hashlib.sha1(b'blob ' + str(len(original)).encode()
+                              + b'\\0' + original).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'p08_v020_bootstrap_acceptance.py'
+            source.write_bytes(original)
+            with patch.object(execute,'ADAPTER_BLOB',digest):
+                path = execute.new_batch_adapter_copy(source)
+            self.assertEqual(source.read_bytes(),original)
+            change = original.replace(
+                b'CANDIDATE = "184a835d7f14a9ace01fb3d1cfe7a8199805d3ca"',
+                ('CANDIDATE = "' + gate.SOURCE + '"').encode()).replace(
+                b'CANDIDATE_TREE = "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d"',
+                ('CANDIDATE_TREE = "' + gate.TREE + '"').encode())
+            self.assertEqual(path.read_bytes(),change)
+            with patch.object(execute,'ADAPTER_BLOB',digest):
+                with self.assertRaisesRegex(ValueError,'HOSTED_NEW_ADAPTER_EXISTS'):
+                    execute.new_batch_adapter_copy(source)
+            path.unlink()
+            source.write_bytes(original + b'untrusted')
+            with patch.object(execute,'ADAPTER_BLOB',digest):
+                with self.assertRaisesRegex(ValueError,'HOSTED_NEW_ADAPTER_ORIGIN'):
+                    execute.new_batch_adapter_copy(source)
+
     def test_browser0_readback_guard_is_not_worker_success_alone(self):
         source = inspect.getsource(execute.http_reason_only_copy)
         self.assertIn('state.intent_status',source)
