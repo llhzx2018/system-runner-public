@@ -48,13 +48,13 @@ class HostedExecutionTests(unittest.TestCase):
             execute.require_pr_ci(data.__getitem__, head)
 
     def test_exact_owner_approval_record(self):
-        head = {'id':7808154828,'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
+        head = {'id':7809560830,'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
                 'author_association':'OWNER',
-                'issue_url':'https://api.github.com/repos/'+gate.REPO+'/issues/5082',
-                'created_at':'2026-12-17T13:53:32Z',
-                'updated_at':'2026-12-17T13:53:32Z',
-                'body':('APP06 v0.1.20 — OWNER 一次性制品批次恢复 GO，'
-                        '批准 #7807911741；预检 PASS dry-run；'
+                'issue_url':'https://api.github.com/repos/'+gate.REPO+'/issues/5083',
+                'created_at':'2026-12-17T14:42:15Z',
+                'updated_at':'2026-12-17T14:42:15Z',
+                'body':('APP06 v0.1.20 — Owner 新批次独立恢复准入，'
+                        '批准 #7809404219；私有写权限预检 PASS dry-run；'
                         + gate.SOURCE + ' ' + gate.TREE)}
         execute.verify_owner_recovery_go(lambda path: head)
         head['updated_at'] = '2026-12-17T13:54:00Z'
