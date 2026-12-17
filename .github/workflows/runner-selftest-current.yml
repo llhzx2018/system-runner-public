@@ -143,3 +143,80 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  p08-cycle-gate-review:
+    name: P08 targeted native cycle gate lock regression
+    needs: selftest
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.number == 5084 &&
+      github.head_ref == 'p08-v020-cycle-gate-native-regression-20261217' &&
+      github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.id == 1334918847 &&
+      github.event.pull_request.base.repo.id == 1334918847 &&
+      github.event.pull_request.user.id == 211045687 &&
+      github.actor == 'llhzx2018' &&
+      github.actor_id == '211045687' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout exact private APP06 candidate with existing isolated read only token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: llhzx2018/app-adops
+          ref: 745b7f692d3b63ef340dc2783c9fe6685c235fb1
+          path: exact-app06
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+      - name: Verify fixed repository source tree and no persisted Git credential
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          test "$(git -C exact-app06 rev-parse HEAD)" = 745b7f692d3b63ef340dc2783c9fe6685c235fb1
+          test "$(git -C exact-app06 rev-parse HEAD^{tree})" = 8c541bc62ce9a5eb8332f8f796ed7c3e061db009
+          test -z "$(git -C exact-app06 status --porcelain --untracked-files=all)"
+          test "$(git -C exact-app06 rev-parse HEAD:src/Upgrade/OwnerPreviousCycleArchive.php)" = 2e82be42d973acbf91520ce8f62ad3ef57ee081f
+          test "$(git -C exact-app06 rev-parse HEAD:tests/test_owner_previous_cycle_archive.php)" = 94afa0b3cb15f975f23cd5b783bd2e6fa06058e5
+          if git -C exact-app06 config --local --get-regexp 'http.*extraheader|credential.helper' >/dev/null 2>&1; then
+            echo P08_CYCLE_CONTROL_CREDENTIAL_RESIDUE=BLOCKED
+            exit 1
+          fi
+          echo P08_CYCLE_EXACT_SOURCE_TREE=PASS
+      - name: Exact candidate PHP 8.5.13 syntax and real transient/persistent flock tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          docker pull --quiet php:8.5.13-cli-bookworm >/dev/null
+          args=(run --rm --pull=never --network none
+            --user "$(id -u):$(id -g)"
+            --cap-drop ALL --security-opt no-new-privileges
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m
+            --memory 512m --memory-swap 512m --cpus 1 --pids-limit 128
+            -v "$PWD/exact-app06:/src:ro" -w /src
+            php:8.5.13-cli-bookworm)
+          docker "${args[@]}" php -r 'if(PHP_VERSION_ID!==80513||posix_geteuid()===0)exit(3);'
+          docker "${args[@]}" php -l src/Upgrade/OwnerPreviousCycleArchive.php
+          docker "${args[@]}" php -l tests/test_owner_previous_cycle_archive.php
+          docker "${args[@]}" php tests/test_owner_previous_cycle_archive.php
+          echo P08_CYCLE_PHP85_TARGETED_MACHINE=PASS
+      - name: Erase exact transient private checkout and refuse leftover bytes
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          test ! -L exact-app06
+          if test -d exact-app06; then rm -rf -- exact-app06; fi
+          test ! -e exact-app06
+          echo P08_CYCLE_EXACT_PRIVATE_CLEANUP=PASS
