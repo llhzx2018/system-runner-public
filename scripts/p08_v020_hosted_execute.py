@@ -178,7 +178,7 @@ def preflight(public, spool, root, control):
          run.get('head_branch') == BRANCH and actor(run.get('actor', {})) and
          actor(run.get('triggering_actor', {})) and run.get('path', '').split('@')[0] == WORKFLOW,
          'HOSTED_LIVE_RUN')
-    rows = read('/actions/workflows/shared-test-on-demand.yml/runs?branch=' + BRANCH +
+    rows = read('/actions/workflows/runner-selftest-current.yml/runs?branch=' + BRANCH +
                 '&event=workflow_dispatch&per_page=100')
     need(rows.get('total_count') == len(rows.get('workflow_runs', [])) == 1 and
          rows['workflow_runs'][0].get('id') == int(rid), 'HOSTED_SINGLE_DISPATCH')
