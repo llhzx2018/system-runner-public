@@ -206,7 +206,7 @@ class HostedExecutionTests(unittest.TestCase):
             b'CANDIDATE_TREE = "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d"\n'
         )
         digest = hashlib.sha1(b'blob ' + str(len(original)).encode()
-                              + b'\\0' + original).hexdigest()
+                              + b'\0' + original).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'p08_v020_bootstrap_acceptance.py'
             source.write_bytes(original)
