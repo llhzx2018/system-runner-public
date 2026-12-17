@@ -122,6 +122,7 @@ jobs:
         run: |
           python3 -B scripts/ephemeral_lane_spec.py audit-rendered --spec scripts/p08-v020-hosted-batch.json --input .github/workflows/runner-selftest-current.yml
           python3 -B -m unittest discover -s tests -p 'test_p08_v020_hosted_execute.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_p08_v020_direct_hold.py' -v
 
       - name: Build public-safe receipt
         shell: bash
