@@ -155,9 +155,10 @@ jobs:
 
   p08-hosted-batch:
     name: P08 independent Hosted acceptance
+    needs: selftest
     if: >-
       github.event_name == 'pull_request' &&
-      github.event.action == 'ready_for_review' &&
+      github.event.action == 'synchronize' &&
       github.event.pull_request.number == 5082 &&
       github.head_ref == 'p08-v020-hosted-batch' &&
       github.base_ref == 'main' &&
@@ -193,6 +194,13 @@ jobs:
         env:
           VF_PUBLIC_READ: ${{ github.token }}
         run: python3 -E -s -B scripts/p08_v020_hosted_execute.py preflight
+      - name: Preflight exact APP06 private Hold write scope and real push dry-run
+        id: hold_preflight
+        env:
+          VF_PUBLIC_READ: ${{ github.token }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          VF_RELEASE_WRITE_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
+        run: python3 -E -s -B scripts/p08_v020_direct_hold.py preflight
       - name: Prepare only disposable Hosted runtime dependencies
         shell: bash
         run: |
@@ -218,18 +226,14 @@ jobs:
         id: runtime_cleanup
         if: always() && steps.input.outcome == 'success'
         run: python3 -E -s -B scripts/p08_v020_hosted_execute.py runtime-cleanup
-      - name: Seal exact original pair and byte receipts using existing CMS handoff
-        id: seal
-        if: always() && steps.input.outcome == 'success'
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py seal
-      - name: Upload only encrypted CMS original handoff
-        if: always() && steps.seal.outputs.handoff == 'yes'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: app06-v020-hosted-originals-encrypted
-          path: ${{ runner.temp }}/vf-p08-hosted-${{ github.run_id }}/originals.zip.cms
-          if-no-files-found: error
-          retention-days: 2
+      - name: Retain original FULL UPDATE and official five-asset inventory with remote byte readback
+        if: steps.acceptance.outcome == 'success' && steps.runtime_cleanup.outcome == 'success'
+        id: direct_hold
+        env:
+          VF_PUBLIC_READ: ${{ github.token }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          VF_RELEASE_WRITE_TOKEN: ${{ secrets.VF_RELEASE_WRITE_TOKEN }}
+        run: python3 -E -s -B scripts/p08_v020_direct_hold.py retain
       - name: Erase all run-owned private files and raw logs
         if: always()
         run: python3 -E -s -B scripts/p08_v020_hosted_execute.py cleanup
