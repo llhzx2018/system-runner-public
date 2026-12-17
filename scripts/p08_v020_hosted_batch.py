@@ -13,9 +13,9 @@ import re
 import stat
 from pathlib import Path
 
-SOURCE = '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca'
-TREE = '56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d'
-BRANCH = 'p08-v020-browser0-focused-20261217'
+SOURCE = '745b7f692d3b63ef340dc2783c9fe6685c235fb1'
+TREE = '8c541bc62ce9a5eb8332f8f796ed7c3e061db009'
+BRANCH = 'p08-v020-cycle-lock-approved-20261217'
 WORKFLOW = '.github/workflows/runner-selftest-current.yml'
 REPO = 'llhzx2018/system-runner-public'
 REPO_ID = '1334918847'
@@ -23,7 +23,7 @@ OWNER = 'llhzx2018'
 OWNER_ID = '211045687'
 PRODUCT = 'llhzx2018/app-adops'
 PRODUCT_ID = 1452541191
-OLD_RUNS = {'49519064635', '49520393334', '49523409340', '50071286597', '50046032517', '50070950798', '50071204135'}
+OLD_RUNS = {'49519064635', '49520393334', '49523409340', '50071286597', '50046032517', '50070950798', '50071204135', '50071286597', '50079479025'}
 ISSUED_FULL = '1f8bbee2421723e4e8e88a970e22b2e727a82ff07950de80c5e6eacf0304da17'
 ISSUED_MANIFEST = '13e93fb193e263d92ca5457018d90f5741c572ea1faa92aa3da25f45041b23cf'
 PACKAGES = ('VF_AdOps_V0.1.20_FULL.zip', 'VF_AdOps_V0.1.20_UPDATE.zip')
@@ -59,7 +59,7 @@ def dispatch_identity(env, *, head, workflow_path, event=None):
     pr = event.get('pull_request', {}) if isinstance(event, dict) else {}
     user = pr.get('user', {})
     head_row, base_row = pr.get('head', {}), pr.get('base', {})
-    need(event.get('action') == 'synchronize' and pr.get('number') == 5083 and
+    need(event.get('action') == 'synchronize' and pr.get('number') == 5085 and
          pr.get('state') == 'open' and pr.get('draft') is False and
          user.get('login') == OWNER and user.get('id') == int(OWNER_ID) and
          head_row.get('ref') == BRANCH and head_row.get('sha') == head and
