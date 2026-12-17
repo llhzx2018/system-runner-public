@@ -127,7 +127,7 @@ def verify_dispatch(public, home):
     return rid, head
 
 
-def verify_recipient(public, spool):
+def recipient_bytes(public):
     # The certificate alone is public; do not put any private key in Git or logs.
     path = public / RECIPIENT
     need(path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192,
@@ -140,13 +140,18 @@ def verify_recipient(public, spool):
     der = base64.b64decode(row['der'], validate=True)
     need(0 < len(der) <= 4096 and hashlib.sha256(der).hexdigest() == row['sha256'],
          'HOSTED_RECIPIENT_BYTES')
+    return der, row['sha256']
+
+
+def verify_recipient(public, spool):
+    der, digest = recipient_bytes(public)
     write(spool / 'recipient.der', der)
     env = safe_env(spool)
     cmd(['/usr/bin/openssl', 'x509', '-inform', 'DER', '-in', spool / 'recipient.der',
          '-out', spool / 'recipient.pem'], spool, env, 'RECIPIENT_CERT')
     cmd(['/usr/bin/openssl', 'x509', '-in', spool / 'recipient.pem', '-checkend',
          '10800', '-noout'], spool, env, 'RECIPIENT_EXPIRY')
-    print('P08_HOSTED_RECIPIENT=PASS;SHA256=' + row['sha256'], flush=True)
+    print('P08_HOSTED_RECIPIENT=PASS;SHA256=' + digest, flush=True)
 
 
 def preflight(public, spool, root, control):
@@ -458,6 +463,11 @@ def seal(public, spool):
         need(z.testzip() is None and len(z.namelist()) == 4, 'HOSTED_ENVELOPE')
     raw = envelope.read_bytes()
     encrypted = spool / 'originals.zip.cms'
+    der, _ = recipient_bytes(public)
+    need((spool / 'recipient.der').read_bytes() == der and
+         cmd(['/usr/bin/openssl', 'x509', '-in', spool / 'recipient.pem',
+              '-outform', 'DER'], spool, safe_env(spool), 'CMS_RECIPIENT_READBACK') == der,
+         'HOSTED_RECIPIENT_DRIFT')
     cmd(['/usr/bin/openssl', 'cms', '-encrypt', '-binary', '-aes-256-cbc',
          '-in', envelope, '-out', encrypted, '-outform', 'DER', spool / 'recipient.pem'],
         spool, safe_env(spool), 'CMS_SEAL', 120)
