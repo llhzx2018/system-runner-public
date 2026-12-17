@@ -129,24 +129,49 @@ def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
 
 
 def http_reason_only_copy(http):
-    """Copy exact pinned test with bounded error code recognition and PID1 init only."""
+    """Copy fixed harness with strict Worker/UI readback and bounded safe failure evidence."""
     raw = http.read_bytes()
     digest = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
     need(digest == PINS[HTTP], 'HOSTED_HTTP_DIAGNOSTIC_ORIGIN')
     old = rb"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
-    new = rb"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
+    new = rb"codes = [code for code in re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw) if code != 'P08_V020_HTTP_WORKER_SUCCEEDED']"
     # Docker's namespaced PID 1 is special. Keep the original real
     # SIGKILL/rollback assertions, but run the PHP CLI as a child of Docker init.
     docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
     docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
     failure_old = b"        print('P08_V020_FAILURE_OUTPUT_SHA256=' + hashlib.sha256(p.stdout).hexdigest(), flush=True)"
-    failure_new = failure_old + b"\n        match = re.search(r'r107-v020-after-retire\.spec\.ts:([1-9][0-9]{0,2}):[0-9]{1,3}', raw)\n        if match: print('P08_V020_BROWSER_FAILURE_LINE=' + match.group(1), flush=True)"
+    failure_new = failure_old + b"\n        match = re.search(r'(?:r107-final-owner-update|r107-v020-after-retire)\.spec\.ts:([1-9][0-9]{0,2}):[0-9]{1,3}', raw)\n        if match: print('P08_V020_BROWSER_FAILURE_LINE=' + match.group(1), flush=True)"
+    # A completed job journal is not yet an active-release readback. The
+    # installed Vue updater already polls for runtime identity before reload.
+    # Mirror that exact boundary, while retaining all existing UI/history/secret
+    # assertions and the original total Playwright timeout.
+    browser_old = b"    body = body.replace('P08_FINAL_R107_', 'P08_V020_HTTP_')\n    path.write_text(body)"
+    browser_new = b"""    body = body.replace('P08_FINAL_R107_', 'P08_V020_HTTP_')
+    worker_anchor = "  console.log('P08_V020_HTTP_WORKER_SUCCEEDED=PASS')\\n  await page.reload()"
+    need(body.count(worker_anchor) == 1, 'POST_WORKER_READBACK_ANCHOR')
+    worker_checked = """ + b"'''" + b"""  console.log('P08_V020_HTTP_WORKER_SUCCEEDED=PASS')
+  await expect.poll(async()=>{
+    const ticket=await page.request.get('/app/system/update/next/status',{failOnStatusCode:false,timeout:6000})
+    if(ticket.status()!==200)return 'WAIT'
+    const state=await ticket.json()
+    if(state.status!=='SUCCEEDED'||state.intent_status!=='SUCCEEDED'||state.target_version!=='0.1.20')return 'WAIT'
+    const active=await page.request.get('/app/system/update/status',{failOnStatusCode:false,timeout:6000})
+    if(active.status()!==200)return 'WAIT'
+    const runtime=await active.json()
+    return runtime.version==='0.1.20'&&runtime.install_status==='INSTALLED_LOCAL_IDENTITY'
+      &&runtime.deployment_layout==='VERSIONED'?'PASS':'WAIT'
+  },{intervals:[8000],timeout:60000,message:'successful Worker must become active trusted v020 runtime'}).toBe('PASS')
+  console.log('P08_V020_HTTP_ACTIVE_RUNTIME=PASS')
+  await page.reload()""" + b"'''" + b"""
+    body = body.replace(worker_anchor, worker_checked, 1)
+    path.write_text(body)"""
     need(raw.count(old) == 1 and raw.count(docker_old) == 1
-         and raw.count(failure_old) == 1, 'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
+         and raw.count(failure_old) == 1 and raw.count(browser_old) == 1,
+         'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
     diagnostic = http.with_name('p08_v020_http_reason_only.py')
     need(not diagnostic.exists() and not diagnostic.is_symlink(), 'HOSTED_HTTP_DIAGNOSTIC_EXISTS')
     write(diagnostic, raw.replace(old, new).replace(docker_old, docker_new)
-          .replace(failure_old, failure_new))
+          .replace(failure_old, failure_new).replace(browser_old, browser_new))
     return diagnostic
 
 def git(folder, env, *args):
