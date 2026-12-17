@@ -267,19 +267,30 @@ def preflight(public, spool, root, control):
          run.get('head_branch') == BRANCH and actor(run.get('actor', {})) and
          actor(run.get('triggering_actor', {})) and run.get('path', '').split('@')[0] == WORKFLOW,
          'HOSTED_LIVE_RUN')
-    # Only one post-approval synchronize batch may enter preflight. Older
-    # successful CMS batches are immutable provenance and cannot qualify it.
+    # Test-only synchronize runs have a skipped private job and do not
+    # consume batch admission. Any earlier non-skipped private attempt does.
     rows = read('/actions/workflows/runner-selftest-current.yml/runs?branch=' + BRANCH +
                 '&event=pull_request&created=%3E%3D2026-12-17T13%3A53%3A32Z&per_page=100')
     runs = rows.get('workflow_runs', [])
     need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_RECOVERY_RUN_INVENTORY')
-    exact = [r for r in runs if r.get('event') == 'pull_request' and
-             r.get('head_branch') == BRANCH]
-    need(len(exact) == 1 and exact[0].get('id') == int(rid) and
-         exact[0].get('head_sha') == head and
-         exact[0].get('run_attempt') == 1 and
-         exact[0].get('status') in ('queued', 'in_progress'),
-         'HOSTED_RECOVERY_SINGLE_BATCH')
+    current = [r for r in runs if r.get('id') == int(rid) and
+               r.get('head_sha') == head and r.get('run_attempt') == 1 and
+               r.get('status') in ('queued', 'in_progress')]
+    need(len(current) == 1, 'HOSTED_RECOVERY_CURRENT_RUN')
+    for previous in runs:
+        other = previous.get('id')
+        if other == int(rid):
+            continue
+        need(type(other) is int and other > 0 and
+             previous.get('event') == 'pull_request', 'HOSTED_RECOVERY_RUN_SCOPE')
+        previous_jobs = read('/actions/runs/' + str(other) + '/attempts/1/jobs?per_page=100')
+        inventory = previous_jobs.get('jobs', [])
+        need(previous_jobs.get('total_count') == len(inventory) <= 100,
+             'HOSTED_RECOVERY_PRIOR_JOBS')
+        consumed = [j for j in inventory
+                    if j.get('name') == 'P08 independent Hosted acceptance' and
+                    j.get('conclusion') != 'skipped']
+        need(not consumed, 'HOSTED_RECOVERY_ALREADY_ATTEMPTED')
     work = spool / 'work'
     work.mkdir(mode=0o700)
     print('P08_HOSTED_READY_EVENT=PASS;RUN=' + rid, flush=True)
