@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+from contextlib import redirect_stdout
+from io import StringIO
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import p08_v020_hosted_execute as execute
@@ -114,6 +117,28 @@ class HostedExecutionTests(unittest.TestCase):
                     for name, item in assets.items():
                         self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(), item['sha256'])
                 self.assertEqual(output.read_text(), 'handoff=yes\n')
+
+    def test_safe_failure_classifier_never_forwards_raw_output(self):
+        result = SimpleNamespace(ok=False, private_output=(
+            b'P08_V020_FAILED_PHASE=INSTALL;EXIT=1\n'
+            b'secret-raw-line-must-not-escape\n'
+            b'P08_V020_FAILURE_OUTPUT_SHA256=' + b'a' * 64 + b'\n'
+            b'P08_V020_FAILURE_CODE=P08_V020_HTTP_SITE_LAYOUT\n'))
+        stream = StringIO()
+        with patch.object(execute, 'run_trusted_phase', return_value=result), redirect_stdout(stream):
+            with self.assertRaisesRegex(ValueError, 'HOSTED_PHASE_FPM_HTTP'):
+                execute.cmd(['/bin/false'], Path('.'), {}, 'FPM_HTTP', safe_failure=True)
+        out = stream.getvalue()
+        self.assertIn('P08_V020_FAILED_PHASE=INSTALL;EXIT=1', out)
+        self.assertIn('P08_V020_FAILURE_CODE=P08_V020_HTTP_SITE_LAYOUT', out)
+        self.assertNotIn('secret-raw-line-must-not-escape', out)
+
+    def test_first_batch_original_identity_is_frozen(self):
+        self.assertEqual(execute.FIRST_BATCH_RUN, '50036989243')
+        self.assertEqual(execute.FIRST_BATCH_ASSETS, {
+            'VF_AdOps_V0.1.20_FULL.zip': {'bytes': 8759544, 'sha256': '4414da97f9b5191aeed259b7aceae2cceca0f07bf3c833f65b99b7af5d19d40f'},
+            'VF_AdOps_V0.1.20_UPDATE.zip': {'bytes': 8723070, 'sha256': '9768382e33cf67e8423921fe187549714b51bb1b09fc29b23fef1413b3422450'},
+        })
 
 
 if __name__ == '__main__': unittest.main()

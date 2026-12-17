@@ -41,6 +41,11 @@ RECIPIENT = 'scripts/p08-v020-hosted-recipient.json'
 ARTIFACT = 'app06-v020-hosted-originals-encrypted'
 NODE_SHA = '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb'
 COMPOSER_SHA = '04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec'
+FIRST_BATCH_RUN = '50036989243'
+FIRST_BATCH_ASSETS = {
+    'VF_AdOps_V0.1.20_FULL.zip': {'bytes': 8759544, 'sha256': '4414da97f9b5191aeed259b7aceae2cceca0f07bf3c833f65b99b7af5d19d40f'},
+    'VF_AdOps_V0.1.20_UPDATE.zip': {'bytes': 8723070, 'sha256': '9768382e33cf67e8423921fe187549714b51bb1b09fc29b23fef1413b3422450'},
+}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -96,11 +101,21 @@ def write(path, raw):
         os.fsync(out.fileno())
 
 
-def cmd(argv, cwd, env, phase, timeout=120, markers=()):
+def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
     result = run_trusted_phase(list(map(str, argv)), cwd=cwd, env=env,
                                phase=phase, timeout=timeout)
-    need(result.ok and set(markers) <= set(result.private_output.splitlines()),
-         'HOSTED_PHASE_' + phase)
+    accepted = result.ok and set(markers) <= set(result.private_output.splitlines())
+    if not accepted and safe_failure:
+        # Reveal only the inner harness' fixed non-secret classification markers.
+        # Never forward raw stdout/stderr or arbitrary exception text.
+        raw = result.private_output.decode('utf-8', errors='replace')
+        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120})')
+        safe = [line for line in raw.splitlines() if allowed.fullmatch(line)]
+        need(1 <= len(safe) <= 3 and len(safe) == len(set(safe)), 'HOSTED_SAFE_FAILURE_CLASSIFICATION')
+        for line in safe:
+            print(line, flush=True)
+        print('P08_HOSTED_SAFE_FAILURE_CLASSIFICATION=PASS;PHASE=' + phase, flush=True)
+    need(accepted, 'HOSTED_PHASE_' + phase)
     return result.private_output
 
 
@@ -414,12 +429,17 @@ def acceptance(public, spool, root, control):
     cmd(py + [adapter, 'package', '--work', work], runtime, env, 'PACKAGE', 600,
         [b'P08_V020_PACKAGES=BUILT_NOT_ACCEPTED'])
     ledger = copy_pair(work, spool / 'originals')
+    # The Owner authorized one fresh product-byte identity. A continuation may
+    # re-materialize only that exact first-batch pair; any byte drift fails
+    # before browser/FPM acceptance and can never become release evidence.
+    need(ledger == FIRST_BATCH_ASSETS, 'HOSTED_FIRST_BATCH_BYTE_DRIFT')
+    print('P08_HOSTED_REHYDRATED_ORIGINALS=PASS;PRIOR_RUN=' + FIRST_BATCH_RUN, flush=True)
     cmd([pnpm, 'exec', 'playwright', 'install', '--with-deps', '--only-shell', 'chromium'],
         runtime, env, 'BROWSER', 600)
     # Real three-engine HTTP, rollback and independent kill/recovery fixture.
     raw = cmd(py + [http, '--root', root, '--work', work, '--issued', issued,
                     '--pnpm', pnpm], root, env, 'FPM_HTTP', 4200,
-              [x.encode() for x in REQUIRED])
+              [x.encode() for x in REQUIRED], safe_failure=True)
     need(package_ledger(work) == ledger and package_ledger(spool / 'originals') == ledger,
          'HOSTED_ORIGINAL_DRIFT')
     exact_checkout(root, SOURCE, env)
