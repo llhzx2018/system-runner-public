@@ -189,7 +189,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Admit exact first Owner dispatch and private handoff recipient
+      - name: Admit exact Owner recovery GO and one direct-hold batch
         id: admit
         env:
           VF_PUBLIC_READ: ${{ github.token }}
