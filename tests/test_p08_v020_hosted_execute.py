@@ -48,13 +48,13 @@ class HostedExecutionTests(unittest.TestCase):
             execute.require_pr_ci(data.__getitem__, head)
 
     def test_exact_owner_approval_record(self):
-        head = {'id':7809560830,'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
+        head = {'id':7810312564,'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
                 'author_association':'OWNER',
-                'issue_url':'https://api.github.com/repos/'+gate.REPO+'/issues/5083',
-                'created_at':'2026-12-17T14:42:15Z',
-                'updated_at':'2026-12-17T14:42:15Z',
-                'body':('APP06 v0.1.20 — Owner 新批次独立恢复准入，'
-                        '批准 #7809404219；私有写权限预检 PASS dry-run；'
+                'issue_url':'https://api.github.com/repos/'+gate.REPO+'/issues/5085',
+                'created_at':'2026-12-17T15:07:15Z',
+                'updated_at':'2026-12-17T15:07:15Z',
+                'body':('APP06 v0.1.20｜OWNER 新候选一次性制品批次恢复 GO，'
+                        '批准新批次恢复申请 #7810073508；git push --dry-run；非强制 fast-forward；'
                         + gate.SOURCE + ' ' + gate.TREE)}
         execute.verify_owner_recovery_go(lambda path: head)
         head['updated_at'] = '2026-12-17T13:54:00Z'
@@ -171,7 +171,7 @@ class HostedExecutionTests(unittest.TestCase):
         docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
         failure_old = b"        print('P08_V020_FAILURE_OUTPUT_SHA256=' + hashlib.sha256(p.stdout).hexdigest(), flush=True)"
         browser_old = b"    body = body.replace('P08_FINAL_R107_', 'P08_V020_HTTP_')\n    path.write_text(body)"
-        src = old + b'\n' + docker_old + b'\n' + failure_old + b'\n' + browser_old + b'\n'
+        src = old + b'\n' + docker_old + b'\n' + failure_old + b'\n' + browser_old + b'\n' + b'import p08_v020_bootstrap_acceptance as inputs\n'
         digest = hashlib.sha1(b'blob ' + str(len(src)).encode() + b'\0' + src).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'p08_v020_http_acceptance.py'
@@ -182,6 +182,7 @@ class HostedExecutionTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), src)
             self.assertIn(b"'r107-final-owner-update|r107-v020-after-retire'", raw.replace(b'(?:', b"'").replace(b')\\.', b"'"))
             self.assertIn(b"P08_V020_BROWSER_FAILURE_LINE", raw)
+            self.assertIn(b'import p08_v020_bootstrap_new_batch as inputs', raw)
             self.assertIn(b"POST_WORKER_READBACK_ANCHOR", raw)
             self.assertIn(b"state.intent_status!=='SUCCEEDED'", raw)
             self.assertIn(b"runtime.version==='0.1.20'", raw)
