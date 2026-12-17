@@ -153,8 +153,8 @@ class HostedExecutionTests(unittest.TestCase):
         self.assertNotIn('private credential', stream.getvalue())
 
     def test_exact_pinned_test_copy_only_adds_docker_init_and_safe_error_codes(self):
-        old = (b"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
-        new = (b"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
+        old = (rb"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
+        new = (rb"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
         docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
         docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
         src = old + b'\n' + docker_old + b'\n# unrelated checks remain exact\n'
