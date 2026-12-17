@@ -154,6 +154,36 @@ def verify_recipient(public, spool):
     print('P08_HOSTED_RECIPIENT=PASS;SHA256=' + digest, flush=True)
 
 
+def require_pr_ci(read, head):
+    # Real exact-head PR gates, not a second test run in the credential job.
+    for workflow, job_name, required in (
+        ('pages-security-gate.yml', 'S03 Pages Security Required',
+         {'Check Pages reserved environment and entire workflow estate'}),
+        ('runner-selftest-current.yml', 'selftest',
+         {'Verify official Actions adapter owner/cancel/Run-correlation safety',
+          'Verify temporary P08 Hosted orchestration without private inputs'}),
+    ):
+        rows = read('/actions/workflows/' + workflow + '/runs?head_sha=' + head +
+                    '&event=pull_request&per_page=100')
+        runs = rows.get('workflow_runs', [])
+        need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_PR_CI_INVENTORY')
+        accepted = [r for r in runs if r.get('head_sha') == head and
+                    r.get('event') == 'pull_request' and r.get('status') == 'completed' and
+                    r.get('conclusion') == 'success' and r.get('run_attempt') == 1 and
+                    r.get('repository', {}).get('id') == int(REPO_ID)]
+        need(len(accepted) == 1 and type(accepted[0].get('id')) is int and
+             accepted[0]['id'] > 0, 'HOSTED_PR_CI_REQUIRED')
+        jobs = read('/actions/runs/' + str(accepted[0]['id']) + '/attempts/1/jobs?per_page=100')
+        inv = jobs.get('jobs', [])
+        need(jobs.get('total_count') == len(inv) <= 100, 'HOSTED_PR_CI_JOB_INVENTORY')
+        selected = [j for j in inv if j.get('name') == job_name and
+                    j.get('conclusion') == 'success' and j.get('run_id') == accepted[0]['id']]
+        need(len(selected) == 1 and required <= {s.get('name') for s in
+             selected[0].get('steps', []) if s.get('conclusion') == 'success'},
+             'HOSTED_PR_CI_STEPS')
+    print('P08_HOSTED_EXACT_PR_CI=PASS', flush=True)
+
+
 def preflight(public, spool, root, control):
     need(not any(os.path.lexists(p) for p in (spool, root, control)), 'HOSTED_EXISTING_WORK')
     spool.mkdir(mode=0o700)
@@ -172,6 +202,7 @@ def preflight(public, spool, root, control):
          pr.get('base', {}).get('ref') == 'main' and
          all(pr.get(side, {}).get('repo', {}).get('id') == int(REPO_ID) for side in ('head', 'base')),
          'HOSTED_PUBLIC_PR')
+    require_pr_ci(read, head)
     run = read('/actions/runs/' + rid)
     need(run.get('id') == int(rid) and run.get('head_sha') == head and
          run.get('event') == 'workflow_dispatch' and run.get('run_attempt') == 1 and
