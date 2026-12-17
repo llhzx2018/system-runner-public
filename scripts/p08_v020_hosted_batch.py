@@ -40,7 +40,7 @@ def need(ok, code):
 
 
 def dispatch_identity(env, *, head, workflow_path, event=None):
-    """Bind the exact Owner ready-for-review event; never trust a PR merge ref as control."""
+    """Bind the exact post-approval Owner synchronize event; never trust a PR merge ref as control."""
     need(workflow_path == WORKFLOW, 'HOSTED_WORKFLOW_SCOPE')
     expected = {
         'GITHUB_REPOSITORY': REPO, 'GITHUB_REPOSITORY_ID': REPO_ID,
@@ -59,7 +59,7 @@ def dispatch_identity(env, *, head, workflow_path, event=None):
     pr = event.get('pull_request', {}) if isinstance(event, dict) else {}
     user = pr.get('user', {})
     head_row, base_row = pr.get('head', {}), pr.get('base', {})
-    need(event.get('action') == 'ready_for_review' and pr.get('number') == 5082 and
+    need(event.get('action') == 'synchronize' and pr.get('number') == 5082 and
          pr.get('state') == 'open' and pr.get('draft') is False and
          user.get('login') == OWNER and user.get('id') == int(OWNER_ID) and
          head_row.get('ref') == BRANCH and head_row.get('sha') == head and
