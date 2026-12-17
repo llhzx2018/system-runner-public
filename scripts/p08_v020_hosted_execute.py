@@ -432,8 +432,10 @@ def acceptance(public, spool, root, control):
     need(cmd([nodebin / 'node', '--version'], work, env, 'NODE_VERSION').strip() == b'v24.22.3'
          and cmd([pnpm, '--version'], work, env, 'PNPM_VERSION').strip() == b'11.29.0',
          'HOSTED_TOOL_VERSION')
-    # Use existing runtime probe to prepare the FPM/CLI pair, not a fake host PHP.
-    cmd(py + [http, '--root', root, '--work', work, '--issued', issued, '--pnpm', pnpm,
+    # Create the pinned PID1-safe wrapper before the runtime probe creates work/php-container.
+    # Probe and HTTP acceptance must use the same exact --init wrapper.
+    reason_reader = http_reason_only_copy(http)
+    cmd(py + [reason_reader, '--root', root, '--work', work, '--issued', issued, '--pnpm', pnpm,
               '--runtime-probe'], root, env, 'FPM_PROBE', 1500,
         [b'P08_V020_ISOLATED_RUNTIME_PROBE=PASS'])
     php = work / 'php'
@@ -459,7 +461,6 @@ def acceptance(public, spool, root, control):
     cmd([pnpm, 'exec', 'playwright', 'install', '--with-deps', '--only-shell', 'chromium'],
         runtime, env, 'BROWSER', 600)
     # Real three-engine HTTP, rollback and independent kill/recovery fixture.
-    reason_reader = http_reason_only_copy(http)
     try:
         raw = cmd(py + [reason_reader, '--root', root, '--work', work, '--issued', issued,
                         '--pnpm', pnpm], root, env, 'FPM_HTTP', 4200,

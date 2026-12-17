@@ -1,6 +1,7 @@
 """Synthetic, credential-free focused tests for the one-off Hosted wrapper."""
 import base64
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -182,6 +183,13 @@ class HostedExecutionTests(unittest.TestCase):
                 execute.cmd(['/bin/false'], Path('.'), {}, 'FPM_HTTP', safe_failure=True)
         self.assertIn('P08_V020_BROWSER_FAILURE_LINE=42', stream.getvalue())
         self.assertNotIn('private Playwright', stream.getvalue())
+
+    def test_probe_and_http_share_same_pid1_safe_wrapper(self):
+        source = inspect.getsource(execute.acceptance)
+        self.assertEqual(source.count('reason_reader = http_reason_only_copy(http)'), 1)
+        self.assertLess(source.index('reason_reader = http_reason_only_copy(http)'),
+                        source.index("'FPM_PROBE'"))
+        self.assertEqual(source.count("cmd(py + [reason_reader, '--root', root, '--work', work, '--issued', issued,"), 2)
 
     def test_first_batch_original_identity_is_frozen(self):
         self.assertEqual(execute.FIRST_BATCH_RUN, '50036989243')
