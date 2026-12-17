@@ -35,6 +35,20 @@ class HostedBatchTests(unittest.TestCase):
         p.write_text(json.dumps(receipt)); p.chmod(0o600)
         return assets
 
+    def test_metadata_only(self):
+        calls = []
+        read = gate.issued_metadata_reader(lambda repo, path: calls.append((repo, path)) or {'ok': True})
+        for path in gate.ISSUED_METADATA_PATHS:
+            self.assertEqual(read(path), {'ok': True})
+        for path, binary in [('/releases/assets/825068897', True), ('/releases/assets/825068897', False), ('', True), ('https://example.com', False)]:
+            with self.subTest(path=path, binary=binary), self.assertRaises(ValueError): read(path, binary)
+        self.assertEqual(set(calls), {(gate.PRODUCT, path) for path in gate.ISSUED_METADATA_PATHS})
+
+    def test_wrong_workflow_and_duplicate_receipt(self):
+        head, path, env = self.context()
+        with self.assertRaises(ValueError): gate.dispatch_identity(env, head=head, workflow_path='other.yml')
+        with self.assertRaises(ValueError): gate.unique_object([('source', 'a'), ('source', 'b')])
+
     def test_real_byte_ledger_and_tamper(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
