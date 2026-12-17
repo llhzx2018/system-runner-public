@@ -194,6 +194,28 @@ def exact_checkout(folder, expected, env):
          'HOSTED_PERSISTED_AUTH')
 
 
+def checkout_private(folder, sha, token, env, *, shallow):
+    need(not os.path.lexists(folder) and re.fullmatch(r'[0-9a-f]{40}', sha) is not None,
+         'HOSTED_CHECKOUT_SCOPE')
+    folder.mkdir(mode=0o700)
+    git(folder, env, 'init', '--quiet')
+    git(folder, env, 'remote', 'add', 'origin', 'https://github.com/' + PRODUCT + '.git')
+    auth = base64.b64encode(('x-access-token:' + token).encode()).decode()
+    scoped = dict(env, GIT_CONFIG_COUNT='1',
+                  GIT_CONFIG_KEY_0='http.https://github.com/.extraheader',
+                  GIT_CONFIG_VALUE_0='AUTHORIZATION: basic ' + auth)
+    # No token in git config, argv, remote URL or output. All Git output stays private.
+    args = ['/usr/bin/git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+            '-c', 'protocol.file.allow=never', '-c', 'protocol.ext.allow=never',
+            '-C', str(folder), 'fetch', '--no-tags']
+    if shallow:
+        args += ['--depth=1']
+    subprocess.run(args + ['origin', sha], env=scoped, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+    del scoped, auth
+    git(folder, env, 'checkout', '--quiet', '--detach', sha)
+
+
 def input_phase(public, spool, root, control):
     private_dir(spool)
     work = private_dir(spool / 'work')
@@ -216,6 +238,8 @@ def input_phase(public, spool, root, control):
     historical = read(PRODUCT, '/git/commits/' + HOLD)
     need(historical.get('sha') == HOLD and historical.get('tree', {}).get('sha') == HOLD_TREE,
          'HOSTED_ISSUED_HOLD')
+    checkout_private(root, SOURCE, token, env, shallow=False)
+    checkout_private(control, CONTROL, token, env, shallow=True)
     exact_checkout(root, SOURCE, env)
     exact_checkout(control, CONTROL, env)
     need(git(root, env, 'rev-parse', 'HEAD^{tree}') == TREE and
@@ -294,6 +318,14 @@ def acceptance(public, spool, root, control):
     cmd(py + [builder, '--root', root, '--issued-full', issued, '--output', work / 'bootstrap',
               '--source', SOURCE, '--tree', TREE], root, env, 'BOOTSTRAP', 120)
     runtime = work / 'candidate-runtime'
+    # Independent disposable host prerequisites before any canonical build.
+    for port in (18497, 19097, 3306):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(('127.0.0.1', port))
+    need(Path('/usr/sbin/nginx').is_file(), 'HOSTED_NGINX_MISSING')
+    for image in ('mysql:8.4', 'mariadb:11.8'):
+        cmd(['/usr/bin/docker', 'pull', image], work, env, 'DB_IMAGE', 600)
     # The existing private harness prepares its exact PHP 8.5.13 isolated FPM/CLI
     # runtime. All subsequent Composer commands use that same verified wrapper.
     tools = work / 'tools'
@@ -339,7 +371,7 @@ def acceptance(public, spool, root, control):
     cmd(py + [adapter, 'package', '--work', work], runtime, env, 'PACKAGE', 600,
         [b'P08_V020_PACKAGES=BUILT_NOT_ACCEPTED'])
     ledger = copy_pair(work, spool / 'originals')
-    cmd([pnpm, 'exec', 'playwright', 'install', '--only-shell', 'chromium'],
+    cmd([pnpm, 'exec', 'playwright', 'install', '--with-deps', '--only-shell', 'chromium'],
         runtime, env, 'BROWSER', 600)
     # Real three-engine HTTP, rollback and independent kill/recovery fixture.
     raw = cmd(py + [http, '--root', root, '--work', work, '--issued', issued,
@@ -365,12 +397,12 @@ def runtime_cleanup(public, spool, root, control):
     tag = 'vf-p08-v020-fpm:' + rid
     docker = '/usr/bin/docker'
     # Only the run's own labelled resources, never unrelated host containers.
-    for label in ('vf.p08.v020=' + rid, 'vf.p08.v020.db=' + rid):
+    for label in ('vf.p08.v020=' + rid,):
         rows = cmd([docker, 'ps', '-aq', '--filter', 'label=' + label],
                    spool, env, 'CLEANUP_LIST', 30).decode().split()
         for cid in rows:
             need(re.fullmatch(r'[0-9a-f]{12,64}', cid) is not None, 'HOSTED_DOCKER_ID')
-            cmd([docker, 'rm', '-f', cid], spool, env, 'CLEANUP_CONTAINER', 60)
+            cmd([docker, 'rm', '-f', '-v', cid], spool, env, 'CLEANUP_CONTAINER', 60)
         need(not cmd([docker, 'ps', '-aq', '--filter', 'label=' + label],
                      spool, env, 'CLEANUP_VERIFY', 30).strip(), 'HOSTED_CONTAINER_RESIDUE')
     result = subprocess.run([docker, 'image', 'inspect', tag], env=env,
@@ -380,6 +412,7 @@ def runtime_cleanup(public, spool, root, control):
         need(len(rows) == 1 and (rows[0].get('Config', {}).get('Labels') or {}).get('vf.p08.v020.runtime') == rid,
              'HOSTED_IMAGE_OWNER')
         cmd([docker, 'image', 'rm', tag], spool, env, 'CLEANUP_IMAGE', 60)
+        need(subprocess.run([docker, 'image', 'inspect', tag], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode != 0, 'HOSTED_IMAGE_RESIDUE')
     # The fixed ports must be free after the isolated HTTP and database fixtures.
     for port in (18497, 19097, 3306):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
