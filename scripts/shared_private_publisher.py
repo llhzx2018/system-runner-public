@@ -1695,13 +1695,16 @@ APP06_REQUIRED_STEPS = frozenset({
 
 
 def app06_hold_request(q):
-    need(set(q) == {"action", "project", "version", "source", "tree", "gov",
-                    "owning", "control", "run", "job", "stage", "bytes", "sha256"} and
+    fields = {"action", "project", "version", "source", "tree", "gov",
+              "owning", "control", "run", "job", "stage", "bytes", "sha256"}
+    need(set(q) in (fields, fields | {"hosted"}) and
          (q["action"], q["project"], q["version"], q["source"], q["tree"], q["owning"]) ==
          ("preserve", "APP06", "0.1.20", APP06_SOURCE, APP06_TREE, APP06_OWNING) and
          all(match(HEX, q[k]) for k in ("gov", "control", "stage")) and
          all(pos(q[k]) for k in ("run", "job", "bytes")) and
          q["bytes"] <= APP06_LIMIT and match(DIGEST, q["sha256"]), "APP06_HOLD_REQUEST")
+    if "hosted" in q:
+        app06_hosted_request(q)
 
 
 def app06_ancestor(api, repo, original, descendant):
@@ -1713,6 +1716,9 @@ def app06_ancestor(api, repo, original, descendant):
 
 def app06_authority(api, q, write=False):
     app06_hold_request(q)
+    # Owner retired the old batch for issuance; retain its historical reader
+    # and tests, but never use it for a new private hold or release eligibility.
+    need("hosted" in q, "APP06_RETIRED_BATCH_NOT_ELIGIBLE")
     if not write:
         registry_scope(gov_registry(api, q["gov"]), "APP06")
     repo = scope(api, "APP06", write=write)
@@ -2012,7 +2018,200 @@ def app06_control_merge_bytes(api, repo, legacy, before, after, integrated):
              "APP06_REVIEWED_CONTROL_MERGE_BYTES")
 
 
+# APP06 new batch: fixed temporary Hosted execution, not an alternate
+# native proof. Existing product/hold/integration/issue gates are unchanged.
+APP06_HOSTED_BRANCH = "p08-v020-hosted-batch"
+APP06_HOSTED_PR = 5082
+APP06_HOSTED_BASE = "00e1777a8c7440c5510fc6361017f5d7ac195587"
+APP06_HOSTED_WORKFLOW = ".github/workflows/shared-test-on-demand.yml"
+APP06_HOSTED_ARTIFACT = "app06-v020-hosted-originals-encrypted"
+APP06_HOSTED_RECIPIENT = "scripts/p08-v020-hosted-recipient.json"
+APP06_HOSTED_PINS = {
+    APP06_HOSTED_WORKFLOW: "237f796a7877a4bc19decacd6d07bfd60c67fa49",
+    "scripts/p08_v020_hosted_batch.py": "6d1630ad1e6fbd48f11b67113a67c87d1b010ef3",
+    "scripts/p08_v020_hosted_execute.py": "078b5d5b91e6d2180c733768f884be1b8a88bdb4",
+    "scripts/p08-v020-hosted-batch.json": "914a22ec1592ebd124c3e4e7c765f1e8ffc66672",
+    "tests/test_p08_v020_hosted_batch.py": "ef016a742c79b5fe6d28a671317bee592ab1a5ee",
+    "tests/test_p08_v020_hosted_execute.py": "5db32bbde3365ae41c702ef1f8d05403143902ae",
+}
+APP06_HOSTED_STEPS = frozenset({
+    "Checkout reviewed temporary Public control",
+    "Verify focused Hosted orchestration contracts",
+    "Admit exact first Owner dispatch and private handoff recipient",
+    "Prepare only disposable Hosted runtime dependencies",
+    "Verify frozen owning PR and consume exact retained issued FULL",
+    "Single canonical build and real isolated three-engine HTTP recovery",
+    "Verify cleanup of exact run-owned private runtime",
+    "Seal exact original pair and byte receipts using existing CMS handoff",
+    "Upload only encrypted CMS original handoff",
+    "Erase all run-owned private files and raw logs",
+})
+
+
+def app06_hosted_request(q):
+    h = q.get("hosted")
+    need(isinstance(h, dict) and set(h) == {"batch", "source", "tree", "artifact",
+                                           "cipher_bytes", "cipher_sha256", "recipient_sha256"} and
+         h["batch"] == APP06_HOSTED_BRANCH and
+         all(match(HEX, h[k]) for k in ("source", "tree")) and
+         all(match(DIGEST, h[k]) for k in ("cipher_sha256", "recipient_sha256")) and
+         pos(h["artifact"]) and pos(h["cipher_bytes"]) and
+         q["bytes"] < h["cipher_bytes"] <= q["bytes"] + 128 * 1024 and
+         h["cipher_sha256"] != q["sha256"] and
+         q["run"] not in (APP06_RECOVERY_RUN, APP06_BUILD_RUN, APP06_CONTINUATION_RUN),
+         "APP06_HOSTED_REQUEST")
+    return h
+
+
+def app06_hosted_log_proof(raw, q):
+    h = app06_hosted_request(q)
+    lines = app06_job_lines(raw)
+    required = {
+        "P08_HOSTED_DISPATCH=PASS;RUN=" + str(q["run"]),
+        "P08_HOSTED_SOURCE=" + APP06_SOURCE, "P08_HOSTED_TREE=" + APP06_TREE,
+        "P08_HOSTED_ISSUED_RETAINED_FULL=PASS", "P08_HOSTED_STATUS_UNIT=PASS",
+        "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "P08_V020_HTTP_TASK_SYNC=PASS",
+        "P08_HOSTED_RUNTIME_CLEANUP=PASS", "P08_HOSTED_PRIVATE_CLEANUP=PASS",
+        "P08_HOSTED_RECIPIENT=PASS;SHA256=" + h["recipient_sha256"],
+        "P08_HOSTED_HANDOFF=PASS;RUN=" + str(q["run"]) + ";BYTES=" +
+        str(q["bytes"]) + ";SHA256=" + q["sha256"],
+        "P08_HOSTED_CIPHERTEXT=PASS;BYTES=" + str(h["cipher_bytes"]) +
+        ";SHA256=" + h["cipher_sha256"],
+    } | {"P08_V020_" + engine + "_" + mode + "=PASS"
+         for engine in ("SQLITE", "MYSQL", "MARIADB")
+         for mode in ("NORMAL", "FAULT", "KILL")}
+    need(all(lines.count(x) == 1 for x in required) and
+         not any(x.startswith(("##[error]", "P08_HOSTED_BLOCKED=", "P08_V020_RESUME_",
+                              "P08_V020_STATUS_UNIT_REUSED=", "P08_V020_CONTINUATION_"))
+                 for x in lines), "APP06_HOSTED_MACHINE_MARKERS")
+    for prefix in ("P08_HOSTED_DISPATCH=", "P08_HOSTED_SOURCE=", "P08_HOSTED_TREE=",
+                   "P08_HOSTED_RECIPIENT=", "P08_HOSTED_HANDOFF=", "P08_HOSTED_CIPHERTEXT="):
+        need(sum(x.startswith(prefix) for x in lines) == 1, "APP06_HOSTED_MARKER_AMBIGUOUS")
+    originals = {}
+    for line in lines:
+        if not line.startswith("P08_HOSTED_ORIGINAL="):
+            continue
+        m = re.fullmatch(r"P08_HOSTED_ORIGINAL=PASS;NAME=(VF_AdOps_V0\.1\.20_(?:FULL|UPDATE)\.zip);BYTES=([1-9][0-9]*);SHA256=([a-f0-9]{64})", line)
+        need(m is not None, "APP06_HOSTED_BYTE_WITNESS")
+        name, size, digest = m.groups()
+        need(name not in originals and int(size) <= 16 * 1024 * 1024,
+             "APP06_HOSTED_BYTE_WITNESS")
+        originals[name] = {"bytes": int(size), "sha256": digest}
+    need(set(originals) == APP06_PACKAGES, "APP06_HOSTED_BYTE_WITNESS")
+    return originals
+
+
+def app06_hosted_control_proof(api, q):
+    h = app06_hosted_request(q)
+    public = get(api, REPO)
+    need(public.get("id") == RID and public.get("full_name") == REPO and
+         public.get("private") is False and public.get("default_branch") == "main",
+         "APP06_HOSTED_PUBLIC_REPOSITORY")
+    commit_tree(api, REPO, h["source"], h["tree"])
+    base = get(api, REPO, "/git/commits/" + APP06_HOSTED_BASE)
+    base_tree = base.get("tree", {}).get("sha")
+    need(base.get("sha") == APP06_HOSTED_BASE and match(HEX, base_tree),
+         "APP06_HOSTED_BASE")
+    before, after = tree_inventory(api, REPO, base_tree), tree_inventory(api, REPO, h["tree"])
+    delta = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    allowed = set(APP06_HOSTED_PINS) | {APP06_HOSTED_RECIPIENT,
+        "scripts/shared_private_publisher.py", "tests/test_app06_hosted_publisher_proof.py"}
+    need(delta == allowed, "APP06_HOSTED_CONTROL_DELTA")
+    for path, blob in APP06_HOSTED_PINS.items():
+        row = after.get(path)
+        need(row is not None and row[:3] == ("blob", "100644", blob),
+             "APP06_HOSTED_CONTROL_BLOB")
+    row = after.get(APP06_HOSTED_RECIPIENT)
+    need(row is not None and row[:2] == ("blob", "100644") and 0 < row[3] <= 8192,
+         "APP06_HOSTED_RECIPIENT")
+    recipient = load(blob_data(api, REPO, {"sha": row[2], "size": row[3]}))
+    need(set(recipient) == {"schema", "project", "sha256", "der"} and
+         recipient["schema"] == "vf.cms-recipient/v1" and recipient["project"] == "APP06" and
+         recipient["sha256"] == h["recipient_sha256"] and
+         isinstance(recipient["der"], str), "APP06_HOSTED_RECIPIENT")
+    der = base64.b64decode(recipient["der"], validate=True)
+    need(0 < len(der) <= 4096 and sha(der) == h["recipient_sha256"],
+         "APP06_HOSTED_RECIPIENT_BYTES")
+    # Only permanent Publisher changes may be normally merged after the temporary
+    # workflow is removed from the final tree. Its run source must remain an
+    # ancestor of that reviewed normal merge, not an unreviewed branch or squash.
+    pr = get(api, REPO, "/pulls/" + str(APP06_HOSTED_PR))
+    need(pr.get("number") == APP06_HOSTED_PR and pr.get("merged") is True and
+         pr.get("state") == "closed" and owner(pr.get("user", {})) and
+         pr.get("head", {}).get("ref") == APP06_HOSTED_BRANCH and
+         pr.get("base", {}).get("ref") == "main" and
+         all(pr.get(side, {}).get("repo", {}).get("id") == RID for side in ("head", "base")) and
+         match(HEX, pr.get("merge_commit_sha")) and match(HEX, pr["head"].get("sha")),
+         "APP06_HOSTED_CONTROL_NOT_ADOPTED")
+    app06_ancestor(api, REPO, APP06_HOSTED_BASE, h["source"])
+    app06_ancestor(api, REPO, h["source"], pr["head"]["sha"])
+    app06_ancestor(api, REPO, pr["merge_commit_sha"], q["control"])
+    merged = get(api, REPO, "/git/commits/" + pr["merge_commit_sha"])
+    parents = [x.get("sha") for x in merged.get("parents", [])]
+    need(merged.get("sha") == pr["merge_commit_sha"] and len(parents) == 2 and
+         parents[1] == pr["head"]["sha"] and match(HEX, parents[0]) and
+         match(HEX, merged.get("tree", {}).get("sha")), "APP06_HOSTED_NORMAL_MERGE")
+    parent = get(api, REPO, "/git/commits/" + parents[0])
+    need(parent.get("sha") == parents[0] and match(HEX, parent.get("tree", {}).get("sha")),
+         "APP06_HOSTED_NORMAL_MERGE")
+    old = tree_inventory(api, REPO, parent["tree"]["sha"])
+    new = tree_inventory(api, REPO, merged["tree"]["sha"])
+    permanent = {"scripts/shared_private_publisher.py", "tests/test_app06_hosted_publisher_proof.py"}
+    need({k for k in old.keys() | new.keys() if old.get(k) != new.get(k)} == permanent,
+         "APP06_HOSTED_TEMPORARY_SURFACE_NOT_REMOVED")
+    main_is(api, REPO, q["control"])
+
+
+def app06_hosted_run_proof(api, q):
+    h = app06_hosted_request(q)
+    app06_hosted_control_proof(api, q)
+    workflow = get(api, REPO, "/actions/workflows/shared-test-on-demand.yml")
+    need(pos(workflow.get("id")) and workflow.get("path") == APP06_HOSTED_WORKFLOW,
+         "APP06_HOSTED_WORKFLOW_ID")
+    path = "/actions/runs/" + str(q["run"])
+    run = get(api, REPO, path)
+    need(run.get("id") == q["run"] and run.get("repository", {}).get("id") == RID and
+         run.get("head_repository", {}).get("id") == RID and
+         run.get("head_sha") == h["source"] and run.get("head_branch") == APP06_HOSTED_BRANCH and
+         run.get("workflow_id") == workflow["id"] and
+         run.get("path", "").split("@")[0] == APP06_HOSTED_WORKFLOW and
+         run.get("event") == "workflow_dispatch" and run.get("run_attempt") == 1 and
+         run.get("status") == "completed" and run.get("conclusion") == "success" and
+         owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})),
+         "APP06_HOSTED_RUN")
+    rows = get(api, REPO, path + "/attempts/1/jobs?per_page=100")
+    jobs = rows.get("jobs", [])
+    need(rows.get("total_count") == len(jobs) and 1 <= len(jobs) <= 2,
+         "APP06_HOSTED_JOB_INVENTORY")
+    executed = [j for j in jobs if j.get("name") == "P08 independent Hosted acceptance"]
+    need(len(executed) == 1 and all(j is executed[0] or
+         (j.get("name") == "public-safe" and j.get("conclusion") == "skipped") for j in jobs),
+         "APP06_HOSTED_JOB_INVENTORY")
+    job = executed[0]
+    steps = job.get("steps", [])
+    status = {s.get("name"): s.get("conclusion") for s in steps}
+    need(job.get("id") == q["job"] and job.get("run_id") == q["run"] and
+         job.get("conclusion") == "success" and isinstance(job.get("runner_name"), str) and
+         bool(job["runner_name"]) and "ubuntu-24.04" in job.get("labels", []) and
+         "self-hosted" not in job.get("labels", []) and len(status) == len(steps) and
+         all(status.get(x) == "success" for x in APP06_HOSTED_STEPS) and
+         all(v in ("success", "skipped") for v in status.values()),
+         "APP06_HOSTED_JOB")
+    artifacts = get(api, REPO, path + "/artifacts?per_page=100")
+    a = artifacts.get("artifacts", [])
+    need(artifacts.get("total_count") == len(a) == 1 and
+         a[0].get("id") == h["artifact"] and a[0].get("name") == APP06_HOSTED_ARTIFACT and
+         a[0].get("expired") is False and pos(a[0].get("size_in_bytes")) and
+         a[0].get("workflow_run", {}).get("id") == q["run"] and
+         a[0].get("workflow_run", {}).get("head_sha") == h["source"],
+         "APP06_HOSTED_ARTIFACT")
+    return app06_hosted_log_proof(
+        get(api, REPO, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q)
+
+
 def app06_run_proof(api, q, repo):
+    if 'hosted' in q:
+        return app06_hosted_run_proof(api, q)
     path = "/actions/runs/" + str(q["run"])
     run = get(api, repo, path)
     outcome = run.get("conclusion")
@@ -2114,6 +2313,7 @@ def app06_release_members(q, original):
         "canonical_project": "APP06", "project": "P08", "source_sha": APP06_SOURCE,
         "tree_sha": APP06_TREE, "version": "0.1.20", "run": q["run"], "job": q["job"],
         "stage": q["stage"], "package_receipt": package, "machine_receipt": machine,
+        **({"hosted_batch": q["hosted"]} if "hosted" in q else {}),
         "assets": hashes, "formal_release": False, "production_authorized": False,
     }, sort_keys=True) + "\n").encode()
     members["SHA256SUMS"] = "".join(hashes[n]["sha256"] + "  " + n + "\n" for n in sorted(hashes)).encode()
