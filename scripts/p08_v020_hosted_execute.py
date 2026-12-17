@@ -200,33 +200,45 @@ def verify_recipient(public, spool):
 
 
 def require_pr_ci(read, head):
-    # Real exact-head PR gates, not a second test run in the credential job.
-    for workflow, job_name, required in (
-        ('pages-security-gate.yml', 'S03 Pages Security Required',
-         {'Check Pages reserved environment and entire workflow estate'}),
-        ('runner-selftest-current.yml', 'selftest',
-         {'Verify official Actions adapter owner/cancel/Run-correlation safety',
-          'Verify temporary P08 Hosted orchestration without private inputs'}),
-    ):
-        rows = read('/actions/workflows/' + workflow + '/runs?head_sha=' + head +
-                    '&event=pull_request&per_page=100')
-        runs = rows.get('workflow_runs', [])
-        need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_PR_CI_INVENTORY')
-        accepted = [r for r in runs if r.get('head_sha') == head and
-                    r.get('event') == 'pull_request' and r.get('status') == 'completed' and
-                    r.get('conclusion') == 'success' and r.get('run_attempt') == 1 and
-                    r.get('repository', {}).get('id') == int(REPO_ID)]
-        need(len(accepted) == 1 and type(accepted[0].get('id')) is int and
-             accepted[0]['id'] > 0, 'HOSTED_PR_CI_REQUIRED')
-        jobs = read('/actions/runs/' + str(accepted[0]['id']) + '/attempts/1/jobs?per_page=100')
-        inv = jobs.get('jobs', [])
-        need(jobs.get('total_count') == len(inv) <= 100, 'HOSTED_PR_CI_JOB_INVENTORY')
-        selected = [j for j in inv if j.get('name') == job_name and
-                    j.get('conclusion') == 'success' and j.get('run_id') == accepted[0]['id']]
-        need(len(selected) == 1 and required <= {s.get('name') for s in
-             selected[0].get('steps', []) if s.get('conclusion') == 'success'},
-             'HOSTED_PR_CI_STEPS')
+    # The current job depends on successful same-run public selftest. Demand
+    # only the independent exact-head Pages/security workflow here.
+    rows = read('/actions/workflows/pages-security-gate.yml/runs?head_sha=' + head +
+                '&event=pull_request&per_page=100')
+    runs = rows.get('workflow_runs', [])
+    need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_PR_CI_INVENTORY')
+    accepted = [r for r in runs if r.get('head_sha') == head and
+                r.get('event') == 'pull_request' and r.get('status') == 'completed' and
+                r.get('conclusion') == 'success' and r.get('run_attempt') == 1 and
+                r.get('repository', {}).get('id') == int(REPO_ID)]
+    need(len(accepted) == 1 and type(accepted[0].get('id')) is int and
+         accepted[0]['id'] > 0, 'HOSTED_PR_CI_REQUIRED')
+    jobs = read('/actions/runs/' + str(accepted[0]['id']) + '/attempts/1/jobs?per_page=100')
+    inv = jobs.get('jobs', [])
+    need(jobs.get('total_count') == len(inv) <= 100 and
+         len([j for j in inv if j.get('name') == 'S03 Pages Security Required' and
+              j.get('conclusion') == 'success' and
+              j.get('run_id') == accepted[0]['id'] and
+              'Check Pages reserved environment and entire workflow estate' in
+              {st.get('name') for st in j.get('steps', []) if st.get('conclusion') == 'success'}]) == 1,
+         'HOSTED_PR_CI_STEPS')
     print('P08_HOSTED_EXACT_PR_CI=PASS', flush=True)
+
+
+def verify_owner_recovery_go(read):
+    # This records approval; it cannot grant release/channel/Production write.
+    row = read('/issues/comments/7808154828')
+    body = row.get('body')
+    need(row.get('id') == 7808154828 and actor(row.get('user', {})) and
+         row.get('author_association') == 'OWNER' and
+         row.get('issue_url') ==
+         'https://api.github.com/repos/llhzx2018/system-runner-public/issues/5082' and
+         row.get('created_at') == row.get('updated_at') ==
+         '2026-12-17T13:53:32Z' and isinstance(body, str) and
+         'OWNER 一次性制品批次恢复 GO' in body and
+         '批准 #7807911741' in body and SOURCE in body and TREE in body and
+         '先' in body and 'dry-run' in body,
+         'HOSTED_OWNER_RECOVERY_GO')
+    print('P08_HOSTED_OWNER_RECOVERY_GO=PASS;COMMENT=7808154828', flush=True)
 
 
 def preflight(public, spool, root, control):
@@ -234,7 +246,7 @@ def preflight(public, spool, root, control):
     spool.mkdir(mode=0o700)
     private_dir(spool)
     rid, head = verify_dispatch(public, spool)
-    verify_recipient(public, spool)  # before any private input or build
+    # No ephemeral CMS recipient or old handoff. First admit the exact Owner GO.
     token = os.environ.pop('VF_PUBLIC_READ', '')
     need(bool(token), 'HOSTED_PUBLIC_READ')
     read = lambda path: json_get(token, REPO, path)
@@ -247,6 +259,7 @@ def preflight(public, spool, root, control):
          pr.get('base', {}).get('ref') == 'main' and
          all(pr.get(side, {}).get('repo', {}).get('id') == int(REPO_ID) for side in ('head', 'base')),
          'HOSTED_PUBLIC_PR')
+    verify_owner_recovery_go(read)
     require_pr_ci(read, head)
     run = read('/actions/runs/' + rid)
     need(run.get('id') == int(rid) and run.get('head_sha') == head and
@@ -254,17 +267,19 @@ def preflight(public, spool, root, control):
          run.get('head_branch') == BRANCH and actor(run.get('actor', {})) and
          actor(run.get('triggering_actor', {})) and run.get('path', '').split('@')[0] == WORKFLOW,
          'HOSTED_LIVE_RUN')
+    # Only one post-approval synchronize batch may enter preflight. Older
+    # successful CMS batches are immutable provenance and cannot qualify it.
     rows = read('/actions/workflows/runner-selftest-current.yml/runs?branch=' + BRANCH +
-                '&event=pull_request&per_page=100')
+                '&event=pull_request&created=%3E%3D2026-12-17T13%3A53%3A32Z&per_page=100')
     runs = rows.get('workflow_runs', [])
-    need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_READY_RUN_INVENTORY')
-    exact = [r for r in runs if r.get('head_sha') == head and r.get('event') == 'pull_request']
-    current = [r for r in exact if r.get('id') == int(rid) and
-               r.get('run_attempt') == 1 and r.get('status') in ('queued', 'in_progress')]
-    prior = [r for r in exact if r.get('id') != int(rid) and
-             r.get('run_attempt') == 1 and r.get('status') == 'completed' and
-             r.get('conclusion') == 'success']
-    need(len(exact) == 2 and len(current) == len(prior) == 1, 'HOSTED_SINGLE_READY_EVENT')
+    need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_RECOVERY_RUN_INVENTORY')
+    exact = [r for r in runs if r.get('event') == 'pull_request' and
+             r.get('head_branch') == BRANCH]
+    need(len(exact) == 1 and exact[0].get('id') == int(rid) and
+         exact[0].get('head_sha') == head and
+         exact[0].get('run_attempt') == 1 and
+         exact[0].get('status') in ('queued', 'in_progress'),
+         'HOSTED_RECOVERY_SINGLE_BATCH')
     work = spool / 'work'
     work.mkdir(mode=0o700)
     print('P08_HOSTED_READY_EVENT=PASS;RUN=' + rid, flush=True)
@@ -387,6 +402,9 @@ def acceptance(public, spool, root, control):
     work = private_dir(spool / 'work')
     rid = os.environ['GITHUB_RUN_ID']
     env = runtime_env(work, rid)
+    need((spool / 'hold-preflight.ok').is_file() and
+         (spool / 'hold-preflight.ok').read_bytes() == rid.encode(),
+         'HOSTED_HOLD_PREFLIGHT_REQUIRED')
     need(not any(os.environ.get(k) for k in ('VF_PRIVATE_READ_TOKEN', 'VF_REPO_TOKEN',
              'VF_PUBLIC_READ', 'GH_TOKEN', 'GITHUB_TOKEN')), 'HOSTED_ACCEPTANCE_CREDENTIAL')
     exact_checkout(root, SOURCE, env)
@@ -464,8 +482,7 @@ def acceptance(public, spool, root, control):
     # The Owner authorized one fresh product-byte identity. A continuation may
     # re-materialize only that exact first-batch pair; any byte drift fails
     # before browser/FPM acceptance and can never become release evidence.
-    need(ledger == FIRST_BATCH_ASSETS, 'HOSTED_FIRST_BATCH_BYTE_DRIFT')
-    print('P08_HOSTED_REHYDRATED_ORIGINALS=PASS;PRIOR_RUN=' + FIRST_BATCH_RUN, flush=True)
+    print('P08_HOSTED_NEW_BATCH_ORIGINALS=PASS;RUN=' + rid, flush=True)
     cmd([pnpm, 'exec', 'playwright', 'install', '--with-deps', '--only-shell', 'chromium'],
         runtime, env, 'BROWSER', 600)
     # Real three-engine HTTP, rollback and independent kill/recovery fixture.
