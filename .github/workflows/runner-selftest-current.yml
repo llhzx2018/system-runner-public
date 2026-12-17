@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - '.github/workflows/runner-selftest-current.yml'
@@ -154,8 +155,14 @@ jobs:
   p08-hosted-batch:
     name: P08 independent Hosted acceptance
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/p08-v020-hosted-batch' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'ready_for_review' &&
+      github.event.pull_request.number == 5082 &&
+      github.head_ref == 'p08-v020-hosted-batch' &&
+      github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.id == 1334918847 &&
+      github.event.pull_request.base.repo.id == 1334918847 &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
       github.actor == 'llhzx2018' && github.actor_id == '211045687' &&
       github.triggering_actor == 'llhzx2018' && github.run_attempt == '1' &&
       github.repository_id == '1334918847'
@@ -177,6 +184,7 @@ jobs:
       - name: Checkout reviewed temporary Public control
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           fetch-depth: 1
       - name: Admit exact first Owner dispatch and private handoff recipient

@@ -11,7 +11,7 @@
   ],
   "extra": {
     "BATCH_POLICY": "INDEPENDENT_HOSTED_FIRST_ATTEMPT",
-    "EVENT": "workflow_dispatch",
+    "EVENT": "pull_request_ready_for_review",
     "CONTROL_BRANCH": "p08-v020-hosted-batch",
     "RETIRED_BUILD_RUN": 49520393334,
     "RETIRED_CONTINUATION_RUN": 49523409340

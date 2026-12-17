@@ -39,24 +39,37 @@ def need(ok, code):
         raise ValueError(code)
 
 
-def dispatch_identity(env, *, head, workflow_path):
-    """Bind real workflow event context; never substitute product repo context."""
+def dispatch_identity(env, *, head, workflow_path, event=None):
+    """Bind the exact Owner ready-for-review event; never trust a PR merge ref as control."""
     need(workflow_path == WORKFLOW, 'HOSTED_WORKFLOW_SCOPE')
     expected = {
         'GITHUB_REPOSITORY': REPO, 'GITHUB_REPOSITORY_ID': REPO_ID,
         'GITHUB_ACTOR': OWNER, 'GITHUB_ACTOR_ID': OWNER_ID,
-        'GITHUB_TRIGGERING_ACTOR': OWNER, 'GITHUB_EVENT_NAME': 'workflow_dispatch',
-        'GITHUB_REF': 'refs/heads/' + BRANCH, 'GITHUB_REF_TYPE': 'branch',
+        'GITHUB_TRIGGERING_ACTOR': OWNER, 'GITHUB_EVENT_NAME': 'pull_request',
+        'GITHUB_HEAD_REF': BRANCH, 'GITHUB_BASE_REF': 'main',
         'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTIONS': 'true',
-        'GITHUB_SHA': head, 'GITHUB_WORKFLOW_SHA': head,
-        'GITHUB_WORKFLOW_REF': REPO + '/' + workflow_path + '@refs/heads/' + BRANCH,
     }
-    need(re.fullmatch(r'[0-9a-f]{40}', head) is not None and all(env.get(k) == v for k, v in expected.items()), 'HOSTED_DISPATCH_SCOPE')
+    need(re.fullmatch(r'[0-9a-f]{40}', head) is not None and
+         all(env.get(k) == v for k, v in expected.items()), 'HOSTED_READY_SCOPE')
+    if event is None:
+        event_path = Path(env.get('GITHUB_EVENT_PATH', ''))
+        need(event_path.is_file() and not event_path.is_symlink() and
+             event_path.stat().st_size <= 2 * 1024 * 1024, 'HOSTED_EVENT_FILE')
+        event = json.loads(event_path.read_bytes(), object_pairs_hook=unique_object)
+    pr = event.get('pull_request', {}) if isinstance(event, dict) else {}
+    user = pr.get('user', {})
+    head_row, base_row = pr.get('head', {}), pr.get('base', {})
+    need(event.get('action') == 'ready_for_review' and pr.get('number') == 5082 and
+         pr.get('state') == 'open' and pr.get('draft') is False and
+         user.get('login') == OWNER and user.get('id') == int(OWNER_ID) and
+         head_row.get('ref') == BRANCH and head_row.get('sha') == head and
+         head_row.get('repo', {}).get('id') == int(REPO_ID) and
+         base_row.get('ref') == 'main' and base_row.get('repo', {}).get('id') == int(REPO_ID),
+         'HOSTED_READY_EVENT')
     run = env.get('GITHUB_RUN_ID', '')
     need(re.fullmatch(r'[1-9][0-9]*', run) is not None and run not in OLD_RUNS, 'HOSTED_NEW_RUN')
     need(env.get('RUNNER_ENVIRONMENT') == 'github-hosted', 'HOSTED_RUNNER_SCOPE')
     return run
-
 
 def unique_object(pairs):
     result = {}

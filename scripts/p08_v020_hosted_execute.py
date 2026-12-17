@@ -205,17 +205,24 @@ def preflight(public, spool, root, control):
     require_pr_ci(read, head)
     run = read('/actions/runs/' + rid)
     need(run.get('id') == int(rid) and run.get('head_sha') == head and
-         run.get('event') == 'workflow_dispatch' and run.get('run_attempt') == 1 and
+         run.get('event') == 'pull_request' and run.get('run_attempt') == 1 and
          run.get('head_branch') == BRANCH and actor(run.get('actor', {})) and
          actor(run.get('triggering_actor', {})) and run.get('path', '').split('@')[0] == WORKFLOW,
          'HOSTED_LIVE_RUN')
     rows = read('/actions/workflows/runner-selftest-current.yml/runs?branch=' + BRANCH +
-                '&event=workflow_dispatch&per_page=100')
-    need(rows.get('total_count') == len(rows.get('workflow_runs', [])) == 1 and
-         rows['workflow_runs'][0].get('id') == int(rid), 'HOSTED_SINGLE_DISPATCH')
+                '&event=pull_request&per_page=100')
+    runs = rows.get('workflow_runs', [])
+    need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_READY_RUN_INVENTORY')
+    exact = [r for r in runs if r.get('head_sha') == head and r.get('event') == 'pull_request']
+    current = [r for r in exact if r.get('id') == int(rid) and
+               r.get('run_attempt') == 1 and r.get('status') in ('queued', 'in_progress')]
+    prior = [r for r in exact if r.get('id') != int(rid) and
+             r.get('run_attempt') == 1 and r.get('status') == 'completed' and
+             r.get('conclusion') == 'success']
+    need(len(exact) == 2 and len(current) == len(prior) == 1, 'HOSTED_SINGLE_READY_EVENT')
     work = spool / 'work'
     work.mkdir(mode=0o700)
-    print('P08_HOSTED_DISPATCH=PASS;RUN=' + rid, flush=True)
+    print('P08_HOSTED_READY_EVENT=PASS;RUN=' + rid, flush=True)
 
 
 def exact_checkout(folder, expected, env):

@@ -10,17 +10,39 @@ class HostedBatchTests(unittest.TestCase):
     def context(self):
         head = 'a' * 40
         path = '.github/workflows/runner-selftest-current.yml'
-        return head, path, {'GITHUB_REPOSITORY': gate.REPO, 'GITHUB_REPOSITORY_ID': gate.REPO_ID, 'GITHUB_ACTOR': gate.OWNER, 'GITHUB_ACTOR_ID': gate.OWNER_ID, 'GITHUB_TRIGGERING_ACTOR': gate.OWNER, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/' + gate.BRANCH, 'GITHUB_REF_TYPE': 'branch', 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTIONS': 'true', 'GITHUB_SHA': head, 'GITHUB_WORKFLOW_SHA': head, 'GITHUB_WORKFLOW_REF': gate.REPO + '/' + path + '@refs/heads/' + gate.BRANCH, 'GITHUB_RUN_ID': '99999', 'RUNNER_ENVIRONMENT': 'github-hosted'}
+        env = {'GITHUB_REPOSITORY': gate.REPO, 'GITHUB_REPOSITORY_ID': gate.REPO_ID,
+               'GITHUB_ACTOR': gate.OWNER, 'GITHUB_ACTOR_ID': gate.OWNER_ID,
+               'GITHUB_TRIGGERING_ACTOR': gate.OWNER, 'GITHUB_EVENT_NAME': 'pull_request',
+               'GITHUB_HEAD_REF': gate.BRANCH, 'GITHUB_BASE_REF': 'main',
+               'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTIONS': 'true',
+               'GITHUB_RUN_ID': '99999', 'RUNNER_ENVIRONMENT': 'github-hosted'}
+        event = {'action':'ready_for_review','pull_request':{'number':5082,'state':'open','draft':False,
+                 'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
+                 'head':{'ref':gate.BRANCH,'sha':head,'repo':{'id':int(gate.REPO_ID)}},
+                 'base':{'ref':'main','repo':{'id':int(gate.REPO_ID)}}}}
+        return head, path, env, event
 
     def test_exact_dispatch(self):
-        head, path, env = self.context()
-        self.assertEqual(gate.dispatch_identity(env, head=head, workflow_path=path), '99999')
+        head, path, env, event = self.context()
+        self.assertEqual(gate.dispatch_identity(env, head=head, workflow_path=path, event=event), '99999')
 
     def test_dispatch_negatives(self):
-        head, path, env = self.context()
-        for key, value in [('GITHUB_ACTOR', 'foreign'), ('GITHUB_TRIGGERING_ACTOR', 'foreign'), ('GITHUB_ACTOR_ID', '0'), ('GITHUB_REPOSITORY_ID', '0'), ('GITHUB_REF', 'refs/heads/main'), ('GITHUB_EVENT_NAME', 'issue_comment'), ('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_WORKFLOW_SHA', 'b' * 40), ('GITHUB_RUN_ID', '49520393334'), ('RUNNER_ENVIRONMENT', 'self-hosted')]:
+        head, path, env, event = self.context()
+        for key, value in [('GITHUB_ACTOR', 'foreign'), ('GITHUB_TRIGGERING_ACTOR', 'foreign'),
+                           ('GITHUB_ACTOR_ID', '0'), ('GITHUB_REPOSITORY_ID', '0'),
+                           ('GITHUB_HEAD_REF', 'main'), ('GITHUB_EVENT_NAME', 'issue_comment'),
+                           ('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_RUN_ID', '49520393334'),
+                           ('RUNNER_ENVIRONMENT', 'self-hosted')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
-                gate.dispatch_identity(dict(env, **{key: value}), head=head, workflow_path=path)
+                gate.dispatch_identity(dict(env, **{key: value}), head=head, workflow_path=path, event=event)
+        bad = json.loads(json.dumps(event))
+        bad['action'] = 'synchronize'
+        with self.assertRaisesRegex(ValueError, 'HOSTED_READY_EVENT'):
+            gate.dispatch_identity(env, head=head, workflow_path=path, event=bad)
+        bad = json.loads(json.dumps(event))
+        bad['pull_request']['head']['sha'] = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'HOSTED_READY_EVENT'):
+            gate.dispatch_identity(env, head=head, workflow_path=path, event=bad)
 
     def make_pair(self, work):
         assets = {}
@@ -45,8 +67,8 @@ class HostedBatchTests(unittest.TestCase):
         self.assertEqual(set(calls), {(gate.PRODUCT, path) for path in gate.ISSUED_METADATA_PATHS})
 
     def test_wrong_workflow_and_duplicate_receipt(self):
-        head, path, env = self.context()
-        with self.assertRaises(ValueError): gate.dispatch_identity(env, head=head, workflow_path='other.yml')
+        head, path, env, event = self.context()
+        with self.assertRaises(ValueError): gate.dispatch_identity(env, head=head, workflow_path='other.yml', event=event)
         with self.assertRaises(ValueError): gate.unique_object([('source', 'a'), ('source', 'b')])
 
     def test_real_byte_ledger_and_tamper(self):
