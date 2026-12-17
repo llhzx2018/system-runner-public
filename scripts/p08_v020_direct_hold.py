@@ -27,7 +27,7 @@ PUBLISHER_BLOB = 'ed63a5f6d5c283d007d7c1dadfd8e5f17db4b5af'
 ISSUED_FULL = '1f8bbee2421723e4e8e88a970e22b2e727a82ff07950de80c5e6eacf0304da17'
 ISSUED_MANIFEST = '13e93fb193e263d92ca5457018d90f5741c572ea1faa92aa3da25f45041b23cf'
 ISSUED_SOURCE = 'adedf9b67b76add98dee39b66879f12b245e10bd'
-APPROVAL_ID = 7809560830
+APPROVAL_ID = 7810312564
 
 
 def pinned_modules(public):
@@ -75,14 +75,32 @@ def check_product(p, readonly):
     need(repo == PRODUCT, 'DIRECT_PRODUCT_SCOPE')
     p.commit_tree(readonly, PRODUCT, SOURCE, TREE)
     p.main_is(readonly, PRODUCT, CONTROL)
-    pr = p.get(readonly, PRODUCT, '/pulls/256')
-    need(pr.get('number') == 256 and pr.get('state') == 'open' and
+    pr = p.get(readonly, PRODUCT, '/pulls/268')
+    need(pr.get('number') == 268 and pr.get('state') == 'open' and
          pr.get('head', {}).get('sha') == SOURCE and
          pr.get('base', {}).get('ref') == 'main' and
          pr.get('user', {}).get('login') == 'llhzx2018' and
          all(pr.get(s, {}).get('repo', {}).get('id') == PRODUCT_ID
              for s in ('head', 'base')),
          'DIRECT_FROZEN_PRODUCT_PR')
+    original = p.get(readonly, PRODUCT, '/pulls/256')
+    need(original.get('number') == 256 and original.get('state') == 'open'
+         and original.get('head', {}).get('sha') ==
+         '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca'
+         and original.get('base', {}).get('ref') == 'main'
+         and original.get('user', {}).get('login') == 'llhzx2018'
+         and all(original.get(part, {}).get('repo', {}).get('id') == PRODUCT_ID
+                 for part in ('head', 'base')),
+         'DIRECT_ORIGINAL_256_IMMUTABLE')
+    relation = p.get(readonly, PRODUCT,
+        '/compare/184a835d7f14a9ace01fb3d1cfe7a8199805d3ca...' + SOURCE)
+    need(relation.get('status') == 'ahead' and relation.get('behind_by') == 0
+         and relation.get('merge_base_commit', {}).get('sha') ==
+         '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca'
+         and {f.get('filename') for f in relation.get('files', [])} ==
+         {'src/Upgrade/OwnerPreviousCycleArchive.php',
+          'tests/test_owner_previous_cycle_archive.php'},
+         'DIRECT_REVIEWED_ANCESTRY_DIFF')
     ref = p.get(readonly, PRODUCT, '/git/ref/heads/private-hold/app06-v0.1.20')
     need(ref.get('ref') == 'refs/heads/private-hold/app06-v0.1.20' and
          ref.get('object', {}).get('sha') == SOURCE,
