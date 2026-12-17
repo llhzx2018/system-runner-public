@@ -16,7 +16,7 @@ class HostedBatchTests(unittest.TestCase):
                'GITHUB_HEAD_REF': gate.BRANCH, 'GITHUB_BASE_REF': 'main',
                'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTIONS': 'true',
                'GITHUB_RUN_ID': '99999', 'RUNNER_ENVIRONMENT': 'github-hosted'}
-        event = {'action':'ready_for_review','pull_request':{'number':5082,'state':'open','draft':False,
+        event = {'action':'synchronize','pull_request':{'number':5082,'state':'open','draft':False,
                  'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
                  'head':{'ref':gate.BRANCH,'sha':head,'repo':{'id':int(gate.REPO_ID)}},
                  'base':{'ref':'main','repo':{'id':int(gate.REPO_ID)}}}}
@@ -36,7 +36,7 @@ class HostedBatchTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 gate.dispatch_identity(dict(env, **{key: value}), head=head, workflow_path=path, event=event)
         bad = json.loads(json.dumps(event))
-        bad['action'] = 'synchronize'
+        bad['action'] = 'ready_for_review'
         with self.assertRaisesRegex(ValueError, 'HOSTED_READY_EVENT'):
             gate.dispatch_identity(env, head=head, workflow_path=path, event=bad)
         bad = json.loads(json.dumps(event))
