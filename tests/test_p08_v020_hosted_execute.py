@@ -23,6 +23,28 @@ class HostedExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'HOSTED_RECIPIENT_NOT_PROVISIONED'):
                 execute.verify_recipient(root, root)
 
+    def test_exact_pr_ci_required(self):
+        head = 'a' * 40
+        data = {}
+        for i, (workflow, job, steps) in enumerate((
+            ('pages-security-gate.yml', 'S03 Pages Security Required',
+             ['Check Pages reserved environment and entire workflow estate']),
+            ('runner-selftest-current.yml', 'selftest',
+             ['Verify official Actions adapter owner/cancel/Run-correlation safety',
+              'Verify temporary P08 Hosted orchestration without private inputs'])), 1):
+            data['/actions/workflows/'+workflow+'/runs?head_sha='+head+'&event=pull_request&per_page=100'] = {
+                'total_count':1, 'workflow_runs':[{'id':i,'head_sha':head,'event':'pull_request',
+                    'status':'completed','conclusion':'success','run_attempt':1,
+                    'repository':{'id':int(gate.REPO_ID)}}]}
+            data['/actions/runs/'+str(i)+'/attempts/1/jobs?per_page=100'] = {
+                'total_count':1,'jobs':[{'name':job,'conclusion':'success','run_id':i,
+                    'steps':[{'name':s,'conclusion':'success'} for s in steps]}]}
+        execute.require_pr_ci(data.__getitem__,head)
+        key = '/actions/runs/2/attempts/1/jobs?per_page=100'
+        data[key]['jobs'][0]['steps'][-1]['conclusion']='skipped'
+        with self.assertRaisesRegex(ValueError,'HOSTED_PR_CI_STEPS'):
+            execute.require_pr_ci(data.__getitem__,head)
+
     def test_fixed_repository_identity(self):
         row = {'id': gate.PRODUCT_ID, 'full_name': gate.PRODUCT, 'private': True, 'default_branch': 'main'}
         self.assertTrue(execute.ident(row, gate.PRODUCT, gate.PRODUCT_ID, True))
