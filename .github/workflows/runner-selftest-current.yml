@@ -1,3 +1,4 @@
+# APP06 targeted finite writer-lock regression: review-only, no product build.
 name: Public Runner Current Self Test
 
 on:
