@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/p08-v020-hosted-batch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -114,6 +115,11 @@ jobs:
         shell: bash
         run: python3 -m unittest discover -s tests -p test_shared_test_scheduler_integration.py -v
 
+      - name: Verify temporary P08 Hosted orchestration without private inputs
+        if: github.event_name == 'pull_request' && github.head_ref == 'p08-v020-hosted-batch'
+        shell: bash
+        run: python3 -B -m unittest discover -s tests -p 'test_p08_v020_hosted_execute.py' -v
+
       - name: Build public-safe receipt
         shell: bash
         run: |
@@ -142,3 +148,80 @@ jobs:
           path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
           if-no-files-found: error
           retention-days: 14
+
+  p08-hosted-batch:
+    name: P08 independent Hosted acceptance
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/p08-v020-hosted-batch' &&
+      github.actor == 'llhzx2018' && github.actor_id == '211045687' &&
+      github.triggering_actor == 'llhzx2018' && github.run_attempt == '1' &&
+      github.repository_id == '1334918847'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      TARGET_REPO: llhzx2018/app-adops
+      TARGET_VERSION: '0.1.20'
+      TARGET_SHA: 184a835d7f14a9ace01fb3d1cfe7a8199805d3ca
+      TARGET_TREE: 56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    concurrency:
+      group: p08-v020-independent-hosted-batch
+      cancel-in-progress: false
+    steps:
+      - name: Checkout reviewed temporary Public control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify focused Hosted orchestration contracts
+        shell: bash
+        run: python3 -B -m unittest discover -s tests -p test_p08_v020_hosted_execute.py -v
+      - name: Admit exact first Owner dispatch and private handoff recipient
+        id: admit
+        env:
+          VF_PUBLIC_READ: ${{ github.token }}
+        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py preflight
+      - name: Prepare only disposable Hosted runtime dependencies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          if [[ ! -x /usr/sbin/nginx ]]; then
+            log="$RUNNER_TEMP/vf-p08-nginx-$GITHUB_RUN_ID.log"
+            trap 'rm -f -- "$log"' EXIT
+            sudo apt-get update >"$log" 2>&1
+            sudo apt-get install -y --no-install-recommends nginx >>"$log" 2>&1
+          fi
+          test -x /usr/sbin/nginx && test -x /usr/bin/docker && test -x /usr/bin/openssl
+      - name: Verify frozen owning PR and consume exact retained issued FULL
+        id: input
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py input
+      - name: Single canonical build and real isolated three-engine HTTP recovery
+        id: acceptance
+        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py acceptance
+      - name: Verify cleanup of exact run-owned private runtime
+        id: runtime_cleanup
+        if: always() && steps.input.outcome == 'success'
+        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py runtime-cleanup
+      - name: Seal exact original pair and byte receipts using existing CMS handoff
+        id: seal
+        if: always() && steps.input.outcome == 'success'
+        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py seal
+      - name: Upload only encrypted CMS original handoff
+        if: always() && steps.seal.outputs.handoff == 'yes'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: app06-v020-hosted-originals-encrypted
+          path: ${{ runner.temp }}/vf-p08-hosted-${{ github.run_id }}/originals.zip.cms
+          if-no-files-found: error
+          retention-days: 2
+      - name: Erase all run-owned private files and raw logs
+        if: always()
+        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py cleanup
