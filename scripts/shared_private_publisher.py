@@ -2027,16 +2027,15 @@ APP06_HOSTED_WORKFLOW = ".github/workflows/runner-selftest-current.yml"
 APP06_HOSTED_ARTIFACT = "app06-v020-hosted-originals-encrypted"
 APP06_HOSTED_RECIPIENT = "scripts/p08-v020-hosted-recipient.json"
 APP06_HOSTED_PINS = {
-    APP06_HOSTED_WORKFLOW: "1b304d1f7e2f0b23ced202c0c45975515755f7b4",
+    APP06_HOSTED_WORKFLOW: "3eb3c1119442bc5ab42324272d654c13107b7b07",
     "scripts/p08_v020_hosted_batch.py": "e943584852b5b578a07d830f22b492999301cb49",
-    "scripts/p08_v020_hosted_execute.py": "8c4f2ab1c2347dd2862f3ad0bcc720b3384a186d",
+    "scripts/p08_v020_hosted_execute.py": "fb4db84243dd412fd1b36d17b0c63a62701a41bb",
     "scripts/p08-v020-hosted-batch.json": "914a22ec1592ebd124c3e4e7c765f1e8ffc66672",
     "tests/test_p08_v020_hosted_batch.py": "d24be5ea79d6bbe6faf6f1f481d823d2cb8dad9e",
-    "tests/test_p08_v020_hosted_execute.py": "5db32bbde3365ae41c702ef1f8d05403143902ae",
+    "tests/test_p08_v020_hosted_execute.py": "42ffc9f041f69ddb439f01242ea3f5475c59dd26",
 }
 APP06_HOSTED_STEPS = frozenset({
     "Checkout reviewed temporary Public control",
-    "Verify focused Hosted orchestration contracts",
     "Admit exact first Owner dispatch and private handoff recipient",
     "Prepare only disposable Hosted runtime dependencies",
     "Verify frozen owning PR and consume exact retained issued FULL",
@@ -2070,6 +2069,7 @@ def app06_hosted_log_proof(raw, q):
         "P08_HOSTED_DISPATCH=PASS;RUN=" + str(q["run"]),
         "P08_HOSTED_SOURCE=" + APP06_SOURCE, "P08_HOSTED_TREE=" + APP06_TREE,
         "P08_HOSTED_ISSUED_RETAINED_FULL=PASS", "P08_HOSTED_STATUS_UNIT=PASS",
+        "P08_HOSTED_EXACT_PR_CI=PASS",
         "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "P08_V020_HTTP_TASK_SYNC=PASS",
         "P08_HOSTED_RUNTIME_CLEANUP=PASS", "P08_HOSTED_PRIVATE_CLEANUP=PASS",
         "P08_HOSTED_RECIPIENT=PASS;SHA256=" + h["recipient_sha256"],
