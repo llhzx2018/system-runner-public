@@ -11,34 +11,28 @@ on:
         required: true
         type: choice
         options: ['P11', 'P12', 'P07', 'P08', 'S01', 'GOV01']
-        default: 'P08'
       repo:
         description: Exact canonical private repository
         required: true
         type: choice
-        options: ['vf-startnew', 'vf-doc', 'vf-server-ops', 'app-server-ops', 'vf-adops', 'app-adops', 'vf-tools-theme', 'vf-tools-ops', 'vf-tools-m3u8', 'gov-doc']
-        default: 'app-adops'
+        options: ['vf-startnew', 'vf-doc', 'vf-server-ops', 'app-server-ops', 'vf-adops', 'vf-tools-theme', 'vf-tools-ops', 'vf-tools-m3u8', 'gov-doc']
       source_sha:
         description: Full 40-hex canonical source SHA
         required: true
         type: string
-        default: '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca'
       tree_sha:
-        description: Full 40-hex Git tree SHA
-        required: true
+        description: Optional full 40-hex Git tree SHA
+        required: false
         type: string
-        default: '56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d'
       test_id:
         description: One allowlisted public-safe check
         required: true
         type: choice
-        options: ['git-integrity', 'python-syntax', 'gov-source-review', 'p08-v020-hosted-batch']
-        default: 'p08-v020-hosted-batch'
+        options: ['git-integrity', 'python-syntax', 'gov-source-review']
       task_id:
         description: Correlation identity (must be unique upstream)
         required: true
         type: string
-        default: 'p08-v020-hosted-batch'
 
 permissions:
   contents: read
@@ -258,79 +252,3 @@ jobs:
           rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json" "$RUNNER_TEMP/vf-p04-source-structure.json" "$RUNNER_TEMP/vf-p04-control-review.json" "$RUNNER_TEMP/vf-dev01-page-review.json" "$RUNNER_TEMP/vf-p08-stack-contract.json"
           test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json" && test ! -e "$RUNNER_TEMP/vf-p04-source-structure.json" && test ! -e "$RUNNER_TEMP/vf-p04-control-review.json" && test ! -e "$RUNNER_TEMP/vf-dev01-page-review.json" && test ! -e "$RUNNER_TEMP/vf-p08-stack-contract.json"
           echo 'TRANSIENT_PRIVATE_CHECKOUT_CLEANUP=PASS'
-
-  p08-hosted-batch:
-    name: P08 independent Hosted acceptance
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/p08-v020-hosted-batch' &&
-      github.actor == 'llhzx2018' && github.actor_id == '211045687' &&
-      github.triggering_actor == 'llhzx2018' && github.run_attempt == '1' &&
-      github.repository_id == '1334918847' &&
-      inputs.project == 'P08' && inputs.repo == 'app-adops' &&
-      inputs.source_sha == '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca' &&
-      inputs.tree_sha == '56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d' &&
-      inputs.test_id == 'p08-v020-hosted-batch' && inputs.task_id == 'p08-v020-hosted-batch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    concurrency:
-      group: p08-v020-independent-hosted-batch
-      cancel-in-progress: false
-    steps:
-      - name: Checkout reviewed temporary Public control
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - name: Verify focused Hosted orchestration contracts
-        shell: bash
-        run: python3 -B -m unittest discover -s tests -p test_p08_v020_hosted_execute.py -v
-      - name: Admit exact first Owner dispatch and private handoff recipient
-        id: admit
-        env:
-          VF_PUBLIC_READ: ${{ github.token }}
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py preflight
-      - name: Prepare only disposable Hosted runtime dependencies
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          set +x
-          umask 077
-          if [[ ! -x /usr/sbin/nginx ]]; then
-            log="$RUNNER_TEMP/vf-p08-nginx-$GITHUB_RUN_ID.log"
-            trap 'rm -f -- "$log"' EXIT
-            sudo apt-get update >"$log" 2>&1
-            sudo apt-get install -y --no-install-recommends nginx >>"$log" 2>&1
-          fi
-          test -x /usr/sbin/nginx && test -x /usr/bin/docker && test -x /usr/bin/openssl
-      - name: Verify frozen owning PR and consume exact retained issued FULL
-        id: input
-        env:
-          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py input
-      - name: Single canonical build and real isolated three-engine HTTP recovery
-        id: acceptance
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py acceptance
-      - name: Verify cleanup of exact run-owned private runtime
-        id: runtime_cleanup
-        if: always() && steps.input.outcome == 'success'
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py runtime-cleanup
-      - name: Seal exact original pair and byte receipts using existing CMS handoff
-        id: seal
-        if: always() && steps.input.outcome == 'success'
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py seal
-      - name: Upload only encrypted CMS original handoff
-        if: always() && steps.seal.outputs.handoff == 'yes'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: app06-v020-hosted-originals-encrypted
-          path: ${{ runner.temp }}/vf-p08-hosted-${{ github.run_id }}/originals.zip.cms
-          if-no-files-found: error
-          retention-days: 2
-      - name: Erase all run-owned private files and raw logs
-        if: always()
-        run: python3 -E -s -B scripts/p08_v020_hosted_execute.py cleanup
