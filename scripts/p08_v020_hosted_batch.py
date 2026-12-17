@@ -16,6 +16,7 @@ from pathlib import Path
 SOURCE = '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca'
 TREE = '56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d'
 BRANCH = 'p08-v020-hosted-batch'
+WORKFLOW = '.github/workflows/shared-test-on-demand.yml'
 REPO = 'llhzx2018/system-runner-public'
 REPO_ID = '1334918847'
 OWNER = 'llhzx2018'
@@ -40,6 +41,7 @@ def need(ok, code):
 
 def dispatch_identity(env, *, head, workflow_path):
     """Bind real workflow event context; never substitute product repo context."""
+    need(workflow_path == WORKFLOW, 'HOSTED_WORKFLOW_SCOPE')
     expected = {
         'GITHUB_REPOSITORY': REPO, 'GITHUB_REPOSITORY_ID': REPO_ID,
         'GITHUB_ACTOR': OWNER, 'GITHUB_ACTOR_ID': OWNER_ID,
@@ -54,6 +56,14 @@ def dispatch_identity(env, *, head, workflow_path):
     need(re.fullmatch(r'[1-9][0-9]*', run) is not None and run not in OLD_RUNS, 'HOSTED_NEW_RUN')
     need(env.get('RUNNER_ENVIRONMENT') == 'github-hosted', 'HOSTED_RUNNER_SCOPE')
     return run
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        need(key not in result, 'HOSTED_RECEIPT_DUPLICATE')
+        result[key] = value
+    return result
 
 
 def package_ledger(work):
@@ -73,7 +83,7 @@ def package_ledger(work):
             after = os.fstat(stream.fileno())
             need(len(raw) == before.st_size and (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_nlink) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns, after.st_nlink), 'HOSTED_ORIGINAL_CHANGED')
         if name.endswith('.json'):
-            receipt = json.loads(raw)
+            receipt = json.loads(raw, object_pairs_hook=unique_object)
         else:
             assets[name] = {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
     need(receipt == {'source': SOURCE, 'tree': TREE, 'version': '0.1.20', 'issued_full_sha256': ISSUED_FULL, 'issued_manifest_sha256': ISSUED_MANIFEST, 'assets': assets}, 'HOSTED_PACKAGE_RECEIPT')
@@ -89,3 +99,56 @@ def qualified_receipt(run, assets, markers, *, phase_ok, cleanup_ok):
     need(phase_ok is True and cleanup_ok is True and REQUIRED <= set(markers), 'HOSTED_ACCEPTANCE_NOT_PROVEN')
     need(set(assets) == set(PACKAGES) and all(isinstance(v, dict) and set(v) == {'bytes', 'sha256'} and type(v['bytes']) is int and 0 < v['bytes'] <= 16 * 1024 * 1024 and isinstance(v['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', v['sha256']) for v in assets.values()), 'HOSTED_ASSET_LEDGER')
     return {'repository': PRODUCT, 'repository_id': PRODUCT_ID, 'run_id': run, 'source': SOURCE, 'tree': TREE, 'version': '0.1.20', 'assets': assets, 'status': 'HTTP_AND_RECOVERY_PASS'}
+
+
+# Only metadata GETs from the existing issued-input contract. No binary GET,
+# alternate token, fallback, or forged GITHUB_REPOSITORY context.
+ISSUED_METADATA_PATHS = frozenset({
+    '', '/releases/467154207', '/git/ref/tags/v0.1.19',
+    '/git/commits/adedf9b67b76add98dee39b66879f12b245e10bd',
+})
+CONTROL = '45a8fda59825c14bfbcb445b7c1474c270b3ef30'
+ADAPTER = '.github/checks/p08_v020_bootstrap_acceptance.py'
+ADAPTER_BLOB = 'bd65556994116fa7cbf42118578d4c081f4384a1'
+
+
+def issued_metadata_reader(read_json):
+    def read(path, binary=False):
+        need(type(path) is str and path in ISSUED_METADATA_PATHS and binary is False, 'HOSTED_ISSUED_METADATA_SCOPE')
+        return read_json(PRODUCT, path)
+    return read
+
+
+def consume_retained_full(root, control, work, read_json):
+    """Reuse #266's actual retained Git reader and official metadata checks.
+
+    Trusted caller must first independently admit the private checkouts and
+    fetch the fixed historical hold ref. No arbitrary endpoint or binary GET.
+    The metadata callback belongs to the existing read-only credential phase.
+    """
+    import importlib.util
+    import subprocess
+    import sys
+    root, control, work = map(Path, (root, control, work))
+    need(all(p.is_absolute() and p.resolve(strict=True) == p and p.is_dir() for p in (root, control, work)), 'HOSTED_INPUT_PATH')
+    need(len({root, control, work}) == 3 and not work.is_relative_to(root) and not work.is_relative_to(control), 'HOSTED_INPUT_ISOLATION')
+    need(not any(k in os.environ for k in ('VF_REPO_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'VF_PRIVATE_READ_TOKEN')), 'HOSTED_CREDENTIAL_SEPARATION')
+    safe = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0'}
+    def git(folder, *args):
+        return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', '-C', str(folder), *args], env=safe, stderr=subprocess.DEVNULL, timeout=30).decode().strip()
+    need(git(root, 'rev-parse', 'HEAD') == SOURCE and git(root, 'rev-parse', 'HEAD^{tree}') == TREE and not git(root, 'status', '--porcelain'), 'HOSTED_CANDIDATE_IDENTITY')
+    need(git(control, 'rev-parse', 'HEAD') == CONTROL and not git(control, 'status', '--porcelain'), 'HOSTED_CONTROL_IDENTITY')
+    adapter = control / ADAPTER
+    need(adapter.is_file() and not adapter.is_symlink() and adapter.resolve() == adapter, 'HOSTED_ADAPTER_FILE')
+    raw = adapter.read_bytes()
+    need(hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() == ADAPTER_BLOB and git(control, 'rev-parse', 'HEAD:' + ADAPTER) == ADAPTER_BLOB, 'HOSTED_ADAPTER_BLOB')
+    spec = importlib.util.spec_from_file_location('vf_p08_verified_issued_adapter', adapter)
+    need(spec is not None and spec.loader is not None, 'HOSTED_ADAPTER_LOAD')
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+        return module.recover_issued(issued_metadata_reader(read_json), work / 'VF_AdOps_V0.1.19_FULL.zip', retained_reader=lambda: module.read_held_git(root))
+    finally:
+        sys.dont_write_bytecode = previous
