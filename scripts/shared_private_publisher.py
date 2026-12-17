@@ -2023,15 +2023,15 @@ def app06_control_merge_bytes(api, repo, legacy, before, after, integrated):
 APP06_HOSTED_BRANCH = "p08-v020-hosted-batch"
 APP06_HOSTED_PR = 5082
 APP06_HOSTED_BASE = "00e1777a8c7440c5510fc6361017f5d7ac195587"
-APP06_HOSTED_WORKFLOW = ".github/workflows/shared-test-on-demand.yml"
+APP06_HOSTED_WORKFLOW = ".github/workflows/runner-selftest-current.yml"
 APP06_HOSTED_ARTIFACT = "app06-v020-hosted-originals-encrypted"
 APP06_HOSTED_RECIPIENT = "scripts/p08-v020-hosted-recipient.json"
 APP06_HOSTED_PINS = {
-    APP06_HOSTED_WORKFLOW: "237f796a7877a4bc19decacd6d07bfd60c67fa49",
-    "scripts/p08_v020_hosted_batch.py": "6d1630ad1e6fbd48f11b67113a67c87d1b010ef3",
-    "scripts/p08_v020_hosted_execute.py": "078b5d5b91e6d2180c733768f884be1b8a88bdb4",
+    APP06_HOSTED_WORKFLOW: "1b304d1f7e2f0b23ced202c0c45975515755f7b4",
+    "scripts/p08_v020_hosted_batch.py": "e943584852b5b578a07d830f22b492999301cb49",
+    "scripts/p08_v020_hosted_execute.py": "8c4f2ab1c2347dd2862f3ad0bcc720b3384a186d",
     "scripts/p08-v020-hosted-batch.json": "914a22ec1592ebd124c3e4e7c765f1e8ffc66672",
-    "tests/test_p08_v020_hosted_batch.py": "ef016a742c79b5fe6d28a671317bee592ab1a5ee",
+    "tests/test_p08_v020_hosted_batch.py": "d24be5ea79d6bbe6faf6f1f481d823d2cb8dad9e",
     "tests/test_p08_v020_hosted_execute.py": "5db32bbde3365ae41c702ef1f8d05403143902ae",
 }
 APP06_HOSTED_STEPS = frozenset({
@@ -2115,7 +2115,7 @@ def app06_hosted_control_proof(api, q):
     before, after = tree_inventory(api, REPO, base_tree), tree_inventory(api, REPO, h["tree"])
     delta = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
     allowed = set(APP06_HOSTED_PINS) | {APP06_HOSTED_RECIPIENT,
-        "scripts/shared_private_publisher.py", "tests/test_app06_hosted_publisher_proof.py"}
+        "scripts/shared_private_publisher.py", "tests/test_shared_private_publisher.py"}
     need(delta == allowed, "APP06_HOSTED_CONTROL_DELTA")
     for path, blob in APP06_HOSTED_PINS.items():
         row = after.get(path)
@@ -2156,7 +2156,7 @@ def app06_hosted_control_proof(api, q):
          "APP06_HOSTED_NORMAL_MERGE")
     old = tree_inventory(api, REPO, parent["tree"]["sha"])
     new = tree_inventory(api, REPO, merged["tree"]["sha"])
-    permanent = {"scripts/shared_private_publisher.py", "tests/test_app06_hosted_publisher_proof.py"}
+    permanent = {"scripts/shared_private_publisher.py", "tests/test_shared_private_publisher.py"}
     need({k for k in old.keys() | new.keys() if old.get(k) != new.get(k)} == permanent,
          "APP06_HOSTED_TEMPORARY_SURFACE_NOT_REMOVED")
     main_is(api, REPO, q["control"])
@@ -2165,7 +2165,7 @@ def app06_hosted_control_proof(api, q):
 def app06_hosted_run_proof(api, q):
     h = app06_hosted_request(q)
     app06_hosted_control_proof(api, q)
-    workflow = get(api, REPO, "/actions/workflows/shared-test-on-demand.yml")
+    workflow = get(api, REPO, "/actions/workflows/runner-selftest-current.yml")
     need(pos(workflow.get("id")) and workflow.get("path") == APP06_HOSTED_WORKFLOW,
          "APP06_HOSTED_WORKFLOW_ID")
     path = "/actions/runs/" + str(q["run"])
@@ -2185,7 +2185,7 @@ def app06_hosted_run_proof(api, q):
          "APP06_HOSTED_JOB_INVENTORY")
     executed = [j for j in jobs if j.get("name") == "P08 independent Hosted acceptance"]
     need(len(executed) == 1 and all(j is executed[0] or
-         (j.get("name") == "public-safe" and j.get("conclusion") == "skipped") for j in jobs),
+         (j.get("name") == "selftest" and j.get("conclusion") == "skipped") for j in jobs),
          "APP06_HOSTED_JOB_INVENTORY")
     job = executed[0]
     steps = job.get("steps", [])
