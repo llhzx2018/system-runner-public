@@ -109,9 +109,9 @@ def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
         # Reveal only the inner harness' fixed non-secret classification markers.
         # Never forward raw stdout/stderr or arbitrary exception text.
         raw = result.private_output.decode('utf-8', errors='replace')
-        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120})')
+        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}|P08_V020_BROWSER_FAILURE_LINE=[1-9][0-9]{0,2})')
         safe = [line for line in raw.splitlines() if allowed.fullmatch(line)]
-        need(1 <= len(safe) <= 3 and len(safe) == len(set(safe)), 'HOSTED_SAFE_FAILURE_CLASSIFICATION')
+        need(1 <= len(safe) <= 4 and len(safe) == len(set(safe)), 'HOSTED_SAFE_FAILURE_CLASSIFICATION')
         for line in safe:
             print(line, flush=True)
         print('P08_HOSTED_SAFE_FAILURE_CLASSIFICATION=PASS;PHASE=' + phase, flush=True)
@@ -131,11 +131,14 @@ def http_reason_only_copy(http):
     # SIGKILL/rollback assertions, but run the PHP CLI as a child of Docker init.
     docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
     docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
-    need(raw.count(old) == 1 and raw.count(docker_old) == 1,
-         'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
+    failure_old = b"        print('P08_V020_FAILURE_OUTPUT_SHA256=' + hashlib.sha256(p.stdout).hexdigest(), flush=True)"
+    failure_new = failure_old + b"\n        match = re.search(r'r107-v020-after-retire\.spec\.ts:([1-9][0-9]{0,2}):[0-9]{1,3}', raw)\n        if match: print('P08_V020_BROWSER_FAILURE_LINE=' + match.group(1), flush=True)"
+    need(raw.count(old) == 1 and raw.count(docker_old) == 1
+         and raw.count(failure_old) == 1, 'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
     diagnostic = http.with_name('p08_v020_http_reason_only.py')
     need(not diagnostic.exists() and not diagnostic.is_symlink(), 'HOSTED_HTTP_DIAGNOSTIC_EXISTS')
-    write(diagnostic, raw.replace(old, new).replace(docker_old, docker_new))
+    write(diagnostic, raw.replace(old, new).replace(docker_old, docker_new)
+          .replace(failure_old, failure_new))
     return diagnostic
 
 def git(folder, env, *args):

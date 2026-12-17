@@ -157,7 +157,9 @@ class HostedExecutionTests(unittest.TestCase):
         new = (rb"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
         docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
         docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
-        src = old + b'\n' + docker_old + b'\n# unrelated checks remain exact\n'
+        failure_old = b"        print('P08_V020_FAILURE_OUTPUT_SHA256=' + hashlib.sha256(p.stdout).hexdigest(), flush=True)"
+        failure_new = failure_old + b"\n        match = re.search(r'r107-v020-after-retire\\.spec\\.ts:([1-9][0-9]{0,2}):[0-9]{1,3}', raw)\n        if match: print('P08_V020_BROWSER_FAILURE_LINE=' + match.group(1), flush=True)"
+        src = old + b'\n' + docker_old + b'\n' + failure_old + b'\n# unrelated checks remain exact\n'
         digest = hashlib.sha1(b'blob ' + str(len(src)).encode() + b'\0' + src).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'p08_v020_http_acceptance.py'
@@ -165,8 +167,21 @@ class HostedExecutionTests(unittest.TestCase):
             with patch.dict(execute.PINS, {execute.HTTP: digest}):
                 derived = execute.http_reason_only_copy(path)
             self.assertEqual(derived.read_bytes(),
-                             new + b'\n' + docker_new + b'\n# unrelated checks remain exact\n')
+                             new + b'\n' + docker_new + b'\n' + failure_new + b'\n# unrelated checks remain exact\n')
             self.assertEqual(path.read_bytes(), src)
+
+    def test_browser_error_line_is_numeric_and_never_exposes_private_trace(self):
+        result = SimpleNamespace(ok=False, private_output=(
+            b'P08_V020_FAILED_PHASE=FPM_BROWSER_1;EXIT=1\n'
+            b'P08_V020_FAILURE_OUTPUT_SHA256=' + b'a' * 64 + b'\n'
+            b'P08_V020_BROWSER_FAILURE_LINE=42\n'
+            b'private Playwright trace and credential must remain suppressed\n'))
+        stream = StringIO()
+        with patch.object(execute, 'run_trusted_phase', return_value=result), redirect_stdout(stream):
+            with self.assertRaisesRegex(ValueError, 'HOSTED_PHASE_FPM_HTTP'):
+                execute.cmd(['/bin/false'], Path('.'), {}, 'FPM_HTTP', safe_failure=True)
+        self.assertIn('P08_V020_BROWSER_FAILURE_LINE=42', stream.getvalue())
+        self.assertNotIn('private Playwright', stream.getvalue())
 
     def test_first_batch_original_identity_is_frozen(self):
         self.assertEqual(execute.FIRST_BATCH_RUN, '50036989243')
