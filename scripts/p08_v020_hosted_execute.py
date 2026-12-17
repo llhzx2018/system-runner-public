@@ -109,7 +109,7 @@ def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
         # Reveal only the inner harness' fixed non-secret classification markers.
         # Never forward raw stdout/stderr or arbitrary exception text.
         raw = result.private_output.decode('utf-8', errors='replace')
-        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120})')
+        allowed = re.compile(r'(?:P08_V020_FAILED_PHASE=[A-Z0-9_]+;EXIT=-?[0-9]+|P08_V020_FAILURE_OUTPUT_SHA256=[a-f0-9]{64}|P08_V020_FAILURE_CODE=(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120})')
         safe = [line for line in raw.splitlines() if allowed.fullmatch(line)]
         need(1 <= len(safe) <= 3 and len(safe) == len(set(safe)), 'HOSTED_SAFE_FAILURE_CLASSIFICATION')
         for line in safe:
@@ -118,6 +118,20 @@ def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
     need(accepted, 'HOSTED_PHASE_' + phase)
     return result.private_output
 
+
+
+def http_reason_only_copy(http):
+    """Read the pinned test verbatim, changing only a bounded failure-code extractor."""
+    raw = http.read_bytes()
+    digest = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+    need(digest == PINS[HTTP], 'HOSTED_HTTP_DIAGNOSTIC_ORIGIN')
+    old = rb"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
+    new = rb"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
+    need(raw.count(old) == 1, 'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
+    diagnostic = http.with_name('p08_v020_http_reason_only.py')
+    need(not diagnostic.exists() and not diagnostic.is_symlink(), 'HOSTED_HTTP_DIAGNOSTIC_EXISTS')
+    write(diagnostic, raw.replace(old, new))
+    return diagnostic
 
 def git(folder, env, *args):
     return cmd(['/usr/bin/git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
@@ -437,9 +451,15 @@ def acceptance(public, spool, root, control):
     cmd([pnpm, 'exec', 'playwright', 'install', '--with-deps', '--only-shell', 'chromium'],
         runtime, env, 'BROWSER', 600)
     # Real three-engine HTTP, rollback and independent kill/recovery fixture.
-    raw = cmd(py + [http, '--root', root, '--work', work, '--issued', issued,
-                    '--pnpm', pnpm], root, env, 'FPM_HTTP', 4200,
-              [x.encode() for x in REQUIRED], safe_failure=True)
+    reason_reader = http_reason_only_copy(http)
+    try:
+        raw = cmd(py + [reason_reader, '--root', root, '--work', work, '--issued', issued,
+                        '--pnpm', pnpm], root, env, 'FPM_HTTP', 4200,
+                  [x.encode() for x in REQUIRED], safe_failure=True)
+    finally:
+        need(reason_reader.parent == http.parent and reason_reader.name == 'p08_v020_http_reason_only.py',
+             'HOSTED_HTTP_DIAGNOSTIC_CLEANUP_SCOPE')
+        reason_reader.unlink()
     need(package_ledger(work) == ledger and package_ledger(spool / 'originals') == ledger,
          'HOSTED_ORIGINAL_DRIFT')
     exact_checkout(root, SOURCE, env)

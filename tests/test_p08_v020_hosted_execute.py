@@ -133,6 +133,25 @@ class HostedExecutionTests(unittest.TestCase):
         self.assertIn('P08_V020_FAILURE_CODE=P08_V020_HTTP_SITE_LAYOUT', out)
         self.assertNotIn('secret-raw-line-must-not-escape', out)
 
+    def test_reason_copy_fails_closed_for_unpinned_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'p08_v020_http_acceptance.py'
+            path.write_text('untrusted diagnostic script')
+            with self.assertRaisesRegex(ValueError, 'HOSTED_HTTP_DIAGNOSTIC_ORIGIN'):
+                execute.http_reason_only_copy(path)
+
+    def test_failure_reason_allowlist_is_bounded(self):
+        result = SimpleNamespace(ok=False, private_output=(
+            b'P08_V020_FAILED_PHASE=AFTER_SWAP_SIGKILL;EXIT=255\n'
+            b'P08_V020_FAILURE_CODE=R131_REAL_CRASH_NONPRODUCTION_ONLY\n'
+            b'private credential should not appear\n'))
+        stream = StringIO()
+        with patch.object(execute, 'run_trusted_phase', return_value=result), redirect_stdout(stream):
+            with self.assertRaisesRegex(ValueError, 'HOSTED_PHASE_FPM_HTTP'):
+                execute.cmd(['/bin/false'], Path('.'), {}, 'FPM_HTTP', safe_failure=True)
+        self.assertIn('P08_V020_FAILURE_CODE=R131_REAL_CRASH_NONPRODUCTION_ONLY', stream.getvalue())
+        self.assertNotIn('private credential', stream.getvalue())
+
     def test_first_batch_original_identity_is_frozen(self):
         self.assertEqual(execute.FIRST_BATCH_RUN, '50036989243')
         self.assertEqual(execute.FIRST_BATCH_ASSETS, {
