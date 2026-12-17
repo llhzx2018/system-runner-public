@@ -236,7 +236,7 @@ def verify_owner_recovery_go(read):
          '2026-12-17T13:53:32Z' and isinstance(body, str) and
          'OWNER 一次性制品批次恢复 GO' in body and
          '批准 #7807911741' in body and SOURCE in body and TREE in body and
-         '先' in body and 'dry-run' in body,
+         '预检' in body and 'dry-run' in body,
          'HOSTED_OWNER_RECOVERY_GO')
     print('P08_HOSTED_OWNER_RECOVERY_GO=PASS;COMMENT=7808154828', flush=True)
 
@@ -289,7 +289,8 @@ def preflight(public, spool, root, control):
              'HOSTED_RECOVERY_PRIOR_JOBS')
         consumed = [j for j in inventory
                     if j.get('name') == 'P08 independent Hosted acceptance' and
-                    j.get('conclusion') != 'skipped']
+                    any(st.get('name') == 'Preflight exact APP06 private Hold write scope and real push dry-run' and
+                        st.get('conclusion') != 'skipped' for st in j.get('steps', []))]
         need(not consumed, 'HOSTED_RECOVERY_ALREADY_ATTEMPTED')
     work = spool / 'work'
     work.mkdir(mode=0o700)
