@@ -1826,7 +1826,7 @@ class App06HostedProofTests(unittest.TestCase):
 
     def lines(self, q):
         h=q["hosted"]
-        return ["P08_HOSTED_DISPATCH=PASS;RUN="+str(q["run"]),
+        return ["P08_HOSTED_READY_EVENT=PASS;RUN="+str(q["run"]),
                 "P08_HOSTED_SOURCE="+p.APP06_SOURCE, "P08_HOSTED_TREE="+p.APP06_TREE,
                 "P08_HOSTED_ISSUED_RETAINED_FULL=PASS", "P08_HOSTED_STATUS_UNIT=PASS",
                 "P08_HOSTED_EXACT_PR_CI=PASS",
@@ -1883,11 +1883,18 @@ class App06HostedProofTests(unittest.TestCase):
         rows={workflow_path:{"id":321,"path":p.APP06_HOSTED_WORKFLOW},
               path:{"id":q["run"],"repository":{"id":p.RID},"head_repository":{"id":p.RID},
                     "head_sha":h["source"],"head_branch":p.APP06_HOSTED_BRANCH,"workflow_id":321,
-                    "path":p.APP06_HOSTED_WORKFLOW,"event":"workflow_dispatch","run_attempt":1,
+                    "path":p.APP06_HOSTED_WORKFLOW,"event":"pull_request","run_attempt":1,
                     "status":"completed","conclusion":"success","actor":actor,"triggering_actor":actor},
-              path+"/attempts/1/jobs?per_page=100":{"total_count":2,"jobs":[job,{"name":"selftest","conclusion":"skipped"}]},
-              path+"/artifacts?per_page=100":{"total_count":1,"artifacts":[{"id":h["artifact"],
+              path+"/attempts/1/jobs?per_page=100":{"total_count":2,"jobs":[job,{
+                  "name":"selftest","conclusion":"success","run_id":q["run"],
+                  "steps":[{"name":s,"conclusion":"success"} for s in (
+                      "Verify temporary P08 Hosted orchestration without private inputs",
+                      "Upload public-safe receipt")]}]},
+              path+"/artifacts?per_page=100":{"total_count":2,"artifacts":[{"id":h["artifact"],
                   "name":p.APP06_HOSTED_ARTIFACT,"expired":False,"size_in_bytes":2000,
+                  "workflow_run":{"id":q["run"],"head_sha":h["source"]}},{
+                  "id":54321,"name":"public-runner-current-selftest-"+str(q["run"]),
+                  "expired":False,"size_in_bytes":375,
                   "workflow_run":{"id":q["run"],"head_sha":h["source"]}}]},
               "/actions/jobs/"+str(q["job"])+"/logs":self.logs(self.lines(q))}
         def run(data):
@@ -1895,7 +1902,7 @@ class App06HostedProofTests(unittest.TestCase):
                  patch.object(p,"get",side_effect=lambda api,repo,path="",**kw:data[path]):
                 return p.app06_hosted_run_proof(object(),q)
         self.assertEqual(run(rows),{n:{"bytes":123,"sha256":"c"*64} for n in p.APP06_PACKAGES})
-        for key,value in (("head_sha","0"*40),("run_attempt",2),("event","issue_comment"),
+        for key,value in (("head_sha","0"*40),("run_attempt",2),("event","workflow_dispatch"),
                           ("conclusion","failure"),("triggering_actor",{"login":"other","id":1})):
             bad=copy.deepcopy(rows); bad[path][key]=value
             with self.subTest(key=key), self.assertRaises(ValueError): run(bad)
@@ -1905,6 +1912,12 @@ class App06HostedProofTests(unittest.TestCase):
         for key,value in (("expired",True),("id",1),("name","plain"),("workflow_run",{"id":1})):
             bad=copy.deepcopy(rows); bad[path+"/artifacts?per_page=100"]["artifacts"][0][key]=value
             with self.subTest(key=key), self.assertRaises(ValueError): run(bad)
+        for field,bad_value in (("conclusion","skipped"),("run_id",1),("steps",[])):
+            bad=copy.deepcopy(rows); bad[path+"/attempts/1/jobs?per_page=100"]["jobs"][1][field]=bad_value
+            with self.subTest(field=field), self.assertRaises(ValueError): run(bad)
+        for field,bad_value in (("name","unrelated"),("expired",True),("size_in_bytes",0)):
+            bad=copy.deepcopy(rows); bad[path+"/artifacts?per_page=100"]["artifacts"][1][field]=bad_value
+            with self.subTest(field=field), self.assertRaises(ValueError): run(bad)
 
 
 if __name__ == "__main__":

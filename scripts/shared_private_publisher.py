@@ -2027,12 +2027,12 @@ APP06_HOSTED_WORKFLOW = ".github/workflows/runner-selftest-current.yml"
 APP06_HOSTED_ARTIFACT = "app06-v020-hosted-originals-encrypted"
 APP06_HOSTED_RECIPIENT = "scripts/p08-v020-hosted-recipient.json"
 APP06_HOSTED_PINS = {
-    APP06_HOSTED_WORKFLOW: "3eb3c1119442bc5ab42324272d654c13107b7b07",
-    "scripts/p08_v020_hosted_batch.py": "e943584852b5b578a07d830f22b492999301cb49",
-    "scripts/p08_v020_hosted_execute.py": "fb4db84243dd412fd1b36d17b0c63a62701a41bb",
-    "scripts/p08-v020-hosted-batch.json": "914a22ec1592ebd124c3e4e7c765f1e8ffc66672",
-    "tests/test_p08_v020_hosted_batch.py": "d24be5ea79d6bbe6faf6f1f481d823d2cb8dad9e",
-    "tests/test_p08_v020_hosted_execute.py": "42ffc9f041f69ddb439f01242ea3f5475c59dd26",
+    APP06_HOSTED_WORKFLOW: "4b6d23380cdae67c03d0995d84eccfbc12707ffb",
+    "scripts/p08_v020_hosted_batch.py": "78218986bb099291d6c453abe54ba2edf11a873c",
+    "scripts/p08_v020_hosted_execute.py": "531fc58632eb56e1b61a4a40023efaef1f66dd45",
+    "scripts/p08-v020-hosted-batch.json": "7c348f46ce4b3ed069db9cfcbc1f2af63027f485",
+    "tests/test_p08_v020_hosted_batch.py": "c94ff12497195d008c99236a118397c0fb78d990",
+    "tests/test_p08_v020_hosted_execute.py": "0d6402112d44e47b6c46fe1c9e07a41cc4bca6f9",
 }
 APP06_HOSTED_STEPS = frozenset({
     "Checkout reviewed temporary Public control",
@@ -2066,7 +2066,7 @@ def app06_hosted_log_proof(raw, q):
     h = app06_hosted_request(q)
     lines = app06_job_lines(raw)
     required = {
-        "P08_HOSTED_DISPATCH=PASS;RUN=" + str(q["run"]),
+        "P08_HOSTED_READY_EVENT=PASS;RUN=" + str(q["run"]),
         "P08_HOSTED_SOURCE=" + APP06_SOURCE, "P08_HOSTED_TREE=" + APP06_TREE,
         "P08_HOSTED_ISSUED_RETAINED_FULL=PASS", "P08_HOSTED_STATUS_UNIT=PASS",
         "P08_HOSTED_EXACT_PR_CI=PASS",
@@ -2084,7 +2084,7 @@ def app06_hosted_log_proof(raw, q):
          not any(x.startswith(("##[error]", "P08_HOSTED_BLOCKED=", "P08_V020_RESUME_",
                               "P08_V020_STATUS_UNIT_REUSED=", "P08_V020_CONTINUATION_"))
                  for x in lines), "APP06_HOSTED_MACHINE_MARKERS")
-    for prefix in ("P08_HOSTED_DISPATCH=", "P08_HOSTED_SOURCE=", "P08_HOSTED_TREE=",
+    for prefix in ("P08_HOSTED_READY_EVENT=", "P08_HOSTED_SOURCE=", "P08_HOSTED_TREE=",
                    "P08_HOSTED_RECIPIENT=", "P08_HOSTED_HANDOFF=", "P08_HOSTED_CIPHERTEXT="):
         need(sum(x.startswith(prefix) for x in lines) == 1, "APP06_HOSTED_MARKER_AMBIGUOUS")
     originals = {}
@@ -2175,18 +2175,25 @@ def app06_hosted_run_proof(api, q):
          run.get("head_sha") == h["source"] and run.get("head_branch") == APP06_HOSTED_BRANCH and
          run.get("workflow_id") == workflow["id"] and
          run.get("path", "").split("@")[0] == APP06_HOSTED_WORKFLOW and
-         run.get("event") == "workflow_dispatch" and run.get("run_attempt") == 1 and
+         run.get("event") == "pull_request" and run.get("run_attempt") == 1 and
          run.get("status") == "completed" and run.get("conclusion") == "success" and
          owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})),
          "APP06_HOSTED_RUN")
     rows = get(api, REPO, path + "/attempts/1/jobs?per_page=100")
     jobs = rows.get("jobs", [])
-    need(rows.get("total_count") == len(jobs) and 1 <= len(jobs) <= 2,
+    need(rows.get("total_count") == len(jobs) == 2 and
+         {j.get("name") for j in jobs} == {"P08 independent Hosted acceptance", "selftest"},
          "APP06_HOSTED_JOB_INVENTORY")
     executed = [j for j in jobs if j.get("name") == "P08 independent Hosted acceptance"]
-    need(len(executed) == 1 and all(j is executed[0] or
-         (j.get("name") == "selftest" and j.get("conclusion") == "skipped") for j in jobs),
-         "APP06_HOSTED_JOB_INVENTORY")
+    selftest = [j for j in jobs if j.get("name") == "selftest"]
+    need(len(executed) == len(selftest) == 1 and
+         selftest[0].get("conclusion") == "success" and
+         selftest[0].get("run_id") == q["run"] and
+         {"Verify temporary P08 Hosted orchestration without private inputs",
+          "Upload public-safe receipt"} <= {
+             s.get("name") for s in selftest[0].get("steps", [])
+             if s.get("conclusion") == "success"},
+         "APP06_HOSTED_SELFTEST")
     job = executed[0]
     steps = job.get("steps", [])
     status = {s.get("name"): s.get("conclusion") for s in steps}
@@ -2199,11 +2206,19 @@ def app06_hosted_run_proof(api, q):
          "APP06_HOSTED_JOB")
     artifacts = get(api, REPO, path + "/artifacts?per_page=100")
     a = artifacts.get("artifacts", [])
-    need(artifacts.get("total_count") == len(a) == 1 and
-         a[0].get("id") == h["artifact"] and a[0].get("name") == APP06_HOSTED_ARTIFACT and
-         a[0].get("expired") is False and pos(a[0].get("size_in_bytes")) and
-         a[0].get("workflow_run", {}).get("id") == q["run"] and
-         a[0].get("workflow_run", {}).get("head_sha") == h["source"],
+    need(artifacts.get("total_count") == len(a) == 2 and
+         len({v.get("id") for v in a}) == 2 and
+         len({v.get("name") for v in a}) == 2 and
+         all(v.get("expired") is False and pos(v.get("id")) and
+             pos(v.get("size_in_bytes")) and
+             v.get("workflow_run", {}).get("id") == q["run"] and
+             v.get("workflow_run", {}).get("head_sha") == h["source"] for v in a),
+         "APP06_HOSTED_ARTIFACT_INVENTORY")
+    private = [v for v in a if v.get("name") == APP06_HOSTED_ARTIFACT]
+    public = [v for v in a if v.get("name") ==
+              "public-runner-current-selftest-" + str(q["run"])]
+    need(len(private) == len(public) == 1 and private[0].get("id") == h["artifact"] and
+         0 < public[0]["size_in_bytes"] <= 1048576,
          "APP06_HOSTED_ARTIFACT")
     return app06_hosted_log_proof(
         get(api, REPO, "/actions/jobs/" + str(q["job"]) + "/logs", binary=True), q)
