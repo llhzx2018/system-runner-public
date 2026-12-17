@@ -141,6 +141,10 @@ def http_reason_only_copy(http):
     docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
     failure_old = b"        print('P08_V020_FAILURE_OUTPUT_SHA256=' + hashlib.sha256(p.stdout).hexdigest(), flush=True)"
     failure_new = failure_old + b"\n        match = re.search(r'(?:r107-final-owner-update|r107-v020-after-retire)\.spec\.ts:([1-9][0-9]{0,2}):[0-9]{1,3}', raw)\n        if match: print('P08_V020_BROWSER_FAILURE_LINE=' + match.group(1), flush=True)"
+    # The original pinned HTTP harness imports the original pinned adapter.
+    # Only the two candidate constants may change in this derivative.
+    imported = b"import p08_v020_bootstrap_acceptance as inputs"
+    new_import = b"import p08_v020_bootstrap_new_batch as inputs"
     # A completed job journal is not yet an active-release readback. The
     # installed Vue updater already polls for runtime identity before reload.
     # Mirror that exact boundary, while retaining all existing UI/history/secret
@@ -166,13 +170,32 @@ def http_reason_only_copy(http):
     body = body.replace(worker_anchor, worker_checked, 1)
     path.write_text(body)"""
     need(raw.count(old) == 1 and raw.count(docker_old) == 1
-         and raw.count(failure_old) == 1 and raw.count(browser_old) == 1,
+         and raw.count(failure_old) == 1 and raw.count(browser_old) == 1
+         and raw.count(imported) == 1,
          'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
     diagnostic = http.with_name('p08_v020_http_reason_only.py')
     need(not diagnostic.exists() and not diagnostic.is_symlink(), 'HOSTED_HTTP_DIAGNOSTIC_EXISTS')
     write(diagnostic, raw.replace(old, new).replace(docker_old, docker_new)
-          .replace(failure_old, failure_new).replace(browser_old, browser_new))
+          .replace(failure_old, failure_new).replace(browser_old, browser_new)
+          .replace(imported, new_import))
     return diagnostic
+
+def new_batch_adapter_copy(source):
+    """Only derive candidate constants from the exact issued-input adapter."""
+    raw = source.read_bytes()
+    need(hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+         == ADAPTER_BLOB, 'HOSTED_NEW_ADAPTER_ORIGIN')
+    before_sha = b'CANDIDATE = "184a835d7f14a9ace01fb3d1cfe7a8199805d3ca"'
+    before_tree = b'CANDIDATE_TREE = "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d"'
+    need(raw.count(before_sha) == 1 and raw.count(before_tree) == 1,
+         'HOSTED_NEW_ADAPTER_SCOPE')
+    derived = source.with_name('p08_v020_bootstrap_new_batch.py')
+    need(not derived.exists() and not derived.is_symlink(),
+         'HOSTED_NEW_ADAPTER_EXISTS')
+    write(derived, raw.replace(before_sha, ('CANDIDATE = "' + SOURCE + '"').encode())
+          .replace(before_tree, ('CANDIDATE_TREE = "' + TREE + '"').encode()))
+    return derived
+
 
 def git(folder, env, *args):
     return cmd(['/usr/bin/git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
@@ -449,12 +472,13 @@ def acceptance(public, spool, root, control):
     need(git(root, env, 'rev-parse', 'HEAD^{tree}') == TREE, 'HOSTED_SOURCE_TREE')
     for rel, digest in PINS.items():
         pin_file(control, rel, digest, env)
+    candidate_adapter = new_batch_adapter_copy(control / ADAPTER)
     builder = pin_file(root, BOOTSTRAP, BOOTSTRAP_BLOB, env)
     issued = work / 'VF_AdOps_V0.1.19_FULL.zip'
     need(not (spool / 'originals').exists() and not (work / 'package-receipt.json').exists(),
          'HOSTED_SINGLE_BUILD')
     py = [sys.executable, '-I', '-B']
-    adapter = control / ADAPTER
+    adapter = candidate_adapter
     http = control / HTTP
     cmd(py + [adapter, 'prepare', '--root', root, '--work', work, '--full', issued],
         root, env, 'PREPARE', 300, [b'P08_V020_RUNTIME_INPUT=PASS'])
@@ -531,6 +555,10 @@ def acceptance(public, spool, root, control):
         need(reason_reader.parent == http.parent and reason_reader.name == 'p08_v020_http_reason_only.py',
              'HOSTED_HTTP_DIAGNOSTIC_CLEANUP_SCOPE')
         reason_reader.unlink()
+        need(candidate_adapter.name == 'p08_v020_bootstrap_new_batch.py'
+             and candidate_adapter.parent == http.parent,
+             'HOSTED_NEW_ADAPTER_CLEANUP_SCOPE')
+        candidate_adapter.unlink()
     need(package_ledger(work) == ledger and package_ledger(spool / 'originals') == ledger,
          'HOSTED_ORIGINAL_DRIFT')
     exact_checkout(root, SOURCE, env)
