@@ -162,6 +162,8 @@ jobs:
           retention-days: 14
 
   p08-hosted-batch:
+    # APP06 v0.1.20: approved independent one-shot recovery #7809560830.
+    # Only an exact non-Draft Owner synchronize event may reach preflight.
     name: P08 independent Hosted acceptance
     needs: selftest
     if: >-
