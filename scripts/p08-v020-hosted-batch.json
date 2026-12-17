@@ -1,0 +1,19 @@
+{
+  "schema": "vf-ephemeral-lane-spec/v1",
+  "lane_id": "p08-v020-hosted-batch",
+  "project_id": "P08",
+  "repository": "llhzx2018/app-adops",
+  "target_version": "0.1.20",
+  "target_sha": "184a835d7f14a9ace01fb3d1cfe7a8199805d3ca",
+  "target_tree": "56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d",
+  "source_versions": [
+    "0.1.19"
+  ],
+  "extra": {
+    "BATCH_POLICY": "INDEPENDENT_HOSTED_FIRST_ATTEMPT",
+    "EVENT": "workflow_dispatch",
+    "CONTROL_BRANCH": "p08-v020-hosted-batch",
+    "RETIRED_BUILD_RUN": 49520393334,
+    "RETIRED_CONTINUATION_RUN": 49523409340
+  }
+}
