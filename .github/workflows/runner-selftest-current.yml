@@ -124,6 +124,14 @@ jobs:
           python3 -B -m unittest discover -s tests -p 'test_p08_v020_hosted_execute.py' -v
           python3 -B -m unittest discover -s tests -p 'test_p08_v020_direct_hold.py' -v
 
+      - name: Verify only APP06 browser0 post-Worker diagnostics without private inputs
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 5083 && github.head_ref == 'p08-v020-browser0-focused-20261217'
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_p08_v020_hosted_execute.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_p08_v020_hosted_batch.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_p08_v020_direct_hold.py' -v
+
       - name: Build public-safe receipt
         shell: bash
         run: |
