@@ -121,16 +121,21 @@ def cmd(argv, cwd, env, phase, timeout=120, markers=(), safe_failure=False):
 
 
 def http_reason_only_copy(http):
-    """Read the pinned test verbatim, changing only a bounded failure-code extractor."""
+    """Copy exact pinned test with bounded error code recognition and PID1 init only."""
     raw = http.read_bytes()
     digest = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
     need(digest == PINS[HTTP], 'HOSTED_HTTP_DIAGNOSTIC_ORIGIN')
     old = rb"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
     new = rb"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
-    need(raw.count(old) == 1, 'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
+    # Docker's namespaced PID 1 is special. Keep the original real
+    # SIGKILL/rollback assertions, but run the PHP CLI as a child of Docker init.
+    docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
+    docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
+    need(raw.count(old) == 1 and raw.count(docker_old) == 1,
+         'HOSTED_HTTP_DIAGNOSTIC_SCOPE')
     diagnostic = http.with_name('p08_v020_http_reason_only.py')
     need(not diagnostic.exists() and not diagnostic.is_symlink(), 'HOSTED_HTTP_DIAGNOSTIC_EXISTS')
-    write(diagnostic, raw.replace(old, new))
+    write(diagnostic, raw.replace(old, new).replace(docker_old, docker_new))
     return diagnostic
 
 def git(folder, env, *args):

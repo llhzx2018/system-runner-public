@@ -152,6 +152,22 @@ class HostedExecutionTests(unittest.TestCase):
         self.assertIn('P08_V020_FAILURE_CODE=R131_REAL_CRASH_NONPRODUCTION_ONLY', stream.getvalue())
         self.assertNotIn('private credential', stream.getvalue())
 
+    def test_exact_pinned_test_copy_only_adds_docker_init_and_safe_error_codes(self):
+        old = (b"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
+        new = (b"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
+        docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
+        docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
+        src = old + b'\n' + docker_old + b'\n# unrelated checks remain exact\n'
+        digest = hashlib.sha1(b'blob ' + str(len(src)).encode() + b'\0' + src).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'p08_v020_http_acceptance.py'
+            path.write_bytes(src)
+            with patch.dict(execute.PINS, {execute.HTTP: digest}):
+                derived = execute.http_reason_only_copy(path)
+            self.assertEqual(derived.read_bytes(),
+                             new + b'\n' + docker_new + b'\n# unrelated checks remain exact\n')
+            self.assertEqual(path.read_bytes(), src)
+
     def test_first_batch_original_identity_is_frozen(self):
         self.assertEqual(execute.FIRST_BATCH_RUN, '50036989243')
         self.assertEqual(execute.FIRST_BATCH_ASSETS, {
