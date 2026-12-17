@@ -1813,5 +1813,98 @@ class App06HoldTests(unittest.TestCase):
                     p.app06_hold_write(object(),q,root)
                 authority.assert_not_called()
 
+
+class App06HostedProofTests(unittest.TestCase):
+    def request(self):
+        return {"action":"preserve", "project":"APP06", "version":"0.1.20",
+                "source":p.APP06_SOURCE, "tree":p.APP06_TREE, "owning":p.APP06_OWNING,
+                "gov":"a"*40, "control":"b"*40, "run":98765, "job":76543,
+                "stage":"c"*40, "bytes":1000, "sha256":"d"*64,
+                "hosted":{"batch":p.APP06_HOSTED_BRANCH, "source":"e"*40, "tree":"f"*40,
+                          "artifact":12345, "cipher_bytes":1600, "cipher_sha256":"a"*64,
+                          "recipient_sha256":"b"*64}}
+
+    def lines(self, q):
+        h=q["hosted"]
+        return ["P08_HOSTED_DISPATCH=PASS;RUN="+str(q["run"]),
+                "P08_HOSTED_SOURCE="+p.APP06_SOURCE, "P08_HOSTED_TREE="+p.APP06_TREE,
+                "P08_HOSTED_ISSUED_RETAINED_FULL=PASS", "P08_HOSTED_STATUS_UNIT=PASS",
+                "P08_V020_FPM_HTTP_THREE_DB_AND_RECOVERY=PASS", "P08_V020_HTTP_TASK_SYNC=PASS",
+                "P08_HOSTED_RUNTIME_CLEANUP=PASS", "P08_HOSTED_PRIVATE_CLEANUP=PASS",
+                "P08_HOSTED_RECIPIENT=PASS;SHA256="+h["recipient_sha256"],
+                "P08_HOSTED_HANDOFF=PASS;RUN="+str(q["run"])+";BYTES="+str(q["bytes"])+";SHA256="+q["sha256"],
+                "P08_HOSTED_CIPHERTEXT=PASS;BYTES="+str(h["cipher_bytes"])+";SHA256="+h["cipher_sha256"]] + [
+                "P08_V020_"+engine+"_"+mode+"=PASS" for engine in ("SQLITE","MYSQL","MARIADB")
+                for mode in ("NORMAL","FAULT","KILL")] + [
+                "P08_HOSTED_ORIGINAL=PASS;NAME="+name+";BYTES=123;SHA256="+"c"*64
+                for name in sorted(p.APP06_PACKAGES)]
+
+    def logs(self, lines):
+        return "".join("2026-12-17T00:00:00.000Z "+x+"\n" for x in lines).encode()
+
+    def test_new_request_and_retired_native_refusal(self):
+        q=self.request()
+        self.assertEqual(parse(q),q)
+        for change in ({"batch":"other"}, {"source":"bad"}, {"artifact":True},
+                       {"cipher_bytes":q["bytes"]}, {"cipher_sha256":q["sha256"]},
+                       {"recipient_sha256":"bad"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                parse(dict(q,hosted=dict(q["hosted"],**change)))
+        with self.assertRaises(ValueError):
+            parse(dict(q,run=p.APP06_BUILD_RUN))
+        old={k:v for k,v in q.items() if k!="hosted"}
+        self.assertEqual(parse(old),old) # historical syntax retained, no new authority
+        with self.assertRaisesRegex(ValueError,"APP06_RETIRED_BATCH_NOT_ELIGIBLE"):
+            p.app06_authority(object(),old)
+
+    def test_complete_new_log_proof_and_all_missing_markers(self):
+        q=self.request(); lines=self.lines(q)
+        self.assertEqual(p.app06_hosted_log_proof(self.logs(lines),q),
+                         {n:{"bytes":123,"sha256":"c"*64} for n in p.APP06_PACKAGES})
+        for i in range(len(lines)):
+            with self.subTest(marker=lines[i]), self.assertRaises(ValueError):
+                p.app06_hosted_log_proof(self.logs(lines[:i]+lines[i+1:]),q)
+            with self.subTest(duplicate=lines[i]), self.assertRaises(ValueError):
+                p.app06_hosted_log_proof(self.logs(lines+[lines[i]]),q)
+        for extra in ("##[error]failure","P08_V020_STATUS_UNIT_REUSED=PASS;RUN=1",
+                      "P08_HOSTED_HANDOFF=UNQUALIFIED","P08_HOSTED_SOURCE="+"0"*40):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                p.app06_hosted_log_proof(self.logs(lines+[extra]),q)
+
+    def test_live_run_job_artifact_identity_and_negative_cases(self):
+        import copy
+        q=self.request(); h=q["hosted"]; actor={"login":p.OWNER,"id":p.OID}
+        path="/actions/runs/"+str(q["run"])
+        workflow_path="/actions/workflows/runner-selftest-current.yml"
+        job={"name":"P08 independent Hosted acceptance","id":q["job"],"run_id":q["run"],
+             "conclusion":"success","runner_name":"GitHub Actions 1","labels":["ubuntu-24.04"],
+             "steps":[{"name":x,"conclusion":"success"} for x in sorted(p.APP06_HOSTED_STEPS)]}
+        rows={workflow_path:{"id":321,"path":p.APP06_HOSTED_WORKFLOW},
+              path:{"id":q["run"],"repository":{"id":p.RID},"head_repository":{"id":p.RID},
+                    "head_sha":h["source"],"head_branch":p.APP06_HOSTED_BRANCH,"workflow_id":321,
+                    "path":p.APP06_HOSTED_WORKFLOW,"event":"workflow_dispatch","run_attempt":1,
+                    "status":"completed","conclusion":"success","actor":actor,"triggering_actor":actor},
+              path+"/attempts/1/jobs?per_page=100":{"total_count":2,"jobs":[job,{"name":"selftest","conclusion":"skipped"}]},
+              path+"/artifacts?per_page=100":{"total_count":1,"artifacts":[{"id":h["artifact"],
+                  "name":p.APP06_HOSTED_ARTIFACT,"expired":False,"size_in_bytes":2000,
+                  "workflow_run":{"id":q["run"],"head_sha":h["source"]}}]},
+              "/actions/jobs/"+str(q["job"])+"/logs":self.logs(self.lines(q))}
+        def run(data):
+            with patch.object(p,"app06_hosted_control_proof"), \
+                 patch.object(p,"get",side_effect=lambda api,repo,path="",**kw:data[path]):
+                return p.app06_hosted_run_proof(object(),q)
+        self.assertEqual(run(rows),{n:{"bytes":123,"sha256":"c"*64} for n in p.APP06_PACKAGES})
+        for key,value in (("head_sha","0"*40),("run_attempt",2),("event","issue_comment"),
+                          ("conclusion","failure"),("triggering_actor",{"login":"other","id":1})):
+            bad=copy.deepcopy(rows); bad[path][key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError): run(bad)
+        for key,value in (("runner_name",""),("labels",["self-hosted"]),("id",1),("steps",job["steps"][:-1])):
+            bad=copy.deepcopy(rows); bad[path+"/attempts/1/jobs?per_page=100"]["jobs"][0][key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError): run(bad)
+        for key,value in (("expired",True),("id",1),("name","plain"),("workflow_run",{"id":1})):
+            bad=copy.deepcopy(rows); bad[path+"/artifacts?per_page=100"]["artifacts"][0][key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError): run(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
