@@ -1,0 +1,484 @@
+"""One-off APP06 Hosted orchestration; existing product controls stay private.
+
+Public code contains only execution wiring and fixed identity metadata. It does
+not grant release, write to a private repository, or use an old product cache.
+"""
+from __future__ import annotations
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+
+from p08_v020_hosted_batch import (
+    ADAPTER, ADAPTER_BLOB, BRANCH, CONTROL, OWNER, OWNER_ID, PACKAGES,
+    PRODUCT, PRODUCT_ID, REPO, REPO_ID, REQUIRED, SOURCE, TREE, WORKFLOW,
+    consume_retained_full, dispatch_identity, need, package_ledger,
+    qualified_receipt, unique_object,
+)
+from shared_test_execution import run_trusted_phase
+
+PUBLIC_BASE = '00e1777a8c7440c5510fc6361017f5d7ac195587'
+HOLD = '5f292b7b8661c11ece9f12ef113d5cc021d954ed'
+HOLD_TREE = '56583a215b4c2eb5dc87e916c4fb956516e8fc99'
+HTTP = '.github/checks/p08_v020_http_acceptance.py'
+FPM = '.github/checks/p08_v020_fpm.py'
+PINS = {ADAPTER: ADAPTER_BLOB, HTTP: '3e5ce89c6ce199668c3242c5a25a00c8f0a92afc',
+        FPM: '060277091a294dc2714d1ed2ae1124c134f53b93'}
+BOOTSTRAP = 'scripts/build_v019_bootstrap.py'
+BOOTSTRAP_BLOB = '17660f903f30bdecefa440d646d10fdda23bb19d'
+RECIPIENT = 'scripts/p08-v020-hosted-recipient.json'
+ARTIFACT = 'app06-v020-hosted-originals-encrypted'
+NODE_SHA = '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb'
+COMPOSER_SHA = '04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec'
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def json_get(token, repo, path):
+    need(repo in (REPO, PRODUCT) and isinstance(path, str) and
+         (not path or path.startswith('/')) and '://' not in path and '\\' not in path,
+         'HOSTED_API_SCOPE')
+    # All callers use fixed paths or already validated numeric run IDs/40-hex SHA.
+    req = urllib.request.Request('https://api.github.com/repos/' + repo + path,
+        headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
+                 'User-Agent': 'VF-P08-hosted-fixed-control'})
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=90) as response:
+        need(response.status == 200, 'HOSTED_API_STATUS')
+        raw = response.read(2 * 1024 * 1024 + 1)
+        need(len(raw) <= 2 * 1024 * 1024, 'HOSTED_API_SIZE')
+        return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def ident(row, repo, rid, private):
+    return (row.get('id') == int(rid) and row.get('full_name') == repo and
+            row.get('private') is private and row.get('default_branch') == 'main')
+
+
+def actor(row):
+    return row.get('login') == OWNER and row.get('id') == int(OWNER_ID)
+
+
+def safe_env(home):
+    return {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(home),
+            'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'TMPDIR': str(home),
+            'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+            'GIT_TERMINAL_PROMPT': '0', 'PYTHONDONTWRITEBYTECODE': '1'}
+
+
+def private_dir(path):
+    path = Path(path)
+    st = path.lstat()
+    need(path.is_absolute() and path.resolve(strict=True) == path and
+         stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and
+         stat.S_IMODE(st.st_mode) == 0o700, 'HOSTED_PRIVATE_DIRECTORY')
+    return path
+
+
+def write(path, raw):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def cmd(argv, cwd, env, phase, timeout=120, markers=()):
+    result = run_trusted_phase(list(map(str, argv)), cwd=cwd, env=env,
+                               phase=phase, timeout=timeout)
+    need(result.ok and set(markers) <= set(result.private_output.splitlines()),
+         'HOSTED_PHASE_' + phase)
+    return result.private_output
+
+
+def git(folder, env, *args):
+    return cmd(['/usr/bin/git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+                '-C', folder, *args], folder, env, 'GIT', 120).decode().strip()
+
+
+def paths():
+    env = os.environ
+    rid = env.get('GITHUB_RUN_ID', '')
+    need(re.fullmatch(r'[1-9][0-9]*', rid) is not None and os.geteuid() != 0, 'HOSTED_RUN_ID')
+    public = Path(env['GITHUB_WORKSPACE']).resolve(strict=True)
+    temp = Path(env['RUNNER_TEMP']).resolve(strict=True)
+    need(public.is_dir() and temp.is_dir() and public != temp and not temp.is_relative_to(public),
+         'HOSTED_TEMP_SCOPE')
+    return public, temp / ('vf-p08-hosted-' + rid), public / 'transient-p08-source', public / 'transient-p08-control'
+
+
+def verify_dispatch(public, home):
+    e = os.environ
+    head = git(public, safe_env(home), 'rev-parse', 'HEAD')
+    rid = dispatch_identity(e, head=head, workflow_path=WORKFLOW)
+    return rid, head
+
+
+def verify_recipient(public, spool):
+    # The certificate alone is public; do not put any private key in Git or logs.
+    path = public / RECIPIENT
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192,
+         'HOSTED_RECIPIENT_NOT_PROVISIONED')
+    row = json.loads(path.read_bytes(), object_pairs_hook=unique_object)
+    need(set(row) == {'schema', 'project', 'sha256', 'der'} and
+         row['schema'] == 'vf.cms-recipient/v1' and row['project'] == 'APP06' and
+         re.fullmatch(r'[0-9a-f]{64}', row['sha256']) is not None,
+         'HOSTED_RECIPIENT_SCOPE')
+    der = base64.b64decode(row['der'], validate=True)
+    need(0 < len(der) <= 4096 and hashlib.sha256(der).hexdigest() == row['sha256'],
+         'HOSTED_RECIPIENT_BYTES')
+    write(spool / 'recipient.der', der)
+    env = safe_env(spool)
+    cmd(['/usr/bin/openssl', 'x509', '-inform', 'DER', '-in', spool / 'recipient.der',
+         '-out', spool / 'recipient.pem'], spool, env, 'RECIPIENT_CERT')
+    cmd(['/usr/bin/openssl', 'x509', '-in', spool / 'recipient.pem', '-checkend',
+         '10800', '-noout'], spool, env, 'RECIPIENT_EXPIRY')
+    print('P08_HOSTED_RECIPIENT=PASS;SHA256=' + row['sha256'], flush=True)
+
+
+def preflight(public, spool, root, control):
+    need(not any(os.path.lexists(p) for p in (spool, root, control)), 'HOSTED_EXISTING_WORK')
+    spool.mkdir(mode=0o700)
+    private_dir(spool)
+    rid, head = verify_dispatch(public, spool)
+    verify_recipient(public, spool)  # before any private input or build
+    token = os.environ.pop('VF_PUBLIC_READ', '')
+    need(bool(token), 'HOSTED_PUBLIC_READ')
+    read = lambda path: json_get(token, REPO, path)
+    need(ident(read(''), REPO, REPO_ID, False), 'HOSTED_PUBLIC_REPO')
+    need(read('/git/ref/heads/main').get('object', {}).get('sha') == PUBLIC_BASE,
+         'HOSTED_PUBLIC_MAIN_DRIFT')
+    pr = read('/pulls/5082')
+    need(pr.get('state') == 'open' and actor(pr.get('user', {})) and
+         pr.get('head', {}).get('ref') == BRANCH and pr['head'].get('sha') == head and
+         pr.get('base', {}).get('ref') == 'main' and
+         all(pr.get(side, {}).get('repo', {}).get('id') == int(REPO_ID) for side in ('head', 'base')),
+         'HOSTED_PUBLIC_PR')
+    run = read('/actions/runs/' + rid)
+    need(run.get('id') == int(rid) and run.get('head_sha') == head and
+         run.get('event') == 'workflow_dispatch' and run.get('run_attempt') == 1 and
+         run.get('head_branch') == BRANCH and actor(run.get('actor', {})) and
+         actor(run.get('triggering_actor', {})) and run.get('path', '').split('@')[0] == WORKFLOW,
+         'HOSTED_LIVE_RUN')
+    rows = read('/actions/workflows/shared-test-on-demand.yml/runs?branch=' + BRANCH +
+                '&event=workflow_dispatch&per_page=100')
+    need(rows.get('total_count') == len(rows.get('workflow_runs', [])) == 1 and
+         rows['workflow_runs'][0].get('id') == int(rid), 'HOSTED_SINGLE_DISPATCH')
+    work = spool / 'work'
+    work.mkdir(mode=0o700)
+    print('P08_HOSTED_DISPATCH=PASS;RUN=' + rid, flush=True)
+
+
+def exact_checkout(folder, expected, env):
+    need(folder.is_dir() and not folder.is_symlink() and folder.resolve() == folder,
+         'HOSTED_CHECKOUT_DIRECTORY')
+    need(git(folder, env, 'rev-parse', 'HEAD') == expected and
+         not git(folder, env, 'status', '--porcelain') and
+         git(folder, env, 'remote', 'get-url', 'origin').removesuffix('.git') ==
+         'https://github.com/' + PRODUCT, 'HOSTED_CHECKOUT_IDENTITY')
+    config = git(folder, env, 'config', '--local', '--list').lower()
+    need('extraheader' not in config and 'credential.helper' not in config,
+         'HOSTED_PERSISTED_AUTH')
+
+
+def input_phase(public, spool, root, control):
+    private_dir(spool)
+    work = private_dir(spool / 'work')
+    env = safe_env(work)
+    token = os.environ.pop('VF_PRIVATE_READ_TOKEN', '')
+    need(bool(token), 'HOSTED_PRIVATE_READ')
+    read = lambda repo, path: json_get(token, repo, path)
+    need(ident(read(PRODUCT, ''), PRODUCT, PRODUCT_ID, True), 'HOSTED_PRODUCT_REPO')
+    pr = read(PRODUCT, '/pulls/256')
+    need(pr.get('state') == 'open' and actor(pr.get('user', {})) and
+         pr.get('head', {}).get('sha') == SOURCE and pr.get('base', {}).get('ref') == 'main' and
+         all(pr.get(side, {}).get('repo', {}).get('id') == PRODUCT_ID for side in ('head', 'base')),
+         'HOSTED_PRODUCT_PR')
+    need(read(PRODUCT, '/git/ref/heads/main').get('object', {}).get('sha') == CONTROL,
+         'HOSTED_PRODUCT_MAIN_DRIFT')
+    need(read(PRODUCT, '/git/commits/' + SOURCE).get('tree', {}).get('sha') == TREE,
+         'HOSTED_PRODUCT_TREE')
+    need(read(PRODUCT, '/git/ref/heads/private-hold/app06-v0.1.20').get('object', {}).get('sha') == SOURCE,
+         'HOSTED_HOLD_RESERVATION')
+    historical = read(PRODUCT, '/git/commits/' + HOLD)
+    need(historical.get('sha') == HOLD and historical.get('tree', {}).get('sha') == HOLD_TREE,
+         'HOSTED_ISSUED_HOLD')
+    exact_checkout(root, SOURCE, env)
+    exact_checkout(control, CONTROL, env)
+    need(git(root, env, 'rev-parse', 'HEAD^{tree}') == TREE and
+         (root / 'VERSION').read_bytes() == b'0.1.20\n', 'HOSTED_FROZEN_SOURCE')
+    # Same existing registered credential, fixed same-repo GET-only Git fetch.
+    # Credential is in child environment only, not argv, disk, or output.
+    auth = base64.b64encode(('x-access-token:' + token).encode()).decode()
+    fetch_env = dict(env, GIT_CONFIG_COUNT='1',
+                     GIT_CONFIG_KEY_0='http.https://github.com/.extraheader',
+                     GIT_CONFIG_VALUE_0='AUTHORIZATION: basic ' + auth)
+    subprocess.run(['/usr/bin/git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+                    '-c', 'protocol.file.allow=never', '-c', 'protocol.ext.allow=never',
+                    '-C', str(root), 'fetch', '--no-tags', 'origin', HOLD + ':refs/vf/issued-full'],
+                   env=fetch_env, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=300)
+    del fetch_env, auth
+    consume_retained_full(root, control, work, read)
+    token = ''
+    print('P08_HOSTED_SOURCE=' + SOURCE, flush=True)
+    print('P08_HOSTED_TREE=' + TREE, flush=True)
+    print('P08_HOSTED_ISSUED_RETAINED_FULL=PASS', flush=True)
+
+
+def pin_file(folder, rel, digest, env):
+    path = folder / rel
+    need(path.is_file() and not path.is_symlink() and path.resolve() == path,
+         'HOSTED_CONTROL_FILE')
+    raw = path.read_bytes()
+    need(hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() == digest
+         and git(folder, env, 'rev-parse', 'HEAD:' + rel) == digest, 'HOSTED_CONTROL_BLOB')
+    return path
+
+
+def runtime_env(work, rid):
+    env = safe_env(work)
+    env.update(CI='true', GITHUB_ACTIONS='true', GITHUB_RUN_ID=rid,
+               RUNNER_TEMP=str(work), P08_ISOLATED_INSTALL_TEST='YES',
+               PLAYWRIGHT_BROWSERS_PATH=str(work / 'browsers'),
+               npm_config_cache=str(work / 'npm-cache'), PNPM_HOME=str(work / 'pnpm-home'))
+    return env
+
+
+def copy_pair(work, retained):
+    ledger = package_ledger(work)
+    retained.mkdir(mode=0o700)
+    for name in PACKAGES + ('package-receipt.json',):
+        write(retained / name, (work / name).read_bytes())
+    need(package_ledger(retained) == ledger, 'HOSTED_SPOOL_READBACK')
+    for name in sorted(ledger):
+        v = ledger[name]
+        print('P08_HOSTED_ORIGINAL=PASS;NAME=' + name + ';BYTES=' + str(v['bytes']) +
+              ';SHA256=' + v['sha256'], flush=True)
+    return ledger
+
+
+def acceptance(public, spool, root, control):
+    work = private_dir(spool / 'work')
+    rid = os.environ['GITHUB_RUN_ID']
+    env = runtime_env(work, rid)
+    need(not any(os.environ.get(k) for k in ('VF_PRIVATE_READ_TOKEN', 'VF_REPO_TOKEN',
+             'VF_PUBLIC_READ', 'GH_TOKEN', 'GITHUB_TOKEN')), 'HOSTED_ACCEPTANCE_CREDENTIAL')
+    exact_checkout(root, SOURCE, env)
+    exact_checkout(control, CONTROL, env)
+    need(git(root, env, 'rev-parse', 'HEAD^{tree}') == TREE, 'HOSTED_SOURCE_TREE')
+    for rel, digest in PINS.items():
+        pin_file(control, rel, digest, env)
+    builder = pin_file(root, BOOTSTRAP, BOOTSTRAP_BLOB, env)
+    issued = work / 'VF_AdOps_V0.1.19_FULL.zip'
+    need(not (spool / 'originals').exists() and not (work / 'package-receipt.json').exists(),
+         'HOSTED_SINGLE_BUILD')
+    py = [sys.executable, '-I', '-B']
+    adapter = control / ADAPTER
+    http = control / HTTP
+    cmd(py + [adapter, 'prepare', '--root', root, '--work', work, '--full', issued],
+        root, env, 'PREPARE', 300, [b'P08_V020_RUNTIME_INPUT=PASS'])
+    cmd(py + [builder, '--root', root, '--issued-full', issued, '--output', work / 'bootstrap',
+              '--source', SOURCE, '--tree', TREE], root, env, 'BOOTSTRAP', 120)
+    runtime = work / 'candidate-runtime'
+    # The existing private harness prepares its exact PHP 8.5.13 isolated FPM/CLI
+    # runtime. All subsequent Composer commands use that same verified wrapper.
+    tools = work / 'tools'
+    tools.mkdir(mode=0o700)
+    def download(url, path, digest):
+        cmd(['/usr/bin/curl', '--proto', '=https', '--tlsv1.2', '--fail', '--silent',
+             '--show-error', '--connect-timeout', '45', '--max-time', '240',
+             '--output', path, url], work, env, 'TOOL_DOWNLOAD', 255)
+        need(hashlib.sha256(path.read_bytes()).hexdigest() == digest, 'HOSTED_TOOL_DIGEST')
+    node = tools / 'node.tar.xz'
+    composer = tools / 'composer.phar'
+    download('https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz', node, NODE_SHA)
+    download('https://getcomposer.org/download/2.11.3/composer.phar', composer, COMPOSER_SHA)
+    with tarfile.open(node, 'r:xz') as archive:
+        archive.extractall(tools, filter='data')
+    nodebin = tools / 'node-v24.22.3-linux-x64/bin'
+    prefix = tools / 'pnpm'
+    prefix.mkdir(mode=0o700)
+    env['PATH'] = str(nodebin) + ':' + env['PATH']
+    cmd([nodebin / 'npm', 'install', '--prefix', prefix, '--ignore-scripts',
+         '--no-fund', '--no-audit', 'pnpm@11.29.0'], work, env, 'PNPM_TOOL', 240)
+    pnpm = prefix / 'node_modules/.bin/pnpm'
+    env['PATH'] = str(pnpm.parent) + ':' + env['PATH']
+    need(cmd([nodebin / 'node', '--version'], work, env, 'NODE_VERSION').strip() == b'v24.22.3'
+         and cmd([pnpm, '--version'], work, env, 'PNPM_VERSION').strip() == b'11.29.0',
+         'HOSTED_TOOL_VERSION')
+    # Use existing runtime probe to prepare the FPM/CLI pair, not a fake host PHP.
+    cmd(py + [http, '--root', root, '--work', work, '--issued', issued, '--pnpm', pnpm,
+              '--runtime-probe'], root, env, 'FPM_PROBE', 1500,
+        [b'P08_V020_ISOLATED_RUNTIME_PROBE=PASS'])
+    php = work / 'php'
+    need(re.search(rb'(?m)^Composer version 2\.11\.3(?:\s|$)',
+         cmd([php, composer, '--no-plugins', '--no-scripts', '--no-ansi', '--version'],
+             runtime, env, 'COMPOSER_VERSION')) is not None, 'HOSTED_COMPOSER_VERSION')
+    cmd([php, composer, 'install', '--no-dev', '--no-scripts', '--no-plugins',
+         '--prefer-dist', '--no-interaction', '--no-progress'], runtime, env, 'COMPOSER', 600)
+    cmd([php, composer, 'check-platform-reqs', '--no-dev'], runtime, env, 'PLATFORM', 90)
+    cmd([pnpm, 'install', '--frozen-lockfile'], runtime, env, 'PNPM_LOCKED', 600)
+    cmd([pnpm, 'exec', 'vitest', 'run', 'tests/js/future-update-check-feedback.test.ts'],
+        runtime, env, 'STATUS_UNIT', 180)
+    print('P08_HOSTED_STATUS_UNIT=PASS', flush=True)
+    cmd([pnpm, 'run', 'build'], runtime, env, 'VITE', 300)
+    cmd(py + [adapter, 'package', '--work', work], runtime, env, 'PACKAGE', 600,
+        [b'P08_V020_PACKAGES=BUILT_NOT_ACCEPTED'])
+    ledger = copy_pair(work, spool / 'originals')
+    cmd([pnpm, 'exec', 'playwright', 'install', '--only-shell', 'chromium'],
+        runtime, env, 'BROWSER', 600)
+    # Real three-engine HTTP, rollback and independent kill/recovery fixture.
+    raw = cmd(py + [http, '--root', root, '--work', work, '--issued', issued,
+                    '--pnpm', pnpm], root, env, 'FPM_HTTP', 4200,
+              [x.encode() for x in REQUIRED])
+    need(package_ledger(work) == ledger and package_ledger(spool / 'originals') == ledger,
+         'HOSTED_ORIGINAL_DRIFT')
+    exact_checkout(root, SOURCE, env)
+    exact_checkout(control, CONTROL, env)
+    for line in sorted(REQUIRED):
+        need(line.encode() in raw.splitlines(), 'HOSTED_REQUIRED_MARKER')
+        print(line, flush=True)
+    write(spool / 'accepted.json', json.dumps({'run': rid, 'markers': sorted(REQUIRED),
+          'assets': ledger}, sort_keys=True).encode())
+
+
+def runtime_cleanup(public, spool, root, control):
+    if not spool.is_dir():
+        return
+    private_dir(spool)
+    rid = os.environ['GITHUB_RUN_ID']
+    env = safe_env(spool)
+    tag = 'vf-p08-v020-fpm:' + rid
+    docker = '/usr/bin/docker'
+    # Only the run's own labelled resources, never unrelated host containers.
+    for label in ('vf.p08.v020=' + rid, 'vf.p08.v020.db=' + rid):
+        rows = cmd([docker, 'ps', '-aq', '--filter', 'label=' + label],
+                   spool, env, 'CLEANUP_LIST', 30).decode().split()
+        for cid in rows:
+            need(re.fullmatch(r'[0-9a-f]{12,64}', cid) is not None, 'HOSTED_DOCKER_ID')
+            cmd([docker, 'rm', '-f', cid], spool, env, 'CLEANUP_CONTAINER', 60)
+        need(not cmd([docker, 'ps', '-aq', '--filter', 'label=' + label],
+                     spool, env, 'CLEANUP_VERIFY', 30).strip(), 'HOSTED_CONTAINER_RESIDUE')
+    result = subprocess.run([docker, 'image', 'inspect', tag], env=env,
+                            capture_output=True, timeout=30)
+    if result.returncode == 0:
+        rows = json.loads(result.stdout)
+        need(len(rows) == 1 and (rows[0].get('Config', {}).get('Labels') or {}).get('vf.p08.v020.runtime') == rid,
+             'HOSTED_IMAGE_OWNER')
+        cmd([docker, 'image', 'rm', tag], spool, env, 'CLEANUP_IMAGE', 60)
+    # The fixed ports must be free after the isolated HTTP and database fixtures.
+    for port in (18497, 19097, 3306):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(('127.0.0.1', port))
+    for path in (spool / 'work', root, control):
+        if os.path.lexists(path):
+            need(path.is_dir() and not path.is_symlink() and path.resolve() == path,
+                 'HOSTED_CLEANUP_SCOPE')
+            shutil.rmtree(path)
+        need(not os.path.lexists(path), 'HOSTED_CLEANUP_RESIDUE')
+    write(spool / 'cleanup.ok', rid.encode())
+    print('P08_HOSTED_RUNTIME_CLEANUP=PASS', flush=True)
+
+
+def seal(public, spool):
+    if not (spool / 'originals').is_dir():
+        return
+    private_dir(spool)
+    retained = private_dir(spool / 'originals')
+    ledger = package_ledger(retained)
+    rid = os.environ['GITHUB_RUN_ID']
+    qualified = False
+    marker = spool / 'accepted.json'
+    if marker.is_file() and (spool / 'cleanup.ok').is_file():
+        receipt = json.loads(marker.read_bytes(), object_pairs_hook=unique_object)
+        need(receipt.get('run') == rid and receipt.get('assets') == ledger and
+             (spool / 'cleanup.ok').read_bytes() == rid.encode(), 'HOSTED_ACCEPTANCE_RECEIPT')
+        machine = qualified_receipt(rid, ledger, receipt['markers'],
+                                    phase_ok=True, cleanup_ok=True)
+        qualified = True
+    else:
+        machine = {'repository': PRODUCT, 'repository_id': PRODUCT_ID, 'run_id': rid,
+                   'source': SOURCE, 'tree': TREE, 'version': '0.1.20', 'assets': ledger,
+                   'status': 'BUILT_NOT_ACCEPTED'}
+    write(retained / 'machine-receipt.json', json.dumps(machine, sort_keys=True).encode())
+    envelope = spool / 'APP06-ORIGINAL-HANDOFF.zip'
+    with zipfile.ZipFile(envelope, 'x', compression=zipfile.ZIP_STORED) as z:
+        for name in sorted(PACKAGES + ('package-receipt.json', 'machine-receipt.json')):
+            z.writestr(name, (retained / name).read_bytes())
+    envelope.chmod(0o600)
+    with zipfile.ZipFile(envelope) as z:
+        need(z.testzip() is None and len(z.namelist()) == 4, 'HOSTED_ENVELOPE')
+    raw = envelope.read_bytes()
+    encrypted = spool / 'originals.zip.cms'
+    cmd(['/usr/bin/openssl', 'cms', '-encrypt', '-binary', '-aes-256-cbc',
+         '-in', envelope, '-out', encrypted, '-outform', 'DER', spool / 'recipient.pem'],
+        spool, safe_env(spool), 'CMS_SEAL', 120)
+    encrypted.chmod(0o600)
+    cipher = encrypted.read_bytes()
+    need(len(cipher) > len(raw) and cipher != raw, 'HOSTED_CMS_BYTES')
+    envelope.unlink()
+    shutil.rmtree(retained)
+    print('P08_HOSTED_HANDOFF=' + ('PASS' if qualified else 'UNQUALIFIED') +
+          ';RUN=' + rid + ';BYTES=' + str(len(raw)) + ';SHA256=' +
+          hashlib.sha256(raw).hexdigest(), flush=True)
+    print('P08_HOSTED_CIPHERTEXT=PASS;BYTES=' + str(len(cipher)) + ';SHA256=' +
+          hashlib.sha256(cipher).hexdigest(), flush=True)
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+        out.write('handoff=yes\n')
+
+
+def final_cleanup(public, spool, root, control):
+    for path in (root, control, spool):
+        if os.path.lexists(path):
+            need(path.is_dir() and not path.is_symlink() and path.resolve() == path,
+                 'HOSTED_FINAL_CLEANUP_SCOPE')
+            shutil.rmtree(path)
+        need(not os.path.lexists(path), 'HOSTED_FINAL_RESIDUE')
+    print('P08_HOSTED_PRIVATE_CLEANUP=PASS', flush=True)
+
+
+def main():
+    os.umask(0o077)
+    need(len(sys.argv) == 2, 'HOSTED_PHASE_ARGS')
+    phase = sys.argv[1]
+    public, spool, root, control = paths()
+    if phase == 'preflight':
+        preflight(public, spool, root, control)
+    elif phase == 'input':
+        input_phase(public, spool, root, control)
+    elif phase == 'acceptance':
+        acceptance(public, spool, root, control)
+    elif phase == 'runtime-cleanup':
+        runtime_cleanup(public, spool, root, control)
+    elif phase == 'seal':
+        seal(public, spool)
+    elif phase == 'cleanup':
+        final_cleanup(public, spool, root, control)
+    else:
+        need(False, 'HOSTED_PHASE_UNKNOWN')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        # No raw private exception, command, stack trace, or credential in public logs.
+        code = str(exc)
+        print('P08_HOSTED_BLOCKED=' + (code if re.fullmatch(r'HOSTED_[A-Z0-9_]+', code)
+                                      else type(exc).__name__.upper()), flush=True)
+        raise SystemExit(1) from None
