@@ -251,19 +251,19 @@ def require_pr_ci(read, head):
 
 def verify_owner_recovery_go(read):
     # This records approval; it cannot grant release/channel/Production write.
-    row = read('/issues/comments/7809560830')
+    row = read('/issues/comments/7810312564')
     body = row.get('body')
-    need(row.get('id') == 7809560830 and actor(row.get('user', {})) and
+    need(row.get('id') == 7810312564 and actor(row.get('user', {})) and
          row.get('author_association') == 'OWNER' and
          row.get('issue_url') ==
-         'https://api.github.com/repos/llhzx2018/system-runner-public/issues/5083' and
+         'https://api.github.com/repos/llhzx2018/system-runner-public/issues/5085' and
          row.get('created_at') == row.get('updated_at') ==
-         '2026-12-17T14:42:15Z' and isinstance(body, str) and
-         '独立恢复准入' in body and
-         '批准 #7809404219' in body and SOURCE in body and TREE in body and
-         '私有写权限预检' in body and 'dry-run' in body,
+         '2026-12-17T15:07:15Z' and isinstance(body, str) and
+         'OWNER 新候选一次性制品批次恢复 GO' in body and
+         '批准新批次恢复申请 #7810073508' in body and SOURCE in body and TREE in body and
+         'git push --dry-run' in body and '非强制 fast-forward' in body,
          'HOSTED_OWNER_RECOVERY_GO')
-    print('P08_HOSTED_OWNER_RECOVERY_GO=PASS;COMMENT=7809560830', flush=True)
+    print('P08_HOSTED_OWNER_RECOVERY_GO=PASS;COMMENT=7810312564', flush=True)
 
 
 def preflight(public, spool, root, control):
@@ -278,7 +278,7 @@ def preflight(public, spool, root, control):
     need(ident(read(''), REPO, REPO_ID, False), 'HOSTED_PUBLIC_REPO')
     need(read('/git/ref/heads/main').get('object', {}).get('sha') == PUBLIC_BASE,
          'HOSTED_PUBLIC_MAIN_DRIFT')
-    pr = read('/pulls/5083')
+    pr = read('/pulls/5085')
     need(pr.get('state') == 'open' and pr.get('draft') is False and actor(pr.get('user', {})) and
          pr.get('head', {}).get('ref') == BRANCH and pr['head'].get('sha') == head and
          pr.get('base', {}).get('ref') == 'main' and
@@ -295,7 +295,7 @@ def preflight(public, spool, root, control):
     # Test-only synchronize runs have a skipped private job and do not
     # consume batch admission. Any earlier non-skipped private attempt does.
     rows = read('/actions/workflows/runner-selftest-current.yml/runs?branch=' + BRANCH +
-                '&event=pull_request&created=%3E%3D2026-12-17T14%3A42%3A15Z&per_page=100')
+                '&event=pull_request&created=%3E%3D2026-12-17T15%3A07%3A15Z&per_page=100')
     runs = rows.get('workflow_runs', [])
     need(rows.get('total_count') == len(runs) <= 100, 'HOSTED_RECOVERY_RUN_INVENTORY')
     current = [r for r in runs if r.get('id') == int(rid) and
@@ -364,7 +364,7 @@ def input_phase(public, spool, root, control):
     need(bool(token), 'HOSTED_PRIVATE_READ')
     read = lambda repo, path: json_get(token, repo, path)
     need(ident(read(PRODUCT, ''), PRODUCT, PRODUCT_ID, True), 'HOSTED_PRODUCT_REPO')
-    pr = read(PRODUCT, '/pulls/256')
+    pr = read(PRODUCT, '/pulls/268')
     need(pr.get('state') == 'open' and actor(pr.get('user', {})) and
          pr.get('head', {}).get('sha') == SOURCE and pr.get('base', {}).get('ref') == 'main' and
          all(pr.get(side, {}).get('repo', {}).get('id') == PRODUCT_ID for side in ('head', 'base')),
