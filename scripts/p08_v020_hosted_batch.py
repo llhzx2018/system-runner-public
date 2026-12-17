@@ -16,7 +16,7 @@ from pathlib import Path
 SOURCE = '184a835d7f14a9ace01fb3d1cfe7a8199805d3ca'
 TREE = '56c4aa4640ba35f2d50b02ea7c4f4d7a57f5495d'
 BRANCH = 'p08-v020-hosted-batch'
-WORKFLOW = '.github/workflows/shared-test-on-demand.yml'
+WORKFLOW = '.github/workflows/runner-selftest-current.yml'
 REPO = 'llhzx2018/system-runner-public'
 REPO_ID = '1334918847'
 OWNER = 'llhzx2018'
