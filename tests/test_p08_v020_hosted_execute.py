@@ -54,7 +54,7 @@ class HostedExecutionTests(unittest.TestCase):
                 'created_at':'2026-12-17T13:53:32Z',
                 'updated_at':'2026-12-17T13:53:32Z',
                 'body':('APP06 v0.1.20 — OWNER 一次性制品批次恢复 GO，'
-                        '批准 #7807911741；先 PASS dry-run；'
+                        '批准 #7807911741；预检 PASS dry-run；'
                         + gate.SOURCE + ' ' + gate.TREE)}
         execute.verify_owner_recovery_go(lambda path: head)
         head['updated_at'] = '2026-12-17T13:54:00Z'
