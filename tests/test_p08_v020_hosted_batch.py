@@ -16,7 +16,7 @@ class HostedBatchTests(unittest.TestCase):
                'GITHUB_HEAD_REF': gate.BRANCH, 'GITHUB_BASE_REF': 'main',
                'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTIONS': 'true',
                'GITHUB_RUN_ID': '99999', 'RUNNER_ENVIRONMENT': 'github-hosted'}
-        event = {'action':'synchronize','pull_request':{'number':5083,'state':'open','draft':False,
+        event = {'action':'synchronize','pull_request':{'number':5085,'state':'open','draft':False,
                  'user':{'login':gate.OWNER,'id':int(gate.OWNER_ID)},
                  'head':{'ref':gate.BRANCH,'sha':head,'repo':{'id':int(gate.REPO_ID)}},
                  'base':{'ref':'main','repo':{'id':int(gate.REPO_ID)}}}}
