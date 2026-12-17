@@ -9,7 +9,7 @@ from scripts import p08_v020_hosted_batch as gate
 class HostedBatchTests(unittest.TestCase):
     def context(self):
         head = 'a' * 40
-        path = '.github/workflows/shared-test-on-demand.yml'
+        path = '.github/workflows/runner-selftest-current.yml'
         return head, path, {'GITHUB_REPOSITORY': gate.REPO, 'GITHUB_REPOSITORY_ID': gate.REPO_ID, 'GITHUB_ACTOR': gate.OWNER, 'GITHUB_ACTOR_ID': gate.OWNER_ID, 'GITHUB_TRIGGERING_ACTOR': gate.OWNER, 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/' + gate.BRANCH, 'GITHUB_REF_TYPE': 'branch', 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTIONS': 'true', 'GITHUB_SHA': head, 'GITHUB_WORKFLOW_SHA': head, 'GITHUB_WORKFLOW_REF': gate.REPO + '/' + path + '@refs/heads/' + gate.BRANCH, 'GITHUB_RUN_ID': '99999', 'RUNNER_ENVIRONMENT': 'github-hosted'}
 
     def test_exact_dispatch(self):
