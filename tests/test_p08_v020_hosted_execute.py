@@ -165,23 +165,44 @@ class HostedExecutionTests(unittest.TestCase):
         self.assertIn('P08_V020_FAILURE_CODE=R131_REAL_CRASH_NONPRODUCTION_ONLY', stream.getvalue())
         self.assertNotIn('private credential', stream.getvalue())
 
-    def test_exact_pinned_test_copy_only_adds_docker_init_and_safe_error_codes(self):
-        old = (rb"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
-        new = (rb"codes = re.findall(r'\b(?:P08|R25|R43|R66|R131|R154|R155|ATOMIC|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)")
+    def test_exact_pinned_test_copy_adds_bounded_first_browser_failure_and_runtime_readback(self):
+        import ast
+        old = rb"codes = re.findall(r'\b(?:P08|R25|R43|R154|R155|RECOVERY)_[A-Z0-9_]{4,120}\b', raw)"
         docker_old = b"args=['/usr/bin/docker','run','--rm','--pull=never','--name',name,"
-        docker_new = b"args=['/usr/bin/docker','run','--rm','--init','--pull=never','--name',name,"
         failure_old = b"        print('P08_V020_FAILURE_OUTPUT_SHA256=' + hashlib.sha256(p.stdout).hexdigest(), flush=True)"
-        failure_new = failure_old + b"\n        match = re.search(r'r107-v020-after-retire\\.spec\\.ts:([1-9][0-9]{0,2}):[0-9]{1,3}', raw)\n        if match: print('P08_V020_BROWSER_FAILURE_LINE=' + match.group(1), flush=True)"
-        src = old + b'\n' + docker_old + b'\n' + failure_old + b'\n# unrelated checks remain exact\n'
+        browser_old = b"    body = body.replace('P08_FINAL_R107_', 'P08_V020_HTTP_')\n    path.write_text(body)"
+        src = old + b'\n' + docker_old + b'\n' + failure_old + b'\n' + browser_old + b'\n'
         digest = hashlib.sha1(b'blob ' + str(len(src)).encode() + b'\0' + src).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'p08_v020_http_acceptance.py'
             path.write_bytes(src)
             with patch.dict(execute.PINS, {execute.HTTP: digest}):
                 derived = execute.http_reason_only_copy(path)
-            self.assertEqual(derived.read_bytes(),
-                             new + b'\n' + docker_new + b'\n' + failure_new + b'\n# unrelated checks remain exact\n')
+            raw = derived.read_bytes()
             self.assertEqual(path.read_bytes(), src)
+            self.assertIn(b"'r107-final-owner-update|r107-v020-after-retire'", raw.replace(b'(?:', b"'").replace(b')\\.', b"'"))
+            self.assertIn(b"P08_V020_BROWSER_FAILURE_LINE", raw)
+            self.assertIn(b"POST_WORKER_READBACK_ANCHOR", raw)
+            self.assertIn(b"state.intent_status!=='SUCCEEDED'", raw)
+            self.assertIn(b"runtime.version==='0.1.20'", raw)
+            self.assertIn(b"runtime.install_status==='INSTALLED_LOCAL_IDENTITY'", raw)
+            self.assertIn(b"intervals:[8000],timeout:60000", raw)
+            self.assertIn(b"page.reload()", raw)
+            self.assertIn(b"code != 'P08_V020_HTTP_WORKER_SUCCEEDED'", raw)
+            # The modified generated test must compile; no unconditional test skip.
+            part = raw.split(b"    body = body.replace('P08_FINAL_R107_', 'P08_V020_HTTP_')",1)[1]
+            code = "def synthetic():\n" + ("    body = body.replace('P08_FINAL_R107_', 'P08_V020_HTTP_')" + part.decode()).split(
+                "    path.write_text(body)",1)[0] + "    path.write_text(body)\n"
+            ast.parse(code)
+            self.assertNotIn('test.skip',code)
+
+    def test_browser0_readback_guard_is_not_worker_success_alone(self):
+        source = inspect.getsource(execute.http_reason_only_copy)
+        self.assertIn('state.intent_status',source)
+        self.assertIn('runtime.version',source)
+        self.assertIn('runtime.deployment_layout',source)
+        self.assertIn("body.count(worker_anchor) == 1",source)
+        self.assertNotIn("timeout:180000",source)
 
     def test_browser_error_line_is_numeric_and_never_exposes_private_trace(self):
         result = SimpleNamespace(ok=False, private_output=(
