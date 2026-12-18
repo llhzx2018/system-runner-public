@@ -327,9 +327,9 @@ def api_denial_endpoint(path):
     return "REDACTED"
 
 
-def api_denial_reason(stderr):
+def api_denial_reason(stderr, body=b""):
     """Classify GitHub's refusal using static vocabulary, never echo its body."""
-    lowered = stderr[:8192].lower()
+    lowered = (stderr[:8192] + b"\n" + body[:8192]).lower()
     for phrase, reason in (
         (b"resource not accessible by personal access token", "PAT_PERMISSION_DENIED"),
         (b"resource not accessible by integration", "INTEGRATION_PERMISSION_DENIED"),
@@ -353,14 +353,14 @@ def api_safe_header(headers, key, pattern):
     return value.decode("ascii") if re.fullmatch(pattern, value) else "UNAVAILABLE"
 
 
-def api_denial_receipt(method, path, code, stderr, headers):
+def api_denial_receipt(method, path, code, stderr, headers, body=b""):
     """Public-safe metadata only: no token, request/response body, URL query or ZIP."""
     safe_method = method if method in ("GET", "POST", "PATCH", "PUT", "DELETE") else "OTHER"
     fields = (
         ("METHOD", safe_method),
         ("ENDPOINT", api_denial_endpoint(path)),
         ("HTTP", code if re.fullmatch(r"[1-5][0-9]{2}", code) else "UNKNOWN"),
-        ("REASON", api_denial_reason(stderr)),
+        ("REASON", api_denial_reason(stderr, body)),
         ("REQUEST_ID", api_safe_header(headers, "x-github-request-id", rb"[A-Za-z0-9:-]{1,90}")),
         ("ACCEPTED_PERMISSIONS", api_safe_header(
             headers, "x-accepted-github-permissions",
@@ -392,7 +392,7 @@ class API:
                 code = frame_code
             if missing and method == "GET" and code == "404":
                 return None
-            api_denial_receipt(method, path, code, p.stderr, headers)
+            api_denial_receipt(method, path, code, p.stderr, headers, body)
             raise ValueError("API_HTTP_" + code)
         return body if binary else load(body)
 
