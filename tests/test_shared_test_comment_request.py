@@ -73,6 +73,29 @@ class TestOwnerCommentGateway(unittest.TestCase):
         self.assertEqual(got["test_id"], "git-integrity")
         self.assertNotIn("command", got)
 
+    def test_p04_release_metadata_requires_version_and_existing_regular_files(self):
+        from shared_test_comment_request import validate_p04_product_diff
+
+        def change(path, modes="100644 100644", status="M"):
+            return f":{modes} 1111111 2222222 {status}\0{path}\0"
+
+        version = change("VERSION")
+        product = change("src/Update.php")
+        notes = "docs/operations/package/RELEASE_NOTES.md"
+        validate_p04_product_diff(product)
+        validate_p04_product_diff(change("CHANGELOG.md") + version + change(notes) + product)
+        for path in ("CHANGELOG.md", notes):
+            for raw in (product + change(path), change("VERSION", "100644 000000", "D") + change(path),
+                        version + change(path, "100644 120000", "T"),
+                        version + change(path, "100644 100755"), version + change(path, "120000 100644", "T"),
+                        version + change(path, "100644 000000", "D"), version + change(path, "000000 100644", "A")):
+                with self.subTest(raw=raw), self.assertRaisesRegex(InvalidTask, "P04_RELEASE_METADATA_SCOPE"):
+                    validate_p04_product_diff(raw)
+        for raw in ("", product[:-1], version + change("docs/authority/CURRENT.md"),
+                    version + change(notes + ".php"), version + change(".github/workflows/ci.yml")):
+            with self.subTest(raw=raw), self.assertRaisesRegex(InvalidTask, "P04_PRODUCT_DIFF_SCOPE"):
+                validate_p04_product_diff(raw)
+
     def test_p04_frozen_structure_only(self):
         from shared_test_comment_request import P04_SOURCE, P04_TREE, P04_REPO
         j = request()
