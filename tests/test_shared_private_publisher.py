@@ -71,6 +71,21 @@ class PrivateRequestTests(unittest.TestCase):
             p.app03_review_probe(self)
         self.assertEqual(calls.call_count,2)
 
+    def test_writer_probe_no_private_pr_or_mutation(self):
+        self.routes[""]["permissions"]={"push":True}
+        self.routes["/git/commits/"+H]={"sha":H}
+        self.routes["/releases?per_page=1"]=[]
+        def live(path):
+            if path=="repos/"+p.REPO+"/issues/comments?per_page=1":
+                return []
+            if path=="repos/"+p.REPO+"/actions/runs?per_page=1":
+                return {"workflow_runs":[]}
+            self.assertNotIn("/pulls",path)
+            return self.call(path)
+        with patch.object(p.ReadOnly,"call",side_effect=live) as calls:
+            p.app03_writer_probe(p.ReadOnly())
+            self.assertEqual(calls.call_count,6)
+
     def test_bound_request_only(self):
         ticket = p.public_input(p.PREFIX+json.dumps(self.ticket))
         self.assertEqual(p.private_request(self,ticket,self.event)["request"],self.q)
@@ -1080,6 +1095,36 @@ class ReviewedApp03ControlTests(unittest.TestCase):
                 return rows[path]
         return q,API(),rows,prefix,public
 
+    def test_split_review_keeps_git_and_proofs_live(self):
+        q,api,rows,a,b=self.fixture()
+        repo=p.profile("APP03")[0]
+        rows[a+"/pulls/88"]["body"]="private-body"
+        rows[a+"/pulls/88/files?per_page=100"][0]["patch"]="private-source"
+        reader=p.App03MergeEvidence(api)
+        p.main_identity(reader,repo,q)
+        encoded=json.dumps(reader.records)
+        self.assertNotIn("private-body",encoded)
+        self.assertNotIn("private-source",encoded)
+        with self.assertRaisesRegex(ValueError,"PRIVATE_REVIEW_OPERATION"):
+            reader.call(a+"/pulls/88",method="POST")
+        with self.assertRaisesRegex(ValueError,"READ_ONLY_OPERATION"):
+            reader.upload()
+        rows[a+"/pulls/88"]["changed_files"]=3
+        with self.assertRaisesRegex(ValueError,"PRIVATE_REVIEW_DRIFT"):
+            reader.call(a+"/pulls/88")
+        del rows[a+"/pulls/88"],rows[a+"/pulls/88/files?per_page=100"]
+        writer=p.App03MergeEvidence(api,json.loads(encoded))
+        p.main_identity(writer,repo,q)
+        with self.assertRaisesRegex(ValueError,"PRIVATE_REVIEW_RECORD"):
+            writer.call(a+"/pulls/999")
+        with patch.dict(rows[a+"/git/ref/heads/main"]["object"],sha=H), self.assertRaisesRegex(ValueError,"MAIN_DRIFT"):
+            p.main_identity(writer,repo,q)
+        with patch.dict(rows[b+"/issues/comments/1234"],updated_at="edited"), self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_COMMENT"):
+            p.main_identity(writer,repo,q)
+        writer.records["/pulls/88"]["merged"]=False
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+            p.main_identity(writer,repo,q)
+
     def test_reviewed_control_version_independent(self):
         q,api,_,_,_=self.fixture()
         self.assertEqual(parse(q),q)
@@ -1169,6 +1214,14 @@ class ReviewedApp03ControlTests(unittest.TestCase):
         rows[b+"/actions/runs/22/attempts/1/jobs?per_page=100"]=jobs
         self.assertEqual(parse(q),q)
         p.main_identity(api,p.profile("APP03")[0],q)
+        reader=p.App03MergeEvidence(api)
+        p.main_identity(reader,p.profile("APP03")[0],q)
+        with patch.dict(rows,{k:None for k in rows if "/pulls" in k}):
+            writer=p.App03MergeEvidence(api,copy.deepcopy(reader.records))
+            p.main_identity(writer,p.profile("APP03")[0],q)
+            writer.records["/pulls/88/files?per_page=100"][0]["sha"]="0"*40
+            with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR_BLOB"):
+                p.main_identity(writer,p.profile("APP03")[0],q)
         # Missing proof for any actual reviewed normal merge fails closed.
         q["proofs"].pop(0)
         with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PROOF_REQUIRED"):
