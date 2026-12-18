@@ -9,12 +9,26 @@ module and its existing Publisher dependencies before loading them.
 """
 import base64
 import os
+import re
 from pathlib import Path
 import subprocess
 import stat
 import tempfile
+import time
 
 from scripts import shared_private_publisher as p
+
+
+def fetch_failure(stderr):
+    """Return a fixed classification. Captured Git output stays private."""
+    if re.search(rb"(?i)authenticat|access denied|permission denied|repository not found|"
+                 rb"certificate|ssl|tls|integrity|checksum|http[^\r\n]*\b4\d\d\b|"
+                 rb"returned error: 4\d\d|couldn't find remote ref", stderr):
+        return "REJECTED"
+    if re.search(rb"(?i)temporary failure in name resolution|connection reset by peer|"
+                 rb"connection timed out|operation timed out|returned error: 50[234]\b", stderr):
+        return "TRANSPORT"
+    return "UNCLASSIFIED"
 
 
 def identity(project, version, source, tree):
@@ -77,13 +91,19 @@ class Git:
         if network:
             p.need(isinstance(self.token, str) and bool(self.token), "HOLD_CREDENTIAL")
             env["VF_HOLD_TOKEN"] = self.token
-        result = subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
+        command = ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
              "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never",
              "-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
              "-c", "http.version=HTTP/1.1"]
-            + ([] if repo is None else ["--git-dir", str(repo)]) + args,
-            input=data, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        command += ([] if repo is None else ["--git-dir", str(repo)]) + args
+        for attempt in (1, 2):
+            result = subprocess.run(command, input=data, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=timeout)
+            if result.returncode == 0 or not network or args[0] != "fetch":
+                break
+            reason = fetch_failure(result.stderr)
+            p.need(reason == "TRANSPORT" and attempt == 1, "HOLD_GIT_FETCH_" + reason)
+            time.sleep(90)
         p.need(result.returncode == 0, "HOLD_GIT_" + args[0].upper())
         return result.stdout
 

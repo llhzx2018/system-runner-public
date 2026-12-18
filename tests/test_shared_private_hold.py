@@ -18,6 +18,37 @@ def sample_zip():
     return buffer.getvalue()
 
 
+class FetchFailureTests(unittest.TestCase):
+    def test_only_confirmed_transient_reads_retry_once(self):
+        for operation, reason, calls in (
+                ("fetch", b"connection reset by peer", 2),
+                ("fetch", b"returned error: 503", 2),
+                ("fetch", b"returned error: 403 connection timed out", 1),
+                ("fetch", b"SSL certificate failure", 1),
+                ("fetch", b"unexpected failure", 1),
+                ("push", b"connection reset by peer", 1)):
+            with tempfile.TemporaryDirectory() as root, patch.object(h.time,"sleep") as wait, \
+                    patch.object(h.subprocess,"run") as run:
+                run.return_value.returncode = 128
+                run.return_value.stderr = reason + b" sensitive-fixture"
+                with self.assertRaises(ValueError) as err:
+                    h.Git(root,"fixture").run(None,[operation],network=True)
+                self.assertNotIn("sensitive",str(err.exception))
+                self.assertEqual(run.call_count, calls)
+                self.assertEqual(wait.call_count, calls-1)
+                if calls == 2:
+                    wait.assert_called_once_with(90)
+                    self.assertEqual(run.call_args_list[0],run.call_args_list[1])
+
+    def test_fetch_can_recover_without_changing_command(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(h.time,"sleep"), \
+                patch.object(h.subprocess,"run") as run:
+            run.side_effect = [subprocess.CompletedProcess([],128,b"",b"Operation timed out"),
+                               subprocess.CompletedProcess([],0,b"verified",b"")]
+            self.assertEqual(h.Git(root,"fixture").run(None,["fetch"],network=True),b"verified")
+            self.assertEqual(run.call_count,2)
+
+
 class NativeHoldTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
