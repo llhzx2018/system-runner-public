@@ -334,6 +334,59 @@ class IntegratedIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"INTEGRATION_MODE_NOT_ADOPTED"):
             p.main_identity(api,p.profile("APP06")[0],q)
 
+    def test_app06_future_regular_merge_uses_exact_identical_tree_only(self):
+        # This is ordinary Publisher integration identity, NOT a product upgrade
+        # or an authorization for any already consumed v0.1.20 request.
+        repo = p.profile("APP06")[0]
+        for version in ("0.1.21", "0.1.22", "0.2.0", "1.0.0"):
+            q = req("APP06", version)
+            q.update(integrated_source="2"*40, integrated_tree=q["tree"])
+            api = IntegrationAPI(q)
+            api.after = copy.deepcopy(api.before)
+            with self.subTest(version=version):
+                p.main_identity(api, repo, q)
+                for field, value, reason in (
+                    ("status", "diverged", "ORIGINAL_SOURCE_NOT_MERGED"),
+                    ("behind_by", 1, "ORIGINAL_SOURCE_NOT_MERGED"),
+                    ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
+                    ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
+                    ("main", "9"*40, "MAIN_DRIFT"),
+                ):
+                    bad = IntegrationAPI(q)
+                    bad.after = copy.deepcopy(bad.before)
+                    setattr(bad, field, value)
+                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                        p.main_identity(bad, repo, q)
+
+        # The new ordinary rule must never re-admit v0.1.20, even when a
+        # synthetic merge commit points at the exact original Tree.
+        for version in ("0.1.19", "0.1.20"):
+            q = req("APP06", version)
+            q.update(integrated_source="2"*40, integrated_tree=q["tree"])
+            api = IntegrationAPI(q)
+            with self.subTest(frozen=version), self.assertRaisesRegex(
+                    ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+                p.main_identity(api, repo, q)
+
+        q = req("APP06", "0.1.21")
+        q.update(integrated_source="2"*40, integrated_tree="3"*40)
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(IntegrationAPI(q), repo, q)
+
+        q["integrated_tree"] = q["tree"]
+        q["reviewed_control"] = {"unexpected": "request"}
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(IntegrationAPI(q), repo, q)
+
+        # Git tree inventory inconsistency, even with the same tree SHA, is
+        # rejected rather than letting any runtime/version blob drift.
+        q.pop("reviewed_control")
+        first = {"VERSION": ("blob", "100644", "a"*40, 7)}
+        second = {"VERSION": ("blob", "100644", "b"*40, 7)}
+        with patch.object(p, "tree_inventory", side_effect=[first, second]):
+            with self.assertRaisesRegex(ValueError, "INTEGRATION_IDENTICAL_TREE_INVENTORY"):
+                p.main_identity(IntegrationAPI(q), repo, q)
+
     def dev01_dual(self):
         q = req("DEV01", "0.8.5")
         q.update(source=p.DEV01_V085_SOURCE, tree=p.DEV01_V085_TREE,
