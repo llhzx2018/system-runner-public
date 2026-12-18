@@ -135,6 +135,88 @@ class RequestTests(unittest.TestCase):
                 p.registry_scope({"repositories":[dict(row,**{k:v})]},"APP101")
 
 
+
+class ApiDenialDiagnosticsTests(unittest.TestCase):
+    def run_api(self, response, stdout, stderr=b"", binary=False, **kw):
+        completed = p.subprocess.CompletedProcess(["gh"], response, stdout, stderr)
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret", "HOME": "/tmp", "PATH": "/usr/bin"}), \\
+             patch.object(p.subprocess, "run", return_value=completed) as invoke, \\
+             patch("builtins.print") as printer:
+            try:
+                result = p.API().call("repos/llhzx2018/app-cloud/releases",
+                                      method="POST" if response else "GET",
+                                      binary=binary, **kw)
+                return result, invoke, printer
+            except ValueError as error:
+                return error, invoke, printer
+
+    def test_failed_draft_release_has_safe_endpoint_reason_and_headers(self):
+        response = (b"HTTP/2.0 403 Forbidden\\r\\n"
+                    b"x-github-request-id: AB:12:CD\\r\\n"
+                    b"x-accepted-github-permissions: contents=write\\r\\n"
+                    b"x-ratelimit-remaining: 4981\\r\\n"
+                    b"retry-after: 15\\r\\n\\r\\n"
+                    b'{"message":"private-api-body-with-secret"}')
+        error, invoke, printer = self.run_api(
+            1, response, b"gh: Resource not accessible by personal access token (HTTP 403)\\n"
+            b"Authorization: Bearer synthetic-secret")
+        self.assertEqual(str(error), "API_HTTP_403")
+        self.assertIn("--include", invoke.call_args.args[0])
+        payload = " ".join(str(c) for c in printer.call_args_list)
+        for entry in ("METHOD=POST", "ENDPOINT=repos/llhzx2018/app-cloud/releases",
+                      "HTTP=403", "REASON=PAT_PERMISSION_DENIED", "REQUEST_ID=AB:12:CD",
+                      "ACCEPTED_PERMISSIONS=contents=write", "RATE_REMAINING=4981",
+                      "RETRY_AFTER=15"):
+            self.assertIn(entry, payload)
+        for forbidden in ("synthetic-secret", "private-api-body-with-secret", "Authorization"):
+            self.assertNotIn(forbidden, payload)
+
+    def test_unknown_403_and_untrusted_header_are_redacted(self):
+        response = (b"HTTP/2 403 Forbidden\\n"
+                    b"x-accepted-github-permissions: secret_or_private_value\\n"
+                    b"x-github-request-id: secret=value\\n\\n"
+                    b'{"message":"private repo metadata"}')
+        error, _, printer = self.run_api(1, response, b"gh: private repo metadata (HTTP 403)")
+        self.assertEqual(str(error), "API_HTTP_403")
+        output = " ".join(str(c) for c in printer.call_args_list)
+        self.assertIn("REASON=UNCLASSIFIED", output)
+        self.assertIn("REQUEST_ID=UNAVAILABLE", output)
+        self.assertIn("ACCEPTED_PERMISSIONS=UNAVAILABLE", output)
+        self.assertNotIn("private repo metadata", output)
+        self.assertNotIn("secret_or_private_value", output)
+
+    def test_success_body_and_binary_are_unchanged(self):
+        obj, invoke, printer = self.run_api(
+            0, b'HTTP/2.0 200 OK\\r\\nx-github-request-id: ABCD\\r\\n\\r\\n{"ok":true}')
+        self.assertEqual(obj, {"ok": True})
+        self.assertFalse(printer.called)
+        self.assertIn("--include", invoke.call_args.args[0])
+        data, _, _ = self.run_api(0, b"HTTP/2.0 200 OK\\r\\n\\r\\n\\x00\\xff", binary=True)
+        self.assertEqual(data, b"\\x00\\xff")
+
+    def test_not_found_missing_preserves_read_only_behavior(self):
+        completed = p.subprocess.CompletedProcess(
+            ["gh"], 1, b"HTTP/1.1 404 Not Found\\r\\n\\r\\n{}",
+            b"gh: HTTP 404")
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \\
+             patch.object(p.subprocess, "run", return_value=completed), \\
+             patch("builtins.print") as printer:
+            self.assertIsNone(p.API().call("repos/llhzx2018/app-cloud/git/ref/tags/v2.8.15",
+                                           missing=True))
+            self.assertFalse(printer.called)
+
+    def test_endpoint_diagnostic_never_prints_request_queries_or_private_paths(self):
+        self.assertEqual(p.api_denial_endpoint(
+            "repos/llhzx2018/app-cloud/releases?token=private-value"),
+            "repos/llhzx2018/app-cloud/releases")
+        self.assertEqual(p.api_denial_endpoint(
+            "repos/llhzx2018/app-cloud/contents/secret/prod.json?ref=private"),
+            "repos/llhzx2018/app-cloud/:redacted")
+        self.assertEqual(p.api_denial_endpoint("https://evil.invalid/private?token=secret"),
+                         "REDACTED")
+
+
+
 class BlobTests(unittest.TestCase):
     def test_exact_git_blob_and_wrong_identity(self):
         q=req(); a=q["assets"][0]
