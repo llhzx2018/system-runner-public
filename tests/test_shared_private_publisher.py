@@ -28,6 +28,96 @@ def parse(q):
     return p.validate(p.PREFIX + json.dumps(q))
 
 
+class PrivateRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.q = req("APP03")
+        self.ticket = {k:self.q[k] for k in ("action","control","project")}
+        self.ticket["private_ticket"] = "9"*32
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        owner = {"id":p.OID,"login":p.OWNER}
+        repo, rid, _, _ = p.profile("APP03")
+        rr = dict(id=rid,full_name=repo,private=True,default_branch="main")
+        self.pr = dict(number=42,merged=True,state="closed",merge_commit_sha=H,
+                       base=dict(ref="main",repo=rr),head=dict(sha="c"*40,repo=rr),
+                       user=owner,merged_by=owner)
+        self.event = dict(created_at=now)
+        self.row = dict(id=9,user=owner,author_association="OWNER",created_at=now,updated_at=now,
+                        issue_url="https://api.github.com/repos/"+repo+"/issues/42",
+                        body="VF-S03-PRIVATE-V1 "+"9"*32+"\n"+p.PREFIX+json.dumps(self.q))
+        self.rows = [self.row]
+        self.routes = {"":rr,"/git/ref/heads/main":{"object":{"sha":H}},
+                       "/commits/"+H+"/pulls?per_page=100":[self.pr],"/pulls/42":self.pr,
+                       "/issues/42/comments?per_page=100":self.rows,"/issues/comments/9":self.row}
+        self.repo = repo
+
+    def call(self, path):
+        self.assertTrue(path.startswith("repos/"+self.repo))
+        return self.routes[path.removeprefix("repos/"+self.repo)]
+
+    def test_bound_request_only(self):
+        ticket = p.public_input(p.PREFIX+json.dumps(self.ticket))
+        self.assertEqual(p.private_request(self,ticket,self.event)["request"],self.q)
+        for change in (dict(action="resume"),dict(private_ticket="not-opaque"),
+                       dict(project="APP01"),dict(source=H),dict(url="https://example.invalid")):
+            with self.assertRaises(ValueError):
+                p.public_input(p.PREFIX+json.dumps({**ticket,**change}))
+        for row,change in ((self.row,dict(updated_at="edited")),(self.pr,dict(merged=False)),
+                           (self.row,dict(author_association="NONE")),(self.pr,dict(merged_by={})),
+                           (self.ticket,dict(action="verify")),(self.ticket,dict(control="0"*40)),
+                           (self.row,dict(issue_url="https://example.invalid")),
+                           (self.row,dict(body=self.row["body"].replace(H,"0"*40)))):
+            with patch.dict(row,change), self.assertRaises(ValueError):
+                p.private_request(self,self.ticket,self.event)
+        self.rows.append(self.row)
+        with self.assertRaisesRegex(ValueError,"PRIVATE_UNIQUE"):
+            p.private_request(self,self.ticket,self.event)
+
+    def test_recheck_binds_private_approval_and_blocks_drift(self):
+        self.event["id"]=12
+        resolved=p.private_request(self,self.ticket,self.event)
+        with tempfile.TemporaryDirectory() as td, patch.dict(p.os.environ,{
+                "RUNNER_TEMP":td,"GITHUB_RUN_ID":"777","GITHUB_OUTPUT":str(Path(td)/"output")}), \
+                patch.object(p,"live_admit"), patch.object(p,"stage") as stage, \
+                patch.object(p,"write_private",side_effect=lambda path,data:path.write_bytes(data)), \
+                patch.object(p,"private_request",side_effect=[resolved,dict(resolved,comment=42),resolved]), \
+                patch.object(p,"staged"), patch.object(p,"gov_owning"), patch.object(p,"publish") as publish:
+            def run(phase):
+                p.execute_phase(phase,self.ticket,self.event,42)
+            run("admit")
+            run("verify")
+            root=Path(td)/"vf-shared-publisher-777"
+            self.assertEqual(json.loads((root/"admitted.json").read_bytes())["request"],self.ticket)
+            self.assertEqual(stage.call_args.args[1],self.q)
+            with self.assertRaisesRegex(ValueError,"PRIVATE_DRIFT"):
+                run("authority-recheck")
+            self.assertFalse((root/"authority.json").exists())
+            with self.assertRaises(ValueError):
+                run("issue")
+            publish.assert_not_called()
+            run("authority-recheck")
+            run("recheck")
+            run("issue")
+            self.assertEqual(publish.call_args.args[1],self.q)
+
+    def test_private_logs_are_status_only(self):
+        import contextlib
+        def simulate(*args):
+            print("private-path")
+            print("private-details",file=p.sys.stderr)
+            raise ValueError("SENSITIVE_SYNTHETIC_DETAILS")
+        stream=io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            event=Path(td)/"event.json"
+            event.write_text("{}")
+            with patch.dict(p.os.environ,{"GITHUB_EVENT_PATH":str(event)}), \
+                    patch.object(p,"context",return_value=(self.ticket,self.event,1)), \
+                    patch.object(p,"execute_phase",side_effect=simulate), \
+                    patch.object(p.os,"umask"), contextlib.redirect_stdout(stream), \
+                    contextlib.redirect_stderr(stream), self.assertRaisesRegex(ValueError,"^PRIVATE_PHASE_FAILED$"):
+                p.cli("verify")
+        self.assertEqual(stream.getvalue(),"")
+
+
 class RequestTests(unittest.TestCase):
     def test_profiles_are_version_independent(self):
         for project in p.PROFILES:

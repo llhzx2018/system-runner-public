@@ -1,5 +1,6 @@
 """Common private retained-original release transport; no product build or update."""
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import io
@@ -1214,6 +1215,53 @@ def fresh(c):
     need(0 <= age <= 3600, "STALE_GO")
 
 
+def public_input(body):
+    """A random correlation ID is independent of all private release data."""
+    need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
+    ticket = load(body[len(PREFIX):])
+    if not isinstance(ticket, dict) or "private_ticket" not in ticket:
+        return validate(body)
+    need(set(ticket) == {"action", "project", "private_ticket", "control"} and
+         ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue") and
+         match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
+         "PRIVATE_TICKET")
+    return ticket
+
+
+def private_request(api, ticket, event):
+    """Resolve only an unedited owner request on the private main merge PR."""
+    repo = scope(api, ticket["project"])
+    main = get(api, repo, "/git/ref/heads/main")["object"]["sha"]
+    need(match(HEX, main), "PRIVATE_MAIN")
+    prs = get(api, repo, "/commits/" + main + "/pulls?per_page=100")
+    need(isinstance(prs, list) and len(prs) < 100, "PRIVATE_PRS")
+    matches = [r for r in prs if r.get("merge_commit_sha") == main and r.get("state") == "closed"
+               and r.get("base", {}).get("ref") == "main" and owner(r.get("user", {}))]
+    need(len(matches) == 1 and pos(matches[0]["number"]), "PRIVATE_MERGE")
+    number = str(matches[0]["number"])
+    pr = get(api, repo, "/pulls/" + number)
+    need(pr.get("merged") is True and pr["merge_commit_sha"] == main and
+         owner(pr["merged_by"]) and owner(pr["user"]) and pr["base"]["ref"] == "main" and
+         all(pr[side]["repo"]["id"] == profile(ticket["project"])[1] and
+             pr[side]["repo"]["private"] is True for side in ("head", "base")), "PRIVATE_MERGE")
+    anchor = "/issues/" + number
+    rows = get(api, repo, anchor + "/comments?per_page=100")
+    need(isinstance(rows, list) and len(rows) < 100, "PRIVATE_COMMENTS")
+    prefix = "VF-S03-PRIVATE-V1 " + ticket["private_ticket"] + "\n"
+    found = [row for row in rows if str(row.get("body", "")).startswith(prefix)]
+    need(len(found) == 1 and pos(found[0]["id"]), "PRIVATE_UNIQUE")
+    row = get(api, repo, "/issues/comments/" + str(found[0]["id"]))
+    fresh(row)
+    need(row["id"] == found[0]["id"] and row["body"] == found[0]["body"] and
+         row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
+         row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
+    q = validate(row["body"][len(prefix):])
+    need(all(q[k] == ticket[k] for k in ("project", "control", "action")) and
+         q.get("integrated_source", q["source"]) == main and
+         q["source"] in (main, pr["head"]["sha"]), "PRIVATE_BINDING")
+    return {"comment": row["id"], "created": row["created_at"], "request": q}
+
+
 def context(e, env):
     c, i = e.get("comment", {}), e.get("issue", {})
     need(e.get("action") == "created" and e.get("repository", {}).get("id") == RID and
@@ -1224,7 +1272,7 @@ def context(e, env):
          "GITHUB_EVENT_NAME": "issue_comment", "GITHUB_ACTOR": OWNER, "GITHUB_ACTOR_ID": str(OID),
          "GITHUB_TRIGGERING_ACTOR": OWNER, "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "1",
          "GITHUB_WORKFLOW_REF": REPO + "/.github/workflows/" + WORKFLOW + "@refs/heads/main"}.items()), "TRUSTED_MAIN")
-    q = validate(c.get("body"))
+    q = public_input(c.get("body"))
     need(env.get("GITHUB_SHA") == env.get("GITHUB_WORKFLOW_SHA") == q["control"], "CONTROL")
     fresh(c)
     return q, c, i["number"]
@@ -2335,6 +2383,34 @@ def app06_hold_readback(api, q, root):
 def cli(phase):
     os.umask(0o077)
     q, c, number = context(load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()), os.environ)
+    if "private_ticket" not in q:
+        return execute_phase(phase, q, c, number)
+    # No private path, hash, proof, release ID or exception detail in public logs.
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            execute_phase(phase, q, c, number)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else ""
+        safe = {"PRIVATE_MAIN", "PRIVATE_PRS", "PRIVATE_MERGE", "PRIVATE_COMMENTS",
+                "PRIVATE_UNIQUE", "PRIVATE_OWNER", "PRIVATE_BINDING", "PRIVATE_DRIFT",
+                "PROOF_JOB", "PROOF_RUN", "CONTROL_ANCESTRY", "SINGLE_GO_RUN",
+                "REVIEWED_CONTROL_PR", "REVIEWED_CONTROL_JOB", "REVIEWED_CONTROL_DIFF",
+                "REVIEWED_CONTROL_TEST_IDENTITY", "REVIEWED_CONTROL_PROOF_REQUIRED",
+                "API_HTTP_401", "API_HTTP_403", "API_HTTP_404", "API_HTTP_UNKNOWN",
+                "MAIN_DRIFT", "GOV_CURRENT", "OWNING_CURRENT", "FINAL_ADMISSION",
+                "STALE_GO", "UNEDITED_OWNER_GO", "PUBLISHER_SCOPE", "RUN_IDENTITY",
+                "MAIN_SECURITY_REQUIRED", "MAIN_SECURITY_JOB", "CONTROL_CHECKOUT",
+                "REVIEWED_CONTROL_RUN", "REVIEWED_CONTROL_RUN_ANCESTRY", "REVIEWED_CONTROL_HISTORY",
+                "REVIEWED_CONTROL_BLOB", "REVIEWED_CONTROL_BASE_ANCESTRY", "REVIEWED_CONTROL_COMMENT",
+                "REVIEWED_CONTROL_NORMAL_MERGE", "REVIEWED_CONTROL_PR_INVENTORY",
+                "HOLD_SOURCE_ANCESTRY", "ORIGINAL_TREE_ENTRY", "ORIGINAL_SHA256",
+                "EXISTING_RELEASE_OR_DRAFT", "TAG_RELEASE_EXISTS", "DRAFT_UNIQUENESS",
+                "API_HTTP_422", "API_HTTP_429", "API_HTTP_502", "API_HTTP_503", "API_HTTP_504"}
+        raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
+    print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
+
+
+def execute_phase(phase, q, c, number):
     api = API()
     run = os.environ["GITHUB_RUN_ID"]
     need(match(r"[1-9][0-9]*", run), "RUN_ID")
@@ -2348,6 +2424,20 @@ def cli(phase):
             f.write("mode=" + q["action"] + "\n")
     else:
         need(root.is_dir() and not root.is_symlink() and load(local_file(root, "admitted.json")) == mark, "ADMISSION_MARKER")
+        if "private_ticket" in q:
+            ticket = q
+            need(phase == "verify" or (ticket["action"] == "issue" and
+                 phase in ("authority-recheck", "recheck", "issue", "readback")), "PRIVATE_PHASE")
+            if phase == "verify":
+                resolved = private_request(ReadOnly(), ticket, c)
+                write_private(root / "private-request.json", json.dumps(resolved).encode())
+            else:
+                resolved = load(local_file(root, "private-request.json"))
+                if phase == "authority-recheck":
+                    need(resolved == private_request(ReadOnly(), ticket, c), "PRIVATE_DRIFT")
+            q = resolved["request"]
+            need(all(ticket[k] == q[k] for k in ("action", "project", "control")), "PRIVATE_BINDING")
+            mark = {**mark, "private": resolved}
         if q["action"] == "probe":
             readonly = ReadOnly()
             if phase == "probe-read":
