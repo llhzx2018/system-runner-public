@@ -17,12 +17,12 @@ from pathlib import Path
 
 REPO = "llhzx2018/system-runner-public"
 HOLD_REPO = "llhzx2018/system-runner-public"
-HOLD_COMMIT = "1352467812d5d86b9ccc4cc061423db8ea890642"
+HOLD_COMMIT = "6e08124e23eada984da0bf5f42e963fd999d6f77"
 HOLD_LIMIT = 524288
 # Fixed reviewed common hold import closure, not caller-selected paths or pins.
 HOLD_FILES = {
-    "shared_private_hold.py": ("scripts/shared_private_hold.py", "ed6f6d1577fa0714e5587cab3d3eb40da8c44e27"),
-    "shared_private_publisher.py": ("scripts/shared_private_publisher.py", "bf684fa7b05b9a4ef8418a1f79f1a8198187932f"),
+    "shared_private_hold.py": ("scripts/shared_private_hold.py", "3f5621b41b76f9655a3e35c32fcd0fdf0482ce52"),
+    "shared_private_publisher.py": ("scripts/shared_private_publisher.py", "1ae9b1b08c296b05cc678a90ecff29ca1f51ed1d"),
     "pages_runtime.py": ("scripts/pages_runtime.py", "404c10eb9b0f7464be12a5c109ee03c9b5ed3ade"),
     "pages_contract.py": ("scripts/pages_contract.py", "f8d6cd679b809a439ead6eae3ed3e758ae3d1ec2"),
     "pages_release_admission.py": ("scripts/pages_release_admission.py", "59616f5119f0d5a936689b29011b90ccfb352950"),
