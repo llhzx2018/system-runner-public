@@ -363,7 +363,8 @@ def api_denial_receipt(method, path, code, stderr, headers):
         ("REASON", api_denial_reason(stderr)),
         ("REQUEST_ID", api_safe_header(headers, "x-github-request-id", rb"[A-Za-z0-9:-]{1,90}")),
         ("ACCEPTED_PERMISSIONS", api_safe_header(
-            headers, "x-accepted-github-permissions", rb"[A-Za-z0-9_,=; -]{1,160}")),
+            headers, "x-accepted-github-permissions",
+            rb"(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)(?:, ?(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)){0,12}")),
         ("RATE_REMAINING", api_safe_header(headers, "x-ratelimit-remaining", rb"[0-9]{1,12}")),
         ("RATE_RESET", api_safe_header(headers, "x-ratelimit-reset", rb"[0-9]{1,16}")),
         ("RETRY_AFTER", api_safe_header(headers, "retry-after", rb"[0-9]{1,10}")),
