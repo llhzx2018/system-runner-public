@@ -696,7 +696,16 @@ def main_identity(api, repo, q):
     if dev01_transition:
         allowed = frozenset(DEV01_V085_CONTROL_DIFF)
     reviewed = "reviewed_control" in q
-    need(bool(allowed) or (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]), "INTEGRATION_MODE_NOT_ADOPTED")
+    # Future APP06 regular releases use the ordinary source-ancestor and
+    # identical-tree contract. The frozen v0.1.20 control/history case remains
+    # exclusively on its existing strict route; no new v020 recovery eligibility.
+    app06_regular_same_tree = (
+        q["project"] == "APP06" and repo == profile("APP06")[0]
+        and tuple(map(int, q["version"].split("."))) > (0, 1, 20)
+        and integrated_tree == q["tree"] and not reviewed)
+    need(bool(allowed) or app06_regular_same_tree or
+         (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]),
+         "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
     need(comparison.get("too_large") is not True, "INTEGRATION_DIFF_TRUNCATED")
     need(comparison.get("status") == "ahead" and comparison.get("behind_by") == 0 and
@@ -708,10 +717,12 @@ def main_identity(api, repo, q):
     integrated = tree_inventory(api, repo, integrated_tree)
     changed = sorted(path for path in set(original) | set(integrated)
                      if original.get(path) != integrated.get(path))
-    # APP01 normal merge: the original tested commit is a proven ancestor
-    # and the entire immutable Tree is exactly identical. No diff allowance
-    # is widened; all nonempty diffs retain the existing strict gate.
-    if q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"]:
+    # APP01 existing identical-tree route, plus APP06 regular post-v020
+    # releases. Both still require exact live main, tested source ancestry,
+    # non-truncated complete tree inventory and zero changed blobs.
+    # This is integration identity only, NEVER machine/hold/release admission.
+    if ((q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"])
+            or app06_regular_same_tree):
         need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
         return
     if any(path in INTEGRATION_PROTECTED_PATHS for path in changed):
