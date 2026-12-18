@@ -454,6 +454,60 @@ class IntegratedIdentityTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
                 p.main_identity(bad, p.profile("APP01")[0], q)
 
+    def test_app03_future_patch_private_same_tree_and_exact_parent_only(self):
+        q=req("APP03","2.8.16")
+        repo=p.profile("APP03")[0]
+        parent="8"*40
+        q.update(integrated_source="2"*40,integrated_tree=q["tree"])
+        q["proofs"][0]["step"]="Read-only verify approved Private originals and owning identity"
+        for i,step in enumerate(("Existing FIFO and exact APP03 update acceptance",
+                                "Retain only independently qualified originals via SYS03 common module")):
+            q["proofs"].append(dict(repo="OWNING",run=10,job=20+i,attempt=1,head=parent,step=step))
+        def validate_private(x):
+            return p.validate(p.PREFIX+json.dumps(x),private=True)
+        self.assertEqual(validate_private(q),q)
+        self.assertEqual(validate_private(dict(q,action="resume",resume_release_id=82))["action"],"resume")
+        with self.assertRaisesRegex(ValueError,"APP03_PRIVATE_REQUIRED"):
+            parse(q)
+        for change in (dict(run=12),dict(head="f"*40),dict(attempt=2),dict(step="other")):
+            with patch.dict(q["proofs"][-1],change), self.assertRaisesRegex(ValueError,"APP03_OWNING_PROOFS"):
+                validate_private(q)
+        with self.assertRaisesRegex(ValueError,"APP03_VERIFICATION"):
+            validate_private(dict(q,proofs=q["proofs"][1:]))
+        parents=[dict(sha=parent),dict(sha=q["source"])]
+        class Merged(IntegrationAPI):
+            def call(self,path,**kw):
+                if path.endswith("/git/commits/"+parent):
+                    return dict(sha=parent,tree=dict(sha="9"*40))
+                result=super().call(path,**kw)
+                if path.endswith("/git/commits/"+self.q["integrated_source"]):
+                    result["parents"]=parents
+                return result
+        api=Merged(q)
+        with patch.object(p,"text_at",return_value=("2.8.15",H)):
+            p.main_identity(api,repo,q)
+            for change in (dict(version="2.8.15"),dict(version="2.9.0"),dict(integrated_tree="9"*40)):
+                with self.assertRaisesRegex(ValueError,"INTEGRATION_MODE_NOT_ADOPTED"):
+                    changed=dict(q,**change)
+                    p.main_identity(Merged(changed),repo,changed)
+            with patch.dict(parents[1],sha="0"*40), self.assertRaisesRegex(ValueError,"APP03_PRODUCT_PARENTS"):
+                p.main_identity(api,repo,q)
+            with patch.object(p,"tree_inventory",side_effect=[{},{"other":1}]), \
+                    self.assertRaisesRegex(ValueError,"INTEGRATION_IDENTICAL_TREE_INVENTORY"):
+                p.main_identity(api,repo,q)
+            api.status="diverged"
+            with self.assertRaisesRegex(ValueError,"ORIGINAL_SOURCE_NOT_MERGED"):
+                p.main_identity(api,repo,q)
+        with patch.object(p,"text_at",return_value=("2.8.14",H)), self.assertRaisesRegex(ValueError,"APP03_PREVIOUS_VERSION"):
+            p.main_identity(api,repo,q)
+        receipt=dict(source=q["source"],tree=q["tree"],version=q["version"],migration="NONE",
+                     provider_authority="READ_ONLY_FIRST",historical_http_atomic=True,authorization_http=True,
+                     history_reconciled=True,rollback=True,preissue_online_fixture=True,full=p.sha(DATA),update=p.sha(DATA))
+        p.app03_originals(q,receipt)
+        for field in receipt:
+            with patch.dict(receipt,{field:None}),self.assertRaisesRegex(ValueError,"APP03_ORIGINALS"):
+                p.app03_originals(q,receipt)
+
     def test_app01_empty_diff_distinct_tree_rejected(self):
         q = self.dual()
         api = IntegrationAPI(q)

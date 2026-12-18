@@ -169,6 +169,25 @@ def assets(q):
     return {file_name(a): a for a in q["assets"]}
 
 
+def app03_adjacent_merge(q):
+    v = q.get("version")
+    return (q.get("project") == "APP03" and match(r"2\.8\.[1-9][0-9]{0,8}", v)
+            and int(v.split(".")[-1]) > 15 and "reviewed_control" not in q
+            and match(HEX, q.get("integrated_source")) and q.get("integrated_source") != q.get("source")
+            and q.get("integrated_tree") == q.get("tree"))
+
+
+def app03_owning_parent(q):
+    steps = ("Existing FIFO and exact APP03 update acceptance",
+             "Retain only independently qualified originals via SYS03 common module")
+    found = [x for x in q["proofs"] if x["repo"] == "OWNING" and x["step"] in steps]
+    need(len(found) == 2 and {x["step"] for x in found} == set(steps) and
+         len({(x["run"], x["head"]) for x in found}) == 1 and
+         len({x["job"] for x in found}) == 2 and all(x["attempt"] == 1 for x in found),
+         "APP03_OWNING_PROOFS")
+    return found[0]["head"]
+
+
 def validate(body, *, private=False):
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
     q = load(body[len(PREFIX):])
@@ -198,7 +217,8 @@ def validate(body, *, private=False):
     dual_fields = fields | {"integrated_source", "integrated_tree"}
     reviewed_fields = dual_fields | {"reviewed_control"}
     resume_fields = fields | {"resume_release_id"}
-    private_resume = (private and set(q) == reviewed_fields | {"resume_release_id"}
+    private_resume = (private and (set(q) == reviewed_fields | {"resume_release_id"} or
+                      (set(q) == dual_fields | {"resume_release_id"} and app03_adjacent_merge(q)))
                       and q.get("project") == "APP03" and q.get("action") == "resume"
                       and pos(q.get("resume_release_id")))
     need(private_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
@@ -244,8 +264,14 @@ def validate(body, *, private=False):
         key = (p["repo"], p["run"], p["job"])
         need(key not in seen, "DUPLICATE_PROOF")
         seen.add(key)
-    if private_resume or set(q) == reviewed_fields:
+    if "reviewed_control" in q:
         reviewed_control_request(q)
+    if app03_adjacent_merge(q):
+        need(private, "APP03_PRIVATE_REQUIRED")
+        app03_owning_parent(q)
+        need(q["action"] == "verify" or any(x["repo"] == "SYS03" and x["attempt"] == 1 and
+             x["step"] == "Read-only verify approved Private originals and owning identity"
+             for x in q["proofs"]), "APP03_VERIFICATION")
     return q
 
 
@@ -770,7 +796,7 @@ def main_identity(api, repo, q):
     integrated_tree = q.get("integrated_tree", q["tree"])
     main_is(api, repo, integrated_source)
     commit_tree(api, repo, q["source"], q["tree"])
-    commit_tree(api, repo, integrated_source, integrated_tree)
+    integrated_commit = commit_tree(api, repo, integrated_source, integrated_tree)
     if integrated_source == q["source"]:
         need("reviewed_control" not in q and integrated_tree == q["tree"], "INTEGRATED_TREE_MISMATCH")
         return
@@ -807,7 +833,17 @@ def main_identity(api, repo, q):
         q["project"] == "APP06" and repo == profile("APP06")[0]
         and tuple(map(int, q["version"].split("."))) > (0, 1, 20)
         and integrated_tree == q["tree"] and not reviewed)
-    need(bool(allowed) or app06_regular_same_tree or
+    app03_regular = repo == profile("APP03")[0] and app03_adjacent_merge(q)
+    if app03_regular:
+        parent = app03_owning_parent(q)
+        need(parent not in (q["source"], integrated_source) and
+             [x["sha"] for x in integrated_commit.get("parents", [])] == [parent, q["source"]],
+             "APP03_PRODUCT_PARENTS")
+        previous = get(api, repo, "/git/commits/" + parent)
+        need(previous.get("sha") == parent and match(HEX, previous.get("tree", {}).get("sha")) and
+             text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip() ==
+             "2.8." + str(int(q["version"].split(".")[-1]) - 1), "APP03_PREVIOUS_VERSION")
+    need(bool(allowed) or app06_regular_same_tree or app03_regular or
          (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]),
          "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
@@ -821,12 +857,12 @@ def main_identity(api, repo, q):
     integrated = tree_inventory(api, repo, integrated_tree)
     changed = sorted(path for path in set(original) | set(integrated)
                      if original.get(path) != integrated.get(path))
-    # APP01 existing identical-tree route, plus APP06 regular post-v020
+    # APP01 existing identical-tree route, plus APP03 and APP06 regular
     # releases. Both still require exact live main, tested source ancestry,
     # non-truncated complete tree inventory and zero changed blobs.
     # This is integration identity only, NEVER machine/hold/release admission.
     if ((q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"])
-            or app06_regular_same_tree):
+            or app06_regular_same_tree or app03_regular):
         need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
         return
     if any(path in INTEGRATION_PROTECTED_PATHS for path in changed):
@@ -1607,10 +1643,22 @@ def stage(api, q, root):
     for name, a in assets(q).items():
         raw = read_blob(api, repo, q["hold_tree"], a, q, emit=True)
         write_private(root / name, raw)
+    if app03_adjacent_merge(q):
+        app03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")))
     main_is(api, GOV, q["gov"])
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
+
+
+def app03_originals(q, receipt):
+    specs = assets(q)
+    need(all(receipt.get(k) == q[k] for k in ("source", "tree", "version")) and
+         receipt.get("migration") == "NONE" and receipt.get("provider_authority") == "READ_ONLY_FIRST" and
+         all(receipt.get(k) is True for k in ("historical_http_atomic", "authorization_http",
+             "history_reconciled", "rollback", "preissue_online_fixture")) and
+         all(receipt.get(k.lower()) == specs["VF_Infra_V"+q["version"]+"_"+k+".zip"]["sha256"]
+             for k in ("FULL", "UPDATE")), "APP03_ORIGINALS")
 
 
 def staged(q, root):
