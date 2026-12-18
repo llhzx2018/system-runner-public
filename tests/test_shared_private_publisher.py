@@ -185,6 +185,17 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("private repo metadata", output)
         self.assertNotIn("secret_or_private_value", output)
 
+    def test_known_github_message_is_classified_only_from_bounded_body(self):
+        response = (b"HTTP/2.0 403 Forbidden\r\n"
+                    b"x-github-request-id: DE:45\r\n\r\n"
+                    b'{"message":"Resource not accessible by personal access token",'
+                    b'"secret":"private-response-token"}')
+        error, _, printer = self.run_api(1, response, b"gh: HTTP 403")
+        self.assertEqual(str(error), "API_HTTP_403")
+        output = " ".join(str(c) for c in printer.call_args_list)
+        self.assertIn("REASON=PAT_PERMISSION_DENIED", output)
+        self.assertNotIn("private-response-token", output)
+
     def test_success_body_and_binary_are_unchanged(self):
         obj, invoke, printer = self.run_api(
             0, b'HTTP/2.0 200 OK\r\nx-github-request-id: ABCD\r\n\r\n{"ok":true}')
