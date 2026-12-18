@@ -1215,6 +1215,21 @@ def fresh(c):
     need(0 <= age <= 3600, "STALE_GO")
 
 
+def app03_review_probe(api):
+    """Exercise the PR read required by reviewed_control, without any write."""
+    repo = scope(api, "APP03", write=True)
+    print("SHARED_PUBLISHER_PROBE=REVIEWED_CONTROL_PR_GET", flush=True)
+    rows = get(api, repo, "/pulls?state=closed&per_page=1")
+    need(isinstance(rows, list) and len(rows) == 1 and pos(rows[0].get("number")),
+         "REVIEWED_CONTROL_INVENTORY")
+    path = "/pulls/" + str(rows[0]["number"])
+    pr = get(api, repo, path)
+    need(pr.get("number") == rows[0]["number"] and pr.get("state") == "closed" and
+         pr["base"]["repo"]["id"] == profile("APP03")[1], "REVIEWED_CONTROL_PR")
+    need(isinstance(get(api, repo, path + "/files?per_page=1"), list), "REVIEWED_CONTROL_PR_FILES")
+    print("SHARED_PUBLISHER_REVIEWED_CONTROL_PR_GET=PASS", flush=True)
+
+
 def public_input(body):
     """A random correlation ID is independent of all private release data."""
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
@@ -2452,6 +2467,8 @@ def execute_phase(phase, q, c, number):
                 for project in q["projects"]:
                     scope(readonly, project, write=True)
                     print("SHARED_PUBLISHER_EXISTING_WRITE_SCOPE=PASS;PROJECT=" + project)
+                if q["projects"] == ["APP03"]:
+                    app03_review_probe(readonly)
                 print("SHARED_PUBLISHER_SCOPE_PROBE=PASS;MUTATIONS=0")
             else:
                 raise ValueError("PROBE_PHASE")
