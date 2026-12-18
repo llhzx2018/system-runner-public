@@ -54,6 +54,23 @@ class PrivateRequestTests(unittest.TestCase):
         self.assertTrue(path.startswith("repos/"+self.repo))
         return self.routes[path.removeprefix("repos/"+self.repo)]
 
+    def test_review_probe_only_reads_registered_endpoints(self):
+        repo="repos/"+self.repo
+        self.routes[""]["permissions"]={"push":True}
+        self.routes["/pulls?state=closed&per_page=1"]=[self.pr]
+        self.routes["/pulls/42/files?per_page=1"]=[]
+        with patch.object(self,"call",wraps=self.call) as calls:
+            p.app03_review_probe(self)
+            self.assertEqual([c.args for c in calls.call_args_list],
+                             [(repo+v,) for v in ("","/pulls?state=closed&per_page=1",
+                              "/pulls/42","/pulls/42/files?per_page=1")])
+        with patch.dict(self.pr,number="../elsewhere"), self.assertRaises(ValueError):
+            p.app03_review_probe(self)
+        with patch.object(self,"call",side_effect=[self.routes[""],ValueError("API_HTTP_403")]) as calls, \
+                self.assertRaisesRegex(ValueError,"API_HTTP_403"):
+            p.app03_review_probe(self)
+        self.assertEqual(calls.call_count,2)
+
     def test_bound_request_only(self):
         ticket = p.public_input(p.PREFIX+json.dumps(self.ticket))
         self.assertEqual(p.private_request(self,ticket,self.event)["request"],self.q)
