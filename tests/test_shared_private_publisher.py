@@ -139,8 +139,8 @@ class RequestTests(unittest.TestCase):
 class ApiDenialDiagnosticsTests(unittest.TestCase):
     def run_api(self, response, stdout, stderr=b"", binary=False, **kw):
         completed = p.subprocess.CompletedProcess(["gh"], response, stdout, stderr)
-        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret", "HOME": "/tmp", "PATH": "/usr/bin"}), \\
-             patch.object(p.subprocess, "run", return_value=completed) as invoke, \\
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret", "HOME": "/tmp", "PATH": "/usr/bin"}), \
+             patch.object(p.subprocess, "run", return_value=completed) as invoke, \
              patch("builtins.print") as printer:
             try:
                 result = p.API().call("repos/llhzx2018/app-cloud/releases",
@@ -151,14 +151,14 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
                 return error, invoke, printer
 
     def test_failed_draft_release_has_safe_endpoint_reason_and_headers(self):
-        response = (b"HTTP/2.0 403 Forbidden\\r\\n"
-                    b"x-github-request-id: AB:12:CD\\r\\n"
-                    b"x-accepted-github-permissions: contents=write\\r\\n"
-                    b"x-ratelimit-remaining: 4981\\r\\n"
-                    b"retry-after: 15\\r\\n\\r\\n"
+        response = (b"HTTP/2.0 403 Forbidden\r\n"
+                    b"x-github-request-id: AB:12:CD\r\n"
+                    b"x-accepted-github-permissions: contents=write\r\n"
+                    b"x-ratelimit-remaining: 4981\r\n"
+                    b"retry-after: 15\r\n\r\n"
                     b'{"message":"private-api-body-with-secret"}')
         error, invoke, printer = self.run_api(
-            1, response, b"gh: Resource not accessible by personal access token (HTTP 403)\\n"
+            1, response, b"gh: Resource not accessible by personal access token (HTTP 403)\n"
             b"Authorization: Bearer synthetic-secret")
         self.assertEqual(str(error), "API_HTTP_403")
         self.assertIn("--include", invoke.call_args.args[0])
@@ -172,9 +172,9 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
             self.assertNotIn(forbidden, payload)
 
     def test_unknown_403_and_untrusted_header_are_redacted(self):
-        response = (b"HTTP/2 403 Forbidden\\n"
-                    b"x-accepted-github-permissions: secret_or_private_value\\n"
-                    b"x-github-request-id: secret=value\\n\\n"
+        response = (b"HTTP/2 403 Forbidden\n"
+                    b"x-accepted-github-permissions: secret_or_private_value\n"
+                    b"x-github-request-id: secret=value\n\n"
                     b'{"message":"private repo metadata"}')
         error, _, printer = self.run_api(1, response, b"gh: private repo metadata (HTTP 403)")
         self.assertEqual(str(error), "API_HTTP_403")
@@ -187,19 +187,19 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
 
     def test_success_body_and_binary_are_unchanged(self):
         obj, invoke, printer = self.run_api(
-            0, b'HTTP/2.0 200 OK\\r\\nx-github-request-id: ABCD\\r\\n\\r\\n{"ok":true}')
+            0, b'HTTP/2.0 200 OK\r\nx-github-request-id: ABCD\r\n\r\n{"ok":true}')
         self.assertEqual(obj, {"ok": True})
         self.assertFalse(printer.called)
         self.assertIn("--include", invoke.call_args.args[0])
-        data, _, _ = self.run_api(0, b"HTTP/2.0 200 OK\\r\\n\\r\\n\\x00\\xff", binary=True)
-        self.assertEqual(data, b"\\x00\\xff")
+        data, _, _ = self.run_api(0, b"HTTP/2.0 200 OK\r\n\r\n\x00\xff", binary=True)
+        self.assertEqual(data, b"\x00\xff")
 
     def test_not_found_missing_preserves_read_only_behavior(self):
         completed = p.subprocess.CompletedProcess(
-            ["gh"], 1, b"HTTP/1.1 404 Not Found\\r\\n\\r\\n{}",
+            ["gh"], 1, b"HTTP/1.1 404 Not Found\r\n\r\n{}",
             b"gh: HTTP 404")
-        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \\
-             patch.object(p.subprocess, "run", return_value=completed), \\
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \
+             patch.object(p.subprocess, "run", return_value=completed), \
              patch("builtins.print") as printer:
             self.assertIsNone(p.API().call("repos/llhzx2018/app-cloud/git/ref/tags/v2.8.15",
                                            missing=True))
