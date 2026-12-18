@@ -1215,9 +1215,57 @@ def fresh(c):
     need(0 <= age <= 3600, "STALE_GO")
 
 
+class App03MergeEvidence:
+    """Read merged PR metadata in the authorized read phase of this run.
+
+    Only the three private PR routes used by reviewed_control are eligible.
+    The writer still reads live Git objects, main, public proofs and releases.
+    It reruns the complete identity algorithm and cannot supply new PR data.
+    """
+    prefix = "repos/" + profile("APP03")[0]
+    routes = (r"/pulls/[1-9][0-9]*(?:/files\?per_page=100)?",
+              r"/commits/[0-9a-f]{40}/pulls\?per_page=100")
+
+    def __init__(self, api, records=None):
+        self.api = api
+        self.collect = records is None
+        self.records = {} if self.collect else records
+        need(isinstance(self.records, dict), "PRIVATE_REVIEW_RECORD")
+
+    @staticmethod
+    def project(route, row):
+        if route.startswith("/commits/"):
+            return [{k: r[k] for k in ("number", "state", "merged_at", "merge_commit_sha")} for r in row]
+        if "/files?" in route:
+            return [{k: r[k] for k in ("filename", "status", "sha")} for r in row]
+        need(row["merged"] is True and row["state"] == "closed", "REVIEWED_CONTROL_PR")
+        pr = {k: row[k] for k in ("number", "state", "merged", "merge_commit_sha", "changed_files")}
+        for field in ("user", "merged_by"):
+            pr[field] = {k: row[field][k] for k in ("id", "login")}
+        for side, key in (("base", "ref"), ("head", "sha")):
+            repo = {k: row[side]["repo"][k] for k in ("id", "full_name", "private")}
+            pr[side] = {key: row[side][key], "repo": repo}
+        return pr
+
+    def call(self, path, **kw):
+        route = path[len(self.prefix):] if path.startswith(self.prefix + "/") else ""
+        if not any(match(pattern, route) for pattern in self.routes):
+            return self.api.call(path, **kw)
+        need(not kw, "PRIVATE_REVIEW_OPERATION")
+        if self.collect:
+            row = self.project(route, self.api.call(path))
+            need(self.records.setdefault(route, row) == row, "PRIVATE_REVIEW_DRIFT")
+        need(route in self.records, "PRIVATE_REVIEW_RECORD")
+        return self.records[route]
+
+    def upload(self, *args):
+        need(not self.collect, "READ_ONLY_OPERATION")
+        return self.api.upload(*args)
+
+
 def app03_review_probe(api):
     """Exercise the PR read required by reviewed_control, without any write."""
-    repo = scope(api, "APP03", write=True)
+    repo = scope(api, "APP03")
     print("SHARED_PUBLISHER_PROBE=REVIEWED_CONTROL_PR_GET", flush=True)
     rows = get(api, repo, "/pulls?state=closed&per_page=1")
     need(isinstance(rows, list) and len(rows) == 1 and pos(rows[0].get("number")),
@@ -1228,6 +1276,18 @@ def app03_review_probe(api):
          pr["base"]["repo"]["id"] == profile("APP03")[1], "REVIEWED_CONTROL_PR")
     need(isinstance(get(api, repo, path + "/files?per_page=1"), list), "REVIEWED_CONTROL_PR_FILES")
     print("SHARED_PUBLISHER_REVIEWED_CONTROL_PR_GET=PASS", flush=True)
+
+
+def app03_writer_probe(api):
+    """Check the writer's remaining live reads without testing a mutation."""
+    repo = scope(api, "APP03", write=True)
+    main = get(api, repo, "/git/ref/heads/main")["object"]["sha"]
+    need(match(HEX, main), "PRIVATE_MAIN")
+    need(get(api, repo, "/git/commits/" + main)["sha"] == main, "GIT_COMMIT_TREE")
+    need(isinstance(get(api, repo, "/releases?per_page=1"), list), "RELEASE_INVENTORY")
+    need(isinstance(get(api, REPO, "/issues/comments?per_page=1"), list), "REVIEWED_CONTROL_COMMENT")
+    need(isinstance(get(api, REPO, "/actions/runs?per_page=1")["workflow_runs"], list), "REVIEWED_CONTROL_RUN")
+    print("SHARED_PUBLISHER_WRITER_LIVE_GET=PASS", flush=True)
 
 
 def public_input(body):
@@ -2420,7 +2480,8 @@ def cli(phase):
                 "REVIEWED_CONTROL_NORMAL_MERGE", "REVIEWED_CONTROL_PR_INVENTORY",
                 "HOLD_SOURCE_ANCESTRY", "ORIGINAL_TREE_ENTRY", "ORIGINAL_SHA256",
                 "EXISTING_RELEASE_OR_DRAFT", "TAG_RELEASE_EXISTS", "DRAFT_UNIQUENESS",
-                "API_HTTP_422", "API_HTTP_429", "API_HTTP_502", "API_HTTP_503", "API_HTTP_504"}
+                "API_HTTP_422", "API_HTTP_429", "API_HTTP_502", "API_HTTP_503", "API_HTTP_504",
+                "PRIVATE_REVIEW_DRIFT", "PRIVATE_REVIEW_RECORD", "PRIVATE_REVIEW_OPERATION"}
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
@@ -2461,6 +2522,8 @@ def execute_phase(phase, q, c, number):
                     registry_scope(registry, project)
                     scope(readonly, project)
                     print("SHARED_PUBLISHER_PRIVATE_READ_SCOPE=PASS;PROJECT=" + project)
+                if q["projects"] == ["APP03"]:
+                    app03_review_probe(readonly)
                 write_private(root / "probe.json", json.dumps(q).encode())
             elif phase == "probe-write-scope":
                 need(load(local_file(root, "probe.json")) == q, "PROBE_MARKER")
@@ -2468,7 +2531,7 @@ def execute_phase(phase, q, c, number):
                     scope(readonly, project, write=True)
                     print("SHARED_PUBLISHER_EXISTING_WRITE_SCOPE=PASS;PROJECT=" + project)
                 if q["projects"] == ["APP03"]:
-                    app03_review_probe(readonly)
+                    app03_writer_probe(readonly)
                 print("SHARED_PUBLISHER_SCOPE_PROBE=PASS;MUTATIONS=0")
             else:
                 raise ValueError("PROBE_PHASE")
@@ -2512,11 +2575,24 @@ def execute_phase(phase, q, c, number):
                 raise ValueError("APP07_HOLD_PHASE")
             print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
+        split_review = "private" in mark and q["project"] == "APP03" and "reviewed_control" in q
+        if split_review and phase in ("recheck", "issue"):
+            raw = local_file(root, "merged-control.json")
+            mark["merge_evidence"] = sha(raw)
+            if phase == "issue":
+                api = App03MergeEvidence(api, load(raw))
         if phase == "verify":
             stage(api, q, root)
         elif phase == "authority-recheck":
+            if split_review:
+                api = App03MergeEvidence(ReadOnly())
             gov_owning(api, q)
             staged(q, root)
+            if split_review:
+                need(api.records, "PRIVATE_REVIEW_RECORD")
+                raw = json.dumps(api.records, sort_keys=True).encode()
+                write_private(root / "merged-control.json", raw)
+                mark["merge_evidence"] = sha(raw)
             write_private(root / "authority.json", json.dumps(mark).encode())
         elif phase == "recheck":
             need(load(local_file(root, "authority.json")) == mark, "AUTHORITY_RECHECK")
