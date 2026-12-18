@@ -89,7 +89,7 @@ class PrivateRequestTests(unittest.TestCase):
     def test_bound_request_only(self):
         ticket = p.public_input(p.PREFIX+json.dumps(self.ticket))
         self.assertEqual(p.private_request(self,ticket,self.event)["request"],self.q)
-        for change in (dict(action="resume"),dict(private_ticket="not-opaque"),
+        for change in (dict(action="delete"),dict(private_ticket="not-opaque"),
                        dict(project="APP01"),dict(source=H),dict(url="https://example.invalid")):
             with self.assertRaises(ValueError):
                 p.public_input(p.PREFIX+json.dumps({**ticket,**change}))
@@ -1024,6 +1024,21 @@ class Fake:
 
 
 class ReviewedApp03ControlTests(unittest.TestCase):
+    def test_resume_private_only_requires_exact_review_and_verify(self):
+        q,_,_,_,_=self.fixture()
+        q.update(action="resume",resume_release_id=812)
+        with self.assertRaisesRegex(ValueError,"RESUME_VERIFICATION"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+        q["proofs"].append(dict(repo="SYS03",run=23,job=24,head=H,attempt=1,
+                               step="Read-only verify approved Private originals and owning identity"))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with self.assertRaises(ValueError):
+            p.public_input(p.PREFIX+json.dumps(q))
+        for change in (dict(resume_release_id=True),dict(project="APP01"),dict(reviewed_control={}),
+                       dict(action="issue"),dict(resume_release_id=0)):
+            with self.assertRaises(ValueError):
+                p.validate(p.PREFIX+json.dumps(dict(q,**change)),private=True)
+
     def fixture(self):
         q = req("APP03", "9.8.7")
         q.update(integrated_source="2"*40, integrated_tree="3"*40)
@@ -1514,6 +1529,38 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(api.rel["id"],480987570)
             self.assertFalse(api.rel["draft"])
             p.readback(api,q,root)
+
+    def test_app03_resume_checks_author_and_never_recreates_missing_draft(self):
+        q=dict(req("APP03"),action="resume",resume_release_id=812)
+        with tempfile.TemporaryDirectory() as d, patch.object(p,"write_private",side_effect=lambda path,raw:path.write_bytes(raw)):
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            api.empty_release_inventory_reads=2
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            with patch.dict(api.rel,body="altered"), self.assertRaisesRegex(ValueError,"RESUME_RELEASE_CONTENT"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.resume_publish(api,q,root)
+            self.assertNotIn(("POST","/releases"),api.mutations)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),4)
+            p.readback(api,q,root)
+
+    def test_delayed_app03_listing_still_requires_unique_draft(self):
+        q=dict(req("APP03"),action="resume",resume_release_id=812)
+        api=Fake(q);self.setup_resume_draft(api,q)
+        with patch.object(p.time,"sleep") as delay:
+            api.empty_release_inventory_reads=3
+            args=(api,p.profile("APP03")[0],"v"+q["version"],812,q["source"])
+            p.sole_draft(*args)
+            self.assertEqual(delay.call_count,2)
+            api.empty_release_inventory_reads=9
+            with self.assertRaisesRegex(ValueError,"DRAFT_UNIQUENESS"):
+                p.sole_draft(*args)
+            self.assertEqual(api.mutations,[])
 
     def test_resume_partial_draft_keeps_verified_assets_and_uploads_only_missing(self):
         q=self.resume_request()

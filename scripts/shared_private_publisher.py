@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -168,7 +169,7 @@ def assets(q):
     return {file_name(a): a for a in q["assets"]}
 
 
-def validate(body):
+def validate(body, *, private=False):
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
     q = load(body[len(PREFIX):])
     need(isinstance(q, dict), "REQUEST_OBJECT")
@@ -197,15 +198,22 @@ def validate(body):
     dual_fields = fields | {"integrated_source", "integrated_tree"}
     reviewed_fields = dual_fields | {"reviewed_control"}
     resume_fields = fields | {"resume_release_id"}
-    need(set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
-    if set(q) == resume_fields:
+    private_resume = (private and set(q) == reviewed_fields | {"resume_release_id"}
+                      and q.get("project") == "APP03" and q.get("action") == "resume"
+                      and pos(q.get("resume_release_id")))
+    need(private_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
+    if private_resume:
+        need(any(isinstance(v, dict) and v.get("repo") == "SYS03" and v.get("attempt") == 1 and
+                 v.get("step") == "Read-only verify approved Private originals and owning identity"
+                 for v in q["proofs"]), "RESUME_VERIFICATION")
+    elif set(q) == resume_fields:
         need(q["action"] == "resume" and q["project"] == "APP07" and
              q["version"] == "0.1.5" and type(q["resume_release_id"]) is int and
              q["resume_release_id"] == 480987570, "RESUME_SCOPE")
     else:
         need(q["action"] != "resume", "RESUME_ID_REQUIRED")
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
-    if set(q) in (dual_fields, reviewed_fields):
+    if private_resume or set(q) in (dual_fields, reviewed_fields):
         need(all(match(HEX, q[k]) for k in ("integrated_source", "integrated_tree")) and
              (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]),
              "INTEGRATED_IDENTITY")
@@ -236,7 +244,7 @@ def validate(body):
         key = (p["repo"], p["run"], p["job"])
         need(key not in seen, "DUPLICATE_PROOF")
         seen.add(key)
-    if set(q) == reviewed_fields:
+    if private_resume or set(q) == reviewed_fields:
         reviewed_control_request(q)
     return q
 
@@ -245,7 +253,8 @@ def reviewed_control_request(q):
     if q.get("project") == "DEV01":
         return dev01_reviewed_control_request(q)
     r = q.get("reviewed_control")
-    need(q.get("project") == "APP03" and q.get("action") in ("verify", "issue") and
+    need(q.get("project") == "APP03" and (q.get("action") in ("verify", "issue") or
+         (q.get("action") == "resume" and pos(q.get("resume_release_id")))) and
          isinstance(r, dict) and set(r) == {"pr", "source", "tree", "merge", "run", "job"} and
          all(pos(r[k]) for k in ("pr", "run", "job")) and
          all(match(HEX, r[k]) for k in ("source", "tree", "merge")) and
@@ -1297,7 +1306,7 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue") and
+         ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue", "resume") and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -1330,7 +1339,7 @@ def private_request(api, ticket, event):
     need(row["id"] == found[0]["id"] and row["body"] == found[0]["body"] and
          row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
-    q = validate(row["body"][len(prefix):])
+    q = validate(row["body"][len(prefix):], private=True)
     need(all(q[k] == ticket[k] for k in ("project", "control", "action")) and
          q.get("integrated_source", q["source"]) == main and
          q["source"] in (main, pr["head"]["sha"]), "PRIVATE_BINDING")
@@ -1416,6 +1425,12 @@ def sole_draft(api, repo, tag, rid, source, allow_unlisted=False):
     if not matches:
         # A just-created draft may not be exposed by the authenticated list view.
         matches = release_inventory(api, repo, tag)
+    if not matches and repo == profile("APP03")[0]:
+        for delay in (5, 10, 20):
+            time.sleep(delay)
+            matches = release_inventory(api, repo, tag)
+            if matches:
+                break
     if matches:
         need(len(matches) == 1 and matches[0].get("id") == rid and
              matches[0].get("draft") is True, "DRAFT_UNIQUENESS")
@@ -1485,7 +1500,7 @@ def release_notes(q):
 
 
 def resume_marker(api, q, root):
-    """Validate only the exact Owner-authorized pre-existing APP07 draft."""
+    """Validate the exact Owner-authorized pre-existing release."""
     staged(q, root)
     repo = scope(api, q["project"])
     main_identity(api, repo, q)
@@ -1499,6 +1514,9 @@ def resume_marker(api, q, root):
     matches = release_inventory(api, repo, tag)
     if not matches:
         matches = release_inventory(api, repo, tag)
+    if q["project"] == "APP03":
+        need(len(matches) == 1 and owner(rel.get("author", {})), "RESUME_RELEASE_UNIQUENESS")
+        release_identity(matches[0], tag, q["source"], draft, rid)
     if matches:
         need(len(matches) == 1 and matches[0].get("id") == rid,
              "RESUME_RELEASE_UNIQUENESS")
@@ -1570,7 +1588,7 @@ def resume_publish(api, q, root):
     tag_identity(api, repo, tag, q["source"])
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
-                allow_unlisted=True)
+                allow_unlisted=q["project"] == "APP07")
     final = get(api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)
@@ -2481,7 +2499,10 @@ def cli(phase):
                 "HOLD_SOURCE_ANCESTRY", "ORIGINAL_TREE_ENTRY", "ORIGINAL_SHA256",
                 "EXISTING_RELEASE_OR_DRAFT", "TAG_RELEASE_EXISTS", "DRAFT_UNIQUENESS",
                 "API_HTTP_422", "API_HTTP_429", "API_HTTP_502", "API_HTTP_503", "API_HTTP_504",
-                "PRIVATE_REVIEW_DRIFT", "PRIVATE_REVIEW_RECORD", "PRIVATE_REVIEW_OPERATION"}
+                "PRIVATE_REVIEW_DRIFT", "PRIVATE_REVIEW_RECORD", "PRIVATE_REVIEW_OPERATION",
+                "RESUME_RELEASE_UNIQUENESS", "RESUME_RELEASE_CONTENT", "RESUME_ASSET_INVENTORY",
+                "RESUME_TAG_CREATE", "RESUME_EXISTING_ASSET_BYTES", "RELEASE_IDENTITY",
+                "REMOTE_ASSET_METADATA", "TAG_IDENTITY", "REMOTE_ORIGINAL_BYTES"}
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
@@ -2502,8 +2523,8 @@ def execute_phase(phase, q, c, number):
         need(root.is_dir() and not root.is_symlink() and load(local_file(root, "admitted.json")) == mark, "ADMISSION_MARKER")
         if "private_ticket" in q:
             ticket = q
-            need(phase == "verify" or (ticket["action"] == "issue" and
-                 phase in ("authority-recheck", "recheck", "issue", "readback")), "PRIVATE_PHASE")
+            need(phase == "verify" or (ticket["action"] in ("issue", "resume") and
+                 phase in ("authority-recheck", "recheck", ticket["action"], "readback")), "PRIVATE_PHASE")
             if phase == "verify":
                 resolved = private_request(ReadOnly(), ticket, c)
                 write_private(root / "private-request.json", json.dumps(resolved).encode())
@@ -2576,10 +2597,10 @@ def execute_phase(phase, q, c, number):
             print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
         split_review = "private" in mark and q["project"] == "APP03" and "reviewed_control" in q
-        if split_review and phase in ("recheck", "issue"):
+        if split_review and phase in ("recheck", "issue", "resume"):
             raw = local_file(root, "merged-control.json")
             mark["merge_evidence"] = sha(raw)
-            if phase == "issue":
+            if phase in ("issue", "resume"):
                 api = App03MergeEvidence(api, load(raw))
         if phase == "verify":
             stage(api, q, root)
