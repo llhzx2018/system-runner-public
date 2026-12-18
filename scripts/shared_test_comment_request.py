@@ -487,6 +487,23 @@ def p04_review_file():
     return Path(os.environ["RUNNER_TEMP"]) / "vf-p04-source-structure.json"
 
 
+def validate_p04_product_diff(raw: str) -> None:
+    """Check a no-renames Git raw diff, including both file modes for release metadata."""
+    fields = raw.split("\0")
+    if len(fields) < 3 or len(fields) % 2 != 1 or fields[-1]:
+        raise InvalidTask("P04_PRODUCT_DIFF_SCOPE")
+    release_docs = {"CHANGELOG.md", "docs/operations/package/RELEASE_NOTES.md"}
+    changes = dict(zip(fields[1::2], fields[:-1:2], strict=True))
+    metadata = release_docs.intersection(changes)
+    if metadata:
+        for path in metadata | {"VERSION"}:
+            if not re.fullmatch(r":100644 100644 [0-9a-f]+ [0-9a-f]+ M", changes.get(path, "")):
+                raise InvalidTask("P04_RELEASE_METADATA_SCOPE")
+    for path in changes.keys() - metadata:
+        if path != "VERSION" and not path.startswith(("public/", "src/", "scripts/", "tests/unit/")):
+            raise InvalidTask("P04_PRODUCT_DIFF_SCOPE")
+
+
 def run_p04_structure():
     from shared_test_execution import run_trusted_phase
     meta = json.loads(p04_review_file().read_text(encoding="utf-8"))
@@ -529,10 +546,7 @@ def run_p04_structure():
             old["gov_manifest"]["repository"] = P04_REPO
         else:
             # Product-only diff: no changes to trusted architecture/authority/dependency gates.
-            changes = git(root, "diff", "--name-only", "--no-renames", base, head, "--").splitlines()
-            if (not changes or any(p != "VERSION" and not p.startswith(("public/", "src/", "scripts/", "tests/unit/"))
-                                   for p in changes)):
-                raise InvalidTask("P04_PRODUCT_DIFF_SCOPE")
+            validate_p04_product_diff(git(root, "diff", "--raw", "-z", "--no-renames", base, head, "--"))
             for path in (".github/checks", "scripts/repository-health-gate.py", "scripts/check-migrations.py",
                          "scripts/check_p04_control_plane_contract.py", "tests/unit/test_p04_control_plane_contract.py"):
                 if git(root, "diff", "--name-only", base, head, "--", path):
@@ -888,6 +902,10 @@ def main() -> int:
                 print("P04_CONTROL_BLOCKER=" + code)
             else:
                 print("P04_CONTROL_BLOCKER=UNCLASSIFIED")
+        if sys.argv[1:] == ["--run-p04-structure"] and isinstance(exc, InvalidTask):
+            if str(exc) in {"P04_PRODUCT_DIFF_SCOPE", "P04_RELEASE_METADATA_SCOPE", "P04_TEST_GATE_CHANGED",
+                            "P04_MANIFEST_DRIFT", "P04_CHECKOUT_IDENTITY", "P04_STRUCTURE_TEST_FAILED"}:
+                print("P04_STRUCTURE_BLOCKER=" + str(exc))
         # Never expose the raw public comment body, a URL, or any secret.
         print("VFTEST_OWNER_COMMENT_ADMISSION=BLOCKED")
         return 2
