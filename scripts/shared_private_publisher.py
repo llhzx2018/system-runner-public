@@ -283,9 +283,99 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+
+def api_response_frame(raw):
+    """Split gh api --include headers from bytes without logging response bodies."""
+    headers, status, cursor = {}, "UNKNOWN", 0
+    for _ in range(4):  # bounded interim HTTP responses
+        if not raw[cursor:].startswith(b"HTTP/"):
+            break
+        chunk = raw[cursor:cursor + 32768]
+        endings = [(chunk.find(sep), sep) for sep in (b"\r\n\r\n", b"\n\n")]
+        endings = [(at, sep) for at, sep in endings if at >= 0]
+        need(bool(endings), "API_HEADER_FRAME")
+        at, sep = min(endings, key=lambda item: item[0])
+        lines = chunk[:at].splitlines()
+        head = re.fullmatch(rb"HTTP/[0-9.]+ ([1-5][0-9]{2})(?: [ -~]{0,96})?", lines[0])
+        need(head is not None, "API_STATUS_LINE")
+        status = head.group(1).decode("ascii")
+        headers = {}
+        for line in lines[1:]:
+            key, delim, value = line.partition(b":")
+            if delim:
+                headers[key.strip().lower()] = value.strip()
+        cursor += at + len(sep)
+    return status, headers, raw[cursor:]
+
+
+def api_denial_endpoint(path):
+    """Only predetermined repository and endpoint shapes; no query/private IDs."""
+    route = path.partition("?")[0]
+    registered = {REPO, GOV} | {"llhzx2018/" + row[0] for row in PROFILES.values()}
+    for repo in registered:
+        prefix = "repos/" + repo
+        if route != prefix and not route.startswith(prefix + "/"):
+            continue
+        suffix = route[len(prefix):]
+        if suffix in ("", "/releases", "/git/refs", "/git/ref/heads/main", "/branches/main"):
+            return prefix + suffix
+        for shape in (r"/releases/[0-9]+", r"/releases/tags/[A-Za-z0-9_.-]+",
+                      r"/git/ref/tags/[A-Za-z0-9_.-]+", r"/git/commits/[0-9a-f]{40}"):
+            if re.fullmatch(shape, suffix):
+                return prefix + "/" + suffix.split("/")[1] + "/:redacted"
+        return prefix + "/:redacted"
+    return "REDACTED"
+
+
+def api_denial_reason(stderr, body=b""):
+    """Classify GitHub's refusal using static vocabulary, never echo its body."""
+    lowered = (stderr[:8192] + b"\n" + body[:8192]).lower()
+    for phrase, reason in (
+        (b"resource not accessible by personal access token", "PAT_PERMISSION_DENIED"),
+        (b"resource not accessible by integration", "INTEGRATION_PERMISSION_DENIED"),
+        (b"workflow scope", "WORKFLOW_SCOPE_REQUIRED"),
+        (b"secondary rate limit", "SECONDARY_RATE_LIMIT"),
+        (b"abuse detection", "SECONDARY_RATE_LIMIT"),
+        (b"api rate limit exceeded", "PRIMARY_RATE_LIMIT"),
+        (b"rate limit exceeded", "RATE_LIMIT"),
+        (b"saml", "SSO_AUTHORIZATION_REQUIRED"),
+        (b"must have admin rights", "ADMIN_PERMISSION_REQUIRED"),
+        (b"repository rule", "REPOSITORY_RULE_DENIED"),
+        (b"bad credentials", "INVALID_CREDENTIAL"),
+    ):
+        if phrase in lowered:
+            return reason
+    return "UNCLASSIFIED"
+
+
+def api_safe_header(headers, key, pattern):
+    value = headers.get(key.encode("ascii"), b"")
+    return value.decode("ascii") if re.fullmatch(pattern, value) else "UNAVAILABLE"
+
+
+def api_denial_receipt(method, path, code, stderr, headers, body=b""):
+    """Public-safe metadata only: no token, request/response body, URL query or ZIP."""
+    safe_method = method if method in ("GET", "POST", "PATCH", "PUT", "DELETE") else "OTHER"
+    fields = (
+        ("METHOD", safe_method),
+        ("ENDPOINT", api_denial_endpoint(path)),
+        ("HTTP", code if re.fullmatch(r"[1-5][0-9]{2}", code) else "UNKNOWN"),
+        ("REASON", api_denial_reason(stderr, body)),
+        ("REQUEST_ID", api_safe_header(headers, "x-github-request-id", rb"[A-Za-z0-9:-]{1,90}")),
+        ("ACCEPTED_PERMISSIONS", api_safe_header(
+            headers, "x-accepted-github-permissions",
+            rb"(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)(?:, ?(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)){0,12}")),
+        ("RATE_REMAINING", api_safe_header(headers, "x-ratelimit-remaining", rb"[0-9]{1,12}")),
+        ("RATE_RESET", api_safe_header(headers, "x-ratelimit-reset", rb"[0-9]{1,16}")),
+        ("RETRY_AFTER", api_safe_header(headers, "retry-after", rb"[0-9]{1,10}")),
+    )
+    print("SHARED_PUBLISHER_API_DENIAL=" + ";".join(key + "=" + val for key, val in fields),
+          flush=True)
+
+
 class API:
     def call(self, path, method="GET", data=None, missing=False, binary=False):
-        args = ["gh", "api", "--hostname", "github.com", path, "-X", method]
+        args = ["gh", "api", "--hostname", "github.com", path, "-X", method, "--include"]
         if binary:
             args += ["-H", "Accept: application/octet-stream"]
         if data is not None:
@@ -295,12 +385,16 @@ class API:
         need(bool(env.get("GH_TOKEN")), "CREDENTIAL_MISSING")
         p = subprocess.run(args, input=None if data is None else json.dumps(data).encode(),
                            env=env, capture_output=True, timeout=180)
+        frame_code, headers, body = api_response_frame(p.stdout)
         if p.returncode:
             code, _ = pages.command_failure(p.stderr)
+            if code == "UNKNOWN" and frame_code != "UNKNOWN":
+                code = frame_code
             if missing and method == "GET" and code == "404":
                 return None
+            api_denial_receipt(method, path, code, p.stderr, headers, body)
             raise ValueError("API_HTTP_" + code)
-        return p.stdout if binary else load(p.stdout)
+        return body if binary else load(body)
 
     def upload(self, repo, rid, name, raw):
         need(pos(rid), "RELEASE_ID")
