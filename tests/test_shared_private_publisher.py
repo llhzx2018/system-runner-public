@@ -1417,6 +1417,166 @@ class Dev01ReviewedControlTests(unittest.TestCase):
         api.call=call
         return q,api,extra,history
 
+    def recovery_fixture(self):
+        q,api,extra,history=self.fixture(3)
+        r=q["reviewed_control"]
+        old_head,old_tree=history[-2][2:4]
+        r.update(job=14,original=dict(run=31,head=old_head,preflight_job=32,package_job=33))
+        q["action"]="verify"
+        q["proofs"]=q["proofs"][1:]
+        for a in q["assets"]:
+            a["path"]="release-inputs/v0.8.5/"+p.file_name(a)
+        current=extra["/actions/runs/12/attempts/1/jobs?per_page=100"]
+        for j in current["jobs"]:
+            j.update(status="completed",runner_name="VF-P09-HyperV")
+        current["jobs"][0].update(conclusion="skipped",runner_name=None,steps=[])
+        prior=copy.deepcopy(extra["/actions/runs/12"])
+        prior.update(id=31,head_sha=old_head,conclusion="failure")
+        extra["/actions/runs/31"]=prior
+        old_jobs=copy.deepcopy(current)
+        for j in old_jobs["jobs"]: j["run_id"]=31
+        old_jobs["jobs"][0].update(id=32,conclusion="success",runner_name="VF-P09-HyperV",
+            steps=[dict(name=x,conclusion="success") for x in ("DEV01 bounded preflight","Erase only owned private control checkout")])
+        old_jobs["jobs"][1].update(id=33,conclusion="failure")
+        old_jobs["jobs"][1]["steps"][0]["conclusion"]="failure"
+        old_jobs["jobs"][2].update(id=34,conclusion="skipped",runner_name=None,steps=[])
+        extra["/actions/runs/31/attempts/1/jobs?per_page=100"]=old_jobs
+        ident=lambda head,tree:"DEV01_RELEASE_SOURCE="+q["source"]+";TREE="+q["tree"]+";CONTROL="+head+";CONTROL_TREE="+tree
+        def log(*lines):
+            return "".join("2026-12-19T00:00:00.000Z "+line+"\n" for line in lines).encode()
+        old_id=ident(old_head,old_tree)
+        new_id=ident(r["merge"],r["tree"])
+        cleanup="DEV01_V085_CONTROL_CLEANUP=PASS"
+        extra["/actions/jobs/32/logs"]=log(old_id,cleanup,"DEV01_V085_HOLD_PREFLIGHT=PASS","DEV01_V085_PREFLIGHT=PASS")
+        extra["/actions/jobs/33/logs"]=log(old_id,cleanup,
+            *("DEV01_RELEASE_"+phase+"=PASS" for phase in ("BUILD","STAGE","SERIALIZE","IDENTITY","EXTRACT","BROWSER_TOOLS")),
+            "DEV01_V085_BLOCKED=PHASE_EXACT_PACKAGE_BROWSER;CLASS=Blocked")
+        ledger={n:{k:a[k] for k in ("bytes","sha256","blob")} for n,a in p.assets(q).items()
+                if n!="STATIC_BROWSER_PROOF.json"}
+        before=dict(run="12",original_run="31",source=q["source"],tree=q["tree"],control=r["merge"],control_tree=r["tree"],assets=ledger)
+        extra["/actions/jobs/14/logs"]=log(new_id,cleanup,"DEV01_RECOVERY_ORIGINALS=PASS;ASSETS=7;NO_REBUILD",
+            "DEV01_RELEASE_EXTRACT=PASS","DEV01_RELEASE_EXACT_PACKAGE_BROWSER=PASS",
+            "DEV01_V085_ORIGINAL_SPOOL=PASS;ASSETS=8;NO_REBUILD","DEV01_V085_SOURCE_CLEANUP=PASS",
+            "DEV01_V085_RECOVER=PASS","DEV01_RECOVERY_ORIGINAL_LEDGER="+json.dumps(before))
+        repo,rid,_,_=p.profile("DEV01")
+        retained=dict(repository=repo,repository_id=rid,ref="refs/heads/private-hold/dev01-v0.8.5",
+            source=q["source"],tree=q["tree"],hold=q["hold"],hold_tree=q["hold_tree"],
+            assets=sorted(q["assets"],key=lambda a:a["path"]))
+        extra["/actions/jobs/15/logs"]=log(new_id,cleanup,"DEV01_V085_SPOOL_CLEANUP=PASS",
+            "DEV01_V085_RECOVER-RETAIN=PASS","DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS;"+json.dumps(retained))
+        extra["/git/commits/"+q["hold"]]=dict(sha=q["hold"],tree=dict(sha=q["hold_tree"]),parents=[dict(sha=q["source"])])
+        extra["/git/ref/heads/private-hold/dev01-v0.8.5"]=dict(ref="refs/heads/private-hold/dev01-v0.8.5",object=dict(type="commit",sha=q["hold"]))
+        return q,api,extra,history
+
+    def test_recovered_dev01_only_private_with_actual_split_proof(self):
+        q,api,extra,_=self.recovery_fixture()
+        with self.assertRaisesRegex(ValueError,"DEV01_RECOVERY_PRIVATE_REQUIRED"): parse(q)
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with patch.object(api,"call",wraps=api.call) as calls:
+            p.main_identity(api,p.profile("DEV01")[0],q)
+            p.proof_refs(api,q,p.profile("DEV01")[0])
+            p.main_identity(api,p.profile("DEV01")[0],q)
+            logs=[c for c in calls.call_args_list if "/logs" in c.args[0]]
+            self.assertEqual(len(logs),4)
+        q["action"]="issue"
+        with self.assertRaisesRegex(ValueError,"DEV01_RECOVERY_VERIFY_REQUIRED"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+
+    def test_recovered_dev01_fails_closed_on_wrong_run_job_and_original_bytes(self):
+        for case in ("wrong_actor","wrong_runner","old_success","preflight_failed","wrong_old_head",
+                     "retain_failed","old_build_missing","new_build","wrong_ledger","wrong_hold",
+                     "missing_browser","wrong_hold_parent","wrong_hold_ref","truncated"):
+            q,api,extra,history=self.recovery_fixture()
+            old=extra["/actions/runs/31"]
+            old_jobs=extra["/actions/runs/31/attempts/1/jobs?per_page=100"]
+            if case=="wrong_actor": old["actor"]={}
+            elif case=="wrong_runner": old_jobs["jobs"][1]["runner_name"]="other"
+            elif case=="old_success": old["conclusion"]="success"
+            elif case=="preflight_failed": old_jobs["jobs"][0]["conclusion"]="failure"
+            elif case=="wrong_old_head": q["reviewed_control"]["original"]["head"]="9"*40
+            elif case=="retain_failed": extra["/actions/runs/12/attempts/1/jobs?per_page=100"]["jobs"][2]["conclusion"]="failure"
+            elif case=="old_build_missing": extra["/actions/jobs/33/logs"]=extra["/actions/jobs/33/logs"].replace(b"DEV01_RELEASE_BUILD=PASS",b"NOT_PROVEN")
+            elif case=="new_build": extra["/actions/jobs/14/logs"]+=b"2026-12-19T00:00:00Z DEV01_RELEASE_BUILD=PASS\n"
+            elif case=="wrong_ledger": extra["/actions/jobs/14/logs"]=extra["/actions/jobs/14/logs"].replace(b'"original_run": "31"',b'"original_run": "99"')
+            elif case=="wrong_hold": extra["/actions/jobs/15/logs"]=extra["/actions/jobs/15/logs"].replace(q["hold"].encode(),b"9"*40)
+            elif case=="missing_browser": extra["/actions/jobs/14/logs"]=extra["/actions/jobs/14/logs"].replace(b"DEV01_RELEASE_EXACT_PACKAGE_BROWSER=PASS",b"NOT_PROVEN")
+            elif case=="wrong_hold_parent": extra["/git/commits/"+q["hold"]]["parents"]=[]
+            elif case=="wrong_hold_ref": extra["/git/ref/heads/private-hold/dev01-v0.8.5"]["object"]["sha"]="9"*40
+            elif case=="truncated": old_jobs["total_count"]=101
+            with self.subTest(case=case),self.assertRaises(ValueError):
+                p.main_identity(api,p.profile("DEV01")[0],q)
+
+    def test_recovered_dev01_private_verify_is_exact_before_issue(self):
+        q,api,extra,_=self.recovery_fixture()
+        repo,rid,_,_=p.profile("DEV01")
+        r=q["reviewed_control"]
+        who={"id":p.OID,"login":p.OWNER}
+        verified=copy.deepcopy(q)
+        # Historical verify-only requests remain immutable evidence even
+        # beyond the fresh GO window; they do not themselves permit issuance.
+        now="2026-12-19T00:30:00Z"
+        verify_ticket=dict(action="verify",project="DEV01",control=q["control"],private_ticket="7"*32)
+        comment=dict(id=99,user=who,author_association="OWNER",created_at=now,updated_at=now,
+                     body=p.PREFIX+json.dumps(verify_ticket))
+        private=dict(id=100,user=who,author_association="OWNER",
+                     created_at="2026-12-19T00:20:00Z",updated_at="2026-12-19T00:20:00Z",
+                     issue_url="https://api.github.com/repos/"+repo+"/issues/"+str(r["pr"]),
+                     body="VF-S03-PRIVATE-V1 "+"7"*32+"\n"+p.PREFIX+json.dumps(verified))
+        rr=dict(id=rid,full_name=repo,private=True,default_branch="main")
+        public_run=dict(id=50,repository=dict(id=p.RID),head_sha=q["control"],head_branch="main",
+                        path=".github/workflows/"+p.WORKFLOW,event="issue_comment",run_attempt=1,
+                        status="completed",conclusion="success",actor=who,triggering_actor=who,
+                        display_title="VF Shared Publisher comment-99")
+        route="repos/"+repo
+        public="repos/"+p.REPO
+        get_rows={
+            route:rr,route+"/git/ref/heads/main":dict(object=dict(sha=r["merge"])),
+            route+"/commits/"+r["merge"]+"/pulls?per_page=100":[dict(
+                number=r["pr"],merge_commit_sha=r["merge"],state="closed",base=dict(ref="main"),user=who)],
+            route+"/pulls/"+str(r["pr"]):dict(number=r["pr"],merged=True,merge_commit_sha=r["merge"],
+                merged_by=who,user=who,head=dict(sha=r["source"],repo=rr),base=dict(ref="main",repo=rr)),
+            route+"/issues/"+str(r["pr"])+"/comments?per_page=100":[private],
+            route+"/issues/comments/100":private,
+            public+"/actions/runs/50":public_run,public+"/issues/comments/99":comment,
+        }
+        class Fake:
+            def call(self,path,**kw): return get_rows[path]
+        proof=dict(repo="SYS03",run=50,job=51,head=q["control"],attempt=1,
+                   step="Read-only verify approved Private originals and owning identity")
+        issue=dict(q,action="issue",proofs=q["proofs"]+[proof])
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(issue),private=True),issue)
+        p.dev01_prior_verify(Fake(),issue)
+        for change in ("wrong_run","different_assets","edited_ticket","not_verify","wrong_project","wrong_pr"):
+            with self.subTest(change=change):
+                before=copy.deepcopy(get_rows)
+                if change=="wrong_run": get_rows[public+"/actions/runs/50"]["run_attempt"]=2
+                elif change=="different_assets":
+                    wrong=copy.deepcopy(verified);wrong["assets"][0]["sha256"]="0"*64
+                    get_rows[route+"/issues/comments/100"]["body"]="VF-S03-PRIVATE-V1 "+"7"*32+"\n"+p.PREFIX+json.dumps(wrong)
+                elif change=="edited_ticket": get_rows[public+"/issues/comments/99"]["updated_at"]="edited"
+                elif change=="not_verify": get_rows[public+"/issues/comments/99"]["body"]=p.PREFIX+json.dumps(dict(verify_ticket,action="issue"))
+                elif change=="wrong_project": get_rows[public+"/issues/comments/99"]["body"]=p.PREFIX+json.dumps(dict(verify_ticket,project="APP03"))
+                elif change=="wrong_pr": get_rows[route+"/pulls/"+str(r["pr"])]["head"]["sha"]="9"*40
+                with self.assertRaises(ValueError): p.dev01_prior_verify(Fake(),issue)
+                get_rows.clear();get_rows.update(before)
+
+    def test_recovered_dev01_browser_report_keeps_five_exact_combinations(self):
+        q,_,_,_=self.recovery_fixture()
+        proof=[dict(engine=e,width=w,home_status=200,refresh_status=304,page_errors=0,
+                    external_requests=0,overflow=False,prototypes=7,webkit_resize_observer_notification_count=0)
+               for e,w in (("chromium",390),("chromium",768),("chromium",1440),("firefox",1440),("webkit",1440))]
+        report=dict(schema="vf.ui.static-package-browser-proof/2",origin="http://ui.lanlihong.com:4174",
+                    version="0.8.5",proof=proof)
+        p.dev01_recovered_browser_report(q,report)
+        for change in (dict(width=1280),dict(page_errors=1),dict(external_requests=1),dict(overflow=True),
+                       dict(prototypes=6),dict(webkit_resize_observer_notification_count=1),dict(width=True)):
+            bad=copy.deepcopy(report);bad["proof"][0].update(change)
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,"DEV01_RECOVERY_BROWSER_REPORT"):
+                p.dev01_recovered_browser_report(q,bad)
+        with self.assertRaises(ValueError):
+            p.dev01_recovered_browser_report(q,dict(report,proof=proof[:4]))
+
+
     def test_post_release_reviewed_control(self):
         for count in (1,2,3,5):
             q,api,_,_=self.fixture(count)
