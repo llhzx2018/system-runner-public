@@ -266,6 +266,12 @@ def validate(body, *, private=False):
         seen.add(key)
     if "reviewed_control" in q:
         reviewed_control_request(q)
+        if dev01_split_recovery(q):
+            need(private, "DEV01_RECOVERY_PRIVATE_REQUIRED")
+            need(q["action"] == "verify" or any(
+                p["repo"] == "SYS03" and p["attempt"] == 1 and
+                p["step"] == "Read-only verify approved Private originals and owning identity"
+                for p in q["proofs"]), "DEV01_RECOVERY_VERIFY_REQUIRED")
     if app03_adjacent_merge(q):
         need(private, "APP03_PRIVATE_REQUIRED")
         app03_owning_parent(q)
@@ -294,22 +300,35 @@ def reviewed_control_request(q):
     return r, proofs[0]
 
 
+def dev01_split_recovery(q):
+    r = q.get("reviewed_control")
+    return q.get("project") == "DEV01" and isinstance(r, dict) and "original" in r
+
+
 def dev01_reviewed_control_request(q):
     """Post-product normal control merge using the existing reviewed-control request."""
     r = q.get("reviewed_control")
     need(q.get("project") == "DEV01" and q.get("action") in ("verify", "issue")
          and q.get("source") == DEV01_V085_SOURCE and q.get("tree") == DEV01_V085_TREE
          and q.get("version") == "0.8.5"
-         and isinstance(r, dict) and set(r) == {"pr", "source", "tree", "merge", "run", "job"}
+         and isinstance(r, dict) and set(r) == ({"pr", "source", "tree", "merge", "run", "job", "original"}
+             if dev01_split_recovery(q) else {"pr", "source", "tree", "merge", "run", "job"})
          and all(pos(r[k]) for k in ("pr", "run", "job"))
          and all(match(HEX, r[k]) for k in ("source", "tree", "merge"))
          and r["merge"] == q.get("integrated_source") and r["tree"] == q.get("integrated_tree")
          and len({q["source"], r["source"], r["merge"]}) == 3,
          "REVIEWED_CONTROL_REQUEST")
+    if dev01_split_recovery(q):
+        old = r["original"]
+        need(isinstance(old, dict) and set(old) == {"run","head","preflight_job","package_job"}
+             and all(pos(old[k]) for k in ("run","preflight_job","package_job"))
+             and match(HEX,old["head"]) and old["head"] not in (q["source"],r["merge"])
+             and old["run"] != r["run"] and len({old["preflight_job"],old["package_job"],r["job"]})==3,
+             "DEV01_RECOVERY_ORIGIN")
     proofs = [p for p in q.get("proofs", []) if p.get("repo") == "OWNING"
               and p.get("run") == r["run"] and p.get("job") == r["job"]
               and p.get("head") == r["merge"] and p.get("attempt") == 1
-              and p.get("step") == "DEV01 bounded preflight"]
+              and p.get("step") == ("DEV01 bounded package" if dev01_split_recovery(q) else "DEV01 bounded preflight")]
     need(len(proofs) == 1, "REVIEWED_CONTROL_PROOF_REQUIRED")
     return r, proofs[0]
 
@@ -752,10 +771,124 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
     return history
 
 
+def dev01_recovery_job_inventory(api, repo, run_id, head, conclusion):
+    r = get(api,repo,"/actions/runs/"+str(run_id))
+    need(r.get("id")==run_id and r.get("repository",{}).get("id")==profile("DEV01")[1]
+         and r.get("head_sha")==head and r.get("head_branch")=="main"
+         and r.get("path","").split("@")[0]==".github/workflows/shared-admission.yml"
+         and r.get("event")=="issue_comment" and r.get("run_attempt")==1
+         and r.get("status")=="completed" and r.get("conclusion")==conclusion
+         and owner(r.get("actor",{})) and owner(r.get("triggering_actor",{})), "DEV01_RECOVERY_RUN")
+    jobs = get(api,repo,"/actions/runs/"+str(run_id)+"/attempts/1/jobs?per_page=100")
+    found = jobs.get("jobs",[])
+    need(jobs.get("total_count",101)==len(found)<=100,"DEV01_RECOVERY_JOB_INVENTORY")
+    return found
+
+
+def dev01_recovery_job(jobs, run_id, name, job_id, conclusion, checks):
+    matches=[j for j in jobs if j.get("name")==name]
+    need(len(matches)==1,"DEV01_RECOVERY_JOB")
+    j=matches[0]
+    need(j.get("run_id")==run_id and j.get("status")=="completed" and j.get("conclusion")==conclusion
+         and (job_id is None or j.get("id")==job_id)
+         and (conclusion=="skipped" or j.get("runner_name")=="VF-P09-HyperV")
+         and all(len([s for s in j.get("steps",[]) if s.get("name")==step and s.get("conclusion")==result])==1
+                 for step,result in checks),"DEV01_RECOVERY_JOB")
+    return j
+
+
+def dev01_recovery_markers(raw, identity, required, forbidden=()):
+    # Reuse the existing bounded timestamped job-log parser. Raw private log
+    # lines never leave this read/verification function or the private ticket.
+    lines=app06_job_lines(raw)
+    identities=[x for x in lines if x.startswith("DEV01_RELEASE_SOURCE=")]
+    need(bool(identities) and all(x==identity for x in identities)
+         and set(required)<=set(lines)
+         and not any(line.startswith(prefix) for line in lines for prefix in forbidden),
+         "DEV01_RECOVERY_LOG_PROOF")
+    return lines
+
+
+def dev01_recovery_json(lines,prefix):
+    rows=[x[len(prefix):] for x in lines if x.startswith(prefix)]
+    need(len(rows)==1 and len(rows[0])<=65536,"DEV01_RECOVERY_LOG_RECEIPT")
+    result=load(rows[0])
+    need(isinstance(result,dict),"DEV01_RECOVERY_LOG_RECEIPT")
+    return result
+
+
+def dev01_recovered_control(api,repo,q,r,history):
+    old=r["original"]
+    earlier=[x for x in history if x["merge"]==old["head"]]
+    need(len(earlier)==1,"DEV01_RECOVERY_HISTORY")
+    old_tree=earlier[0]["tree"]
+    cleanup=("Erase only owned private control checkout","success")
+    erase=("Erase exact source after failed admission","success")
+    old_jobs=dev01_recovery_job_inventory(api,repo,old["run"],old["head"],"failure")
+    dev01_recovery_job(old_jobs,old["run"],"v085-hold-preflight",old["preflight_job"],"success",
+                       (("DEV01 bounded preflight","success"),cleanup))
+    dev01_recovery_job(old_jobs,old["run"],"v085-package",old["package_job"],"failure",
+                       (("DEV01 bounded package","failure"),erase,cleanup))
+    dev01_recovery_job(old_jobs,old["run"],"v085-retain",None,"skipped",())
+    jobs=dev01_recovery_job_inventory(api,repo,r["run"],r["merge"],"success")
+    dev01_recovery_job(jobs,r["run"],"v085-hold-preflight",None,"skipped",())
+    dev01_recovery_job(jobs,r["run"],"v085-package",r["job"],"success",
+                       (("DEV01 bounded package","success"),erase,cleanup))
+    keep=dev01_recovery_job(jobs,r["run"],"v085-retain",None,"success",
+                            (("DEV01 bounded retain","success"),cleanup))
+    required_proofs={(r["job"],"DEV01 bounded package"),(keep["id"],"DEV01 bounded retain")}
+    actual_proofs={(x["job"],x["step"]) for x in q["proofs"] if x["repo"]=="OWNING"
+                   and x["run"]==r["run"] and x["head"]==r["merge"] and x["attempt"]==1}
+    need(required_proofs==actual_proofs and len({r["job"],keep["id"],old["package_job"],old["preflight_job"]})==4,
+         "DEV01_RECOVERY_PROOFS")
+    def identity(head,tree):
+        return "DEV01_RELEASE_SOURCE="+q["source"]+";TREE="+q["tree"]+";CONTROL="+head+";CONTROL_TREE="+tree
+    def logs(job):
+        return get(api,repo,"/actions/jobs/"+str(job)+"/logs",binary=True)
+    common=("DEV01_V085_CONTROL_CLEANUP=PASS",)
+    dev01_recovery_markers(logs(old["preflight_job"]),identity(old["head"],old_tree),
+        common+("DEV01_V085_HOLD_PREFLIGHT=PASS","DEV01_V085_PREFLIGHT=PASS"))
+    dev01_recovery_markers(logs(old["package_job"]),identity(old["head"],old_tree),
+        common+tuple("DEV01_RELEASE_"+phase+"=PASS" for phase in
+                     ("BUILD","STAGE","SERIALIZE","IDENTITY","EXTRACT","BROWSER_TOOLS"))+
+        ("DEV01_V085_BLOCKED=PHASE_EXACT_PACKAGE_BROWSER;CLASS=Blocked",),
+        ("DEV01_V085_ORIGINAL_SPOOL=PASS","DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS"))
+    recovered=dev01_recovery_markers(logs(r["job"]),identity(r["merge"],r["tree"]),
+        common+("DEV01_RECOVERY_ORIGINALS=PASS;ASSETS=7;NO_REBUILD",
+                "DEV01_RELEASE_EXTRACT=PASS","DEV01_RELEASE_EXACT_PACKAGE_BROWSER=PASS",
+                "DEV01_V085_ORIGINAL_SPOOL=PASS;ASSETS=8;NO_REBUILD",
+                "DEV01_V085_SOURCE_CLEANUP=PASS","DEV01_V085_RECOVER=PASS"),
+        ("DEV01_RELEASE_BUILD=","DEV01_RELEASE_STAGE=","DEV01_RELEASE_SERIALIZE=",
+         "DEV01_V085_BLOCKED="))
+    specs=assets(q)
+    ledger={n:{k:a[k] for k in ("bytes","sha256","blob")} for n,a in specs.items()
+            if n!="STATIC_BROWSER_PROOF.json"}
+    need(dev01_recovery_json(recovered,"DEV01_RECOVERY_ORIGINAL_LEDGER=")=={
+        "run":str(r["run"]),"original_run":str(old["run"]),"source":q["source"],"tree":q["tree"],
+        "control":r["merge"],"control_tree":r["tree"],"assets":ledger}, "DEV01_RECOVERY_ORIGINAL_LEDGER")
+    retained=dev01_recovery_markers(logs(keep["id"]),identity(r["merge"],r["tree"]),
+        common+("DEV01_V085_SPOOL_CLEANUP=PASS","DEV01_V085_RECOVER-RETAIN=PASS"))
+    need(dev01_recovery_json(retained,"DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS;")=={
+        "repository":repo,"repository_id":profile("DEV01")[1],
+        "ref":"refs/heads/private-hold/dev01-v0.8.5","source":q["source"],"tree":q["tree"],
+        "hold":q["hold"],"hold_tree":q["hold_tree"],
+        "assets":sorted(q["assets"],key=lambda a:a["path"])}, "DEV01_RECOVERY_HOLD_RECEIPT")
+    hold=commit_tree(api,repo,q["hold"],q["hold_tree"])
+    need([x.get("sha") for x in hold.get("parents",[])]==[q["source"]], "DEV01_RECOVERY_HOLD_PARENT")
+    ref=get(api,repo,"/git/ref/heads/private-hold/dev01-v0.8.5")
+    need(ref.get("ref")=="refs/heads/private-hold/dev01-v0.8.5" and
+         ref.get("object",{}).get("type")=="commit" and ref["object"].get("sha")==q["hold"],
+         "DEV01_RECOVERY_HOLD_REF")
+
+
 def dev01_control_identity(api, repo, q, original, integrated, changed):
     r, proof = reviewed_control_request(q)
-    reviewed_control_history(api, repo, q["source"], q["tree"], r["merge"], r["tree"],
+    history=reviewed_control_history(api, repo, q["source"], q["tree"], r["merge"], r["tree"],
                              r["pr"], original, integrated, latest_head=r["source"])
+    if dev01_split_recovery(q):
+        dev01_recovered_control(api,repo,q,r,history)
+        main_is(api,repo,q["integrated_source"])
+        return
 
     # Existing owning entry provides independent preflight, package and retain
     # proofs on the actual adopted control. No status marker or failed run is
@@ -1342,7 +1475,8 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue", "resume") and
+         ((ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue", "resume")) or
+          (ticket["project"] == "DEV01" and ticket["action"] in ("verify", "issue"))) and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -1376,9 +1510,11 @@ def private_request(api, ticket, event):
          row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
+    binding = (q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
+               dev01_split_recovery(q) and q["reviewed_control"]["pr"]==pr["number"] and
+               q["reviewed_control"]["source"]==pr["head"]["sha"])
     need(all(q[k] == ticket[k] for k in ("project", "control", "action")) and
-         q.get("integrated_source", q["source"]) == main and
-         q["source"] in (main, pr["head"]["sha"]), "PRIVATE_BINDING")
+         q.get("integrated_source", q["source"]) == main and binding, "PRIVATE_BINDING")
     return {"comment": row["id"], "created": row["created_at"], "request": q}
 
 
@@ -2550,7 +2686,11 @@ def cli(phase):
                 "PRIVATE_REVIEW_DRIFT", "PRIVATE_REVIEW_RECORD", "PRIVATE_REVIEW_OPERATION",
                 "RESUME_RELEASE_UNIQUENESS", "RESUME_RELEASE_CONTENT", "RESUME_ASSET_INVENTORY",
                 "RESUME_TAG_CREATE", "RESUME_EXISTING_ASSET_BYTES", "RELEASE_IDENTITY",
-                "REMOTE_ASSET_METADATA", "TAG_IDENTITY", "REMOTE_ORIGINAL_BYTES"}
+                "REMOTE_ASSET_METADATA", "TAG_IDENTITY", "REMOTE_ORIGINAL_BYTES",
+                "DEV01_RECOVERY_RUN", "DEV01_RECOVERY_JOB_INVENTORY", "DEV01_RECOVERY_JOB",
+                "DEV01_RECOVERY_HISTORY", "DEV01_RECOVERY_PROOFS", "DEV01_RECOVERY_LOG_PROOF",
+                "DEV01_RECOVERY_LOG_RECEIPT", "DEV01_RECOVERY_ORIGINAL_LEDGER",
+                "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF"}
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
