@@ -656,6 +656,53 @@ class IntegratedIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "INTEGRATION_IDENTICAL_TREE_INVENTORY"):
                 p.main_identity(IntegrationAPI(q), repo, q)
 
+    def test_dev02_regular_merge_preserves_exact_original_and_tree(self):
+        repo = p.profile("DEV02")[0]
+        class Merged(IntegrationAPI):
+            def __init__(self, q):
+                super().__init__(q)
+                self.parents = [{"sha":"8"*40}, {"sha":q["source"]}]
+                self.after = copy.deepcopy(self.before)
+            def call(self, path, **kw):
+                row = super().call(path, **kw)
+                if path.endswith("/git/commits/" + self.q["integrated_source"]):
+                    row["parents"] = self.parents
+                return row
+        for version in ("0.1.1", "0.1.2", "1.0.0"):
+            q = req("DEV02", version)
+            q.update(integrated_source="2"*40, integrated_tree=q["tree"])
+            self.assertEqual(parse(q), q)
+            p.main_identity(Merged(q), repo, q)
+            for field, value, reason in (
+                ("status", "diverged", "ORIGINAL_SOURCE_NOT_MERGED"),
+                ("behind_by", 1, "ORIGINAL_SOURCE_NOT_MERGED"),
+                ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
+                ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
+                ("main", "9"*40, "MAIN_DRIFT"),
+                ("parents", [{"sha":"8"*40}, {"sha":"9"*40}], "DEV02_PRODUCT_PARENTS"),
+                ("parents", [{"sha":q["source"]}], "DEV02_PRODUCT_PARENTS"),
+            ):
+                api = Merged(q)
+                setattr(api, field, value)
+                with self.subTest(version=version, field=field), self.assertRaisesRegex(ValueError, reason):
+                    p.main_identity(api, repo, q)
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(Merged(q), "llhzx2018/other", q)
+        different = dict(q, integrated_tree="3"*40)
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(Merged(different), repo, different)
+        historical = dict(q, version="0.1.0")
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(Merged(historical), repo, historical)
+        review = dict(q, reviewed_control={"unexpected":"request"})
+        with self.assertRaisesRegex(ValueError, "INTEGRATION_MODE_NOT_ADOPTED"):
+            p.main_identity(Merged(review), repo, review)
+        first = {"VERSION": ("blob", "100644", "a"*40, 7)}
+        second = {"VERSION": ("blob", "100644", "b"*40, 7)}
+        with patch.object(p, "tree_inventory", side_effect=[first, second]):
+            with self.assertRaisesRegex(ValueError, "INTEGRATION_IDENTICAL_TREE_INVENTORY"):
+                p.main_identity(Merged(q), repo, q)
+
     def dev01_dual(self):
         q = req("DEV01", "0.8.5")
         q.update(source=p.DEV01_V085_SOURCE, tree=p.DEV01_V085_TREE,
