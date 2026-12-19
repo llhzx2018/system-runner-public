@@ -1459,6 +1459,60 @@ class Dev01ReviewedControlTests(unittest.TestCase):
             with self.subTest(case=case),self.assertRaises(ValueError):
                 p.main_identity(api,p.profile("DEV01")[0],q)
 
+    def test_recovered_dev01_private_verify_is_exact_before_issue(self):
+        q,api,extra,_=self.recovery_fixture()
+        repo,rid,_,_=p.profile("DEV01")
+        r=q["reviewed_control"]
+        who={"id":p.OID,"login":p.OWNER}
+        verified=copy.deepcopy(q)
+        # Historical verify-only requests remain immutable evidence even
+        # beyond the fresh GO window; they do not themselves permit issuance.
+        now="2026-12-19T00:30:00Z"
+        verify_ticket=dict(action="verify",project="DEV01",control=q["control"],private_ticket="7"*32)
+        comment=dict(id=99,user=who,author_association="OWNER",created_at=now,updated_at=now,
+                     body=p.PREFIX+json.dumps(verify_ticket))
+        private=dict(id=100,user=who,author_association="OWNER",
+                     created_at="2026-12-19T00:20:00Z",updated_at="2026-12-19T00:20:00Z",
+                     issue_url="https://api.github.com/repos/"+repo+"/issues/"+str(r["pr"]),
+                     body="VF-S03-PRIVATE-V1 "+"7"*32+"\n"+p.PREFIX+json.dumps(verified))
+        rr=dict(id=rid,full_name=repo,private=True,default_branch="main")
+        public_run=dict(id=50,repository=dict(id=p.RID),head_sha=q["control"],head_branch="main",
+                        path=".github/workflows/"+p.WORKFLOW,event="issue_comment",run_attempt=1,
+                        status="completed",conclusion="success",actor=who,triggering_actor=who,
+                        display_title="VF Shared Publisher comment-99")
+        route="repos/"+repo
+        public="repos/"+p.REPO
+        get_rows={
+            route:rr,route+"/git/ref/heads/main":dict(object=dict(sha=r["merge"])),
+            route+"/commits/"+r["merge"]+"/pulls?per_page=100":[dict(
+                number=r["pr"],merge_commit_sha=r["merge"],state="closed",base=dict(ref="main"),user=who)],
+            route+"/pulls/"+str(r["pr"]):dict(number=r["pr"],merged=True,merge_commit_sha=r["merge"],
+                merged_by=who,user=who,head=dict(sha=r["source"],repo=rr),base=dict(ref="main",repo=rr)),
+            route+"/issues/"+str(r["pr"])+"/comments?per_page=100":[private],
+            route+"/issues/comments/100":private,
+            public+"/actions/runs/50":public_run,public+"/issues/comments/99":comment,
+        }
+        class Fake:
+            def call(self,path,**kw): return get_rows[path]
+        proof=dict(repo="SYS03",run=50,job=51,head=q["control"],attempt=1,
+                   step="Read-only verify approved Private originals and owning identity")
+        issue=dict(q,action="issue",proofs=q["proofs"]+[proof])
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(issue),private=True),issue)
+        p.dev01_prior_verify(Fake(),issue)
+        for change in ("wrong_run","different_assets","edited_ticket","not_verify","wrong_project","wrong_pr"):
+            with self.subTest(change=change):
+                before=copy.deepcopy(get_rows)
+                if change=="wrong_run": get_rows[public+"/actions/runs/50"]["run_attempt"]=2
+                elif change=="different_assets":
+                    wrong=copy.deepcopy(verified);wrong["assets"][0]["sha256"]="0"*64
+                    get_rows[route+"/issues/comments/100"]["body"]="VF-S03-PRIVATE-V1 "+"7"*32+"\n"+p.PREFIX+json.dumps(wrong)
+                elif change=="edited_ticket": get_rows[public+"/issues/comments/99"]["updated_at"]="edited"
+                elif change=="not_verify": get_rows[public+"/issues/comments/99"]["body"]=p.PREFIX+json.dumps(dict(verify_ticket,action="issue"))
+                elif change=="wrong_project": get_rows[public+"/issues/comments/99"]["body"]=p.PREFIX+json.dumps(dict(verify_ticket,project="APP03"))
+                elif change=="wrong_pr": get_rows[route+"/pulls/"+str(r["pr"])]["head"]["sha"]="9"*40
+                with self.assertRaises(ValueError): p.dev01_prior_verify(Fake(),issue)
+                get_rows.clear();get_rows.update(before)
+
     def test_recovered_dev01_browser_report_keeps_five_exact_combinations(self):
         q,_,_,_=self.recovery_fixture()
         proof=[dict(engine=e,width=w,home_status=200,refresh_status=304,page_errors=0,
