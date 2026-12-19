@@ -843,8 +843,18 @@ def dev01_recovered_control(api,repo,q,r,history):
          "DEV01_RECOVERY_PROOFS")
     def identity(head,tree):
         return "DEV01_RELEASE_SOURCE="+q["source"]+";TREE="+q["tree"]+";CONTROL="+head+";CONTROL_TREE="+tree
+    # Completed, exact-attempt job logs are immutable within this process.
+    # Recheck the live run metadata above on every admission; avoid fetching
+    # the same bounded raw log twice during one verified read phase.
+    log_cache=getattr(api,"_dev01_exact_job_logs",None)
+    if log_cache is None:
+        log_cache={}
+        api._dev01_exact_job_logs=log_cache
     def logs(job):
-        return get(api,repo,"/actions/jobs/"+str(job)+"/logs",binary=True)
+        key=(repo,job)
+        if key not in log_cache:
+            log_cache[key]=get(api,repo,"/actions/jobs/"+str(job)+"/logs",binary=True)
+        return log_cache[key]
     common=("DEV01_V085_CONTROL_CLEANUP=PASS",)
     dev01_recovery_markers(logs(old["preflight_job"]),identity(old["head"],old_tree),
         common+("DEV01_V085_HOLD_PREFLIGHT=PASS","DEV01_V085_PREFLIGHT=PASS"))
@@ -1404,7 +1414,9 @@ class App03MergeEvidence:
     routes = (r"/pulls/[1-9][0-9]*(?:/files\?per_page=100)?",
               r"/commits/[0-9a-f]{40}/pulls\?per_page=100")
 
-    def __init__(self, api, records=None):
+    def __init__(self, api, records=None, *, project="APP03"):
+        need(project in ("APP03","DEV01"),"PRIVATE_REVIEW_SCOPE")
+        self.prefix = "repos/" + profile(project)[0]
         self.api = api
         self.collect = records is None
         self.records = {} if self.collect else records
@@ -1805,14 +1817,15 @@ def dev01_prior_verify(api,q):
 
 
 def dev01_recovered_browser_report(q, report):
-    need(report.get("schema")=="vf.ui.static-package-browser-proof/2" and
+    need(isinstance(report,dict) and report.get("schema")=="vf.ui.static-package-browser-proof/2" and
          report.get("origin")=="http://ui.lanlihong.com:4174" and
          report.get("version")==q["version"] and isinstance(report.get("proof"),list)
          and len(report["proof"])==5,"DEV01_RECOVERY_BROWSER_REPORT")
     expected={("chromium",390),("chromium",768),("chromium",1440),("firefox",1440),("webkit",1440)}
     seen=set()
     for row in report["proof"]:
-        need(isinstance(row,dict) and type(row.get("width")) is int
+        need(isinstance(row,dict) and all(type(row.get(k)) is int for k in ("width","home_status",
+             "refresh_status","page_errors","external_requests","prototypes","webkit_resize_observer_notification_count"))
              and isinstance(row.get("engine"),str),"DEV01_RECOVERY_BROWSER_REPORT")
         key=(row["engine"],row["width"])
         need(key in expected and key not in seen and row.get("home_status")==200 and
@@ -2844,17 +2857,17 @@ def execute_phase(phase, q, c, number):
                 raise ValueError("APP07_HOLD_PHASE")
             print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
-        split_review = "private" in mark and q["project"] == "APP03" and "reviewed_control" in q
+        split_review = "private" in mark and (q["project"] == "APP03" and "reviewed_control" in q or dev01_split_recovery(q))
         if split_review and phase in ("recheck", "issue", "resume"):
             raw = local_file(root, "merged-control.json")
             mark["merge_evidence"] = sha(raw)
             if phase in ("issue", "resume"):
-                api = App03MergeEvidence(api, load(raw))
+                api = App03MergeEvidence(api, load(raw), project=q["project"])
         if phase == "verify":
             stage(api, q, root)
         elif phase == "authority-recheck":
             if split_review:
-                api = App03MergeEvidence(ReadOnly())
+                api = App03MergeEvidence(ReadOnly(), project=q["project"])
             gov_owning(api, q)
             staged(q, root)
             if split_review:
