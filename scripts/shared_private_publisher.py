@@ -976,6 +976,18 @@ def main_identity(api, repo, q):
         q["project"] == "APP06" and repo == profile("APP06")[0]
         and tuple(map(int, q["version"].split("."))) > (0, 1, 20)
         and integrated_tree == q["tree"] and not reviewed)
+    # DEV02 independent assets: the ordinary normal merge must retain the
+    # exact tested tree. Historical v0.1.0 and all remote Apply admission
+    # remain unchanged; this grants only integration identity, not proof or GO.
+    dev02_regular_same_tree = (
+        q["project"] == "DEV02" and repo == profile("DEV02")[0]
+        and tuple(map(int, q["version"].split("."))) > (0, 1, 0)
+        and integrated_tree == q["tree"] and not reviewed)
+    if dev02_regular_same_tree:
+        parents = [x.get("sha") for x in integrated_commit.get("parents", [])]
+        need(len(parents) == 2 and parents[1] == q["source"]
+             and match(HEX, parents[0]) and parents[0] not in (q["source"], integrated_source),
+             "DEV02_PRODUCT_PARENTS")
     app03_regular = repo == profile("APP03")[0] and app03_adjacent_merge(q)
     if app03_regular:
         parent = app03_owning_parent(q)
@@ -986,7 +998,7 @@ def main_identity(api, repo, q):
         need(previous.get("sha") == parent and match(HEX, previous.get("tree", {}).get("sha")) and
              text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip() ==
              "2.8." + str(int(q["version"].split(".")[-1]) - 1), "APP03_PREVIOUS_VERSION")
-    need(bool(allowed) or app06_regular_same_tree or app03_regular or
+    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or
          (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]),
          "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
@@ -1005,7 +1017,7 @@ def main_identity(api, repo, q):
     # non-truncated complete tree inventory and zero changed blobs.
     # This is integration identity only, NEVER machine/hold/release admission.
     if ((q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"])
-            or app06_regular_same_tree or app03_regular):
+            or app06_regular_same_tree or app03_regular or dev02_regular_same_tree):
         need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
         return
     if any(path in INTEGRATION_PROTECTED_PATHS for path in changed):
