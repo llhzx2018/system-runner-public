@@ -268,10 +268,10 @@ def validate(body, *, private=False):
         reviewed_control_request(q)
         if dev01_split_recovery(q):
             need(private, "DEV01_RECOVERY_PRIVATE_REQUIRED")
-            need(q["action"] == "verify" or any(
-                p["repo"] == "SYS03" and p["attempt"] == 1 and
-                p["step"] == "Read-only verify approved Private originals and owning identity"
-                for p in q["proofs"]), "DEV01_RECOVERY_VERIFY_REQUIRED")
+            refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
+                  p["step"]=="Read-only verify approved Private originals and owning identity"]
+            need((q["action"]=="verify" and not refs) or (q["action"]=="issue" and len(refs)==1),
+                 "DEV01_RECOVERY_VERIFY_REQUIRED")
     if app03_adjacent_merge(q):
         need(private, "APP03_PRIVATE_REQUIRED")
         app03_owning_parent(q)
@@ -1482,7 +1482,7 @@ def public_input(body):
     return ticket
 
 
-def private_request(api, ticket, event):
+def private_request(api, ticket, event, *, historical=False):
     """Resolve only an unedited owner request on the private main merge PR."""
     repo = scope(api, ticket["project"])
     main = get(api, repo, "/git/ref/heads/main")["object"]["sha"]
@@ -1505,7 +1505,15 @@ def private_request(api, ticket, event):
     found = [row for row in rows if str(row.get("body", "")).startswith(prefix)]
     need(len(found) == 1 and pos(found[0]["id"]), "PRIVATE_UNIQUE")
     row = get(api, repo, "/issues/comments/" + str(found[0]["id"]))
-    fresh(row)
+    if historical:
+        need(owner(row.get("user",{})) and row.get("author_association")=="OWNER" and
+             isinstance(row.get("created_at"),str) and row["created_at"]==row.get("updated_at"),
+             "PRIVATE_OWNER")
+        age=(dt.datetime.fromisoformat(event["created_at"].replace("Z","+00:00"))-
+             dt.datetime.fromisoformat(row["created_at"].replace("Z","+00:00"))).total_seconds()
+        need(0<=age<=3600,"PRIVATE_OWNER")
+    else:
+        fresh(row)
     need(row["id"] == found[0]["id"] and row["body"] == found[0]["body"] and
          row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
@@ -1770,10 +1778,58 @@ def resume_publish(api, q, root):
     print("SHARED_PUBLISHER_RELEASE=" + str(rid), flush=True)
 
 
+def dev01_prior_verify(api,q):
+    refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
+          p["step"]=="Read-only verify approved Private originals and owning identity"]
+    need(len(refs)==1,"DEV01_RECOVERY_VERIFY_REQUIRED")
+    proof=refs[0]
+    run=get(api,REPO,"/actions/runs/"+str(proof["run"]))
+    need(run.get("id")==proof["run"] and run.get("repository",{}).get("id")==RID
+         and run.get("head_sha")==proof["head"]==q["control"] and run.get("head_branch")=="main"
+         and run.get("path","").split("@")[0]==".github/workflows/"+WORKFLOW
+         and run.get("event")=="issue_comment" and run.get("run_attempt")==1
+         and run.get("status")=="completed" and run.get("conclusion")=="success"
+         and owner(run.get("actor",{})) and owner(run.get("triggering_actor",{})), "DEV01_RECOVERY_VERIFY_RUN")
+    title=re.fullmatch(r"VF Shared Publisher comment-([1-9][0-9]*)",str(run.get("display_title","")))
+    need(title is not None,"DEV01_RECOVERY_VERIFY_RUN")
+    comment=get(api,REPO,"/issues/comments/"+title[1])
+    need(str(comment.get("id"))==title[1] and owner(comment.get("user",{})) and
+         comment.get("author_association")=="OWNER" and isinstance(comment.get("created_at"),str)
+         and comment["created_at"]==comment.get("updated_at"), "DEV01_RECOVERY_VERIFY_RUN")
+    ticket=public_input(comment.get("body"))
+    need("private_ticket" in ticket and ticket["action"]=="verify" and ticket["project"]=="DEV01"
+         and ticket["control"]==q["control"],"DEV01_RECOVERY_VERIFY_RUN")
+    prior=private_request(api,ticket,comment,historical=True)["request"]
+    need(prior=={**q,"action":"verify","proofs":[p for p in q["proofs"] if p!=proof]},
+         "DEV01_RECOVERY_VERIFY_IDENTITY")
+
+
+def dev01_recovered_browser_report(q, report):
+    need(report.get("schema")=="vf.ui.static-package-browser-proof/2" and
+         report.get("origin")=="http://ui.lanlihong.com:4174" and
+         report.get("version")==q["version"] and isinstance(report.get("proof"),list)
+         and len(report["proof"])==5,"DEV01_RECOVERY_BROWSER_REPORT")
+    expected={("chromium",390),("chromium",768),("chromium",1440),("firefox",1440),("webkit",1440)}
+    seen=set()
+    for row in report["proof"]:
+        need(isinstance(row,dict) and type(row.get("width")) is int
+             and isinstance(row.get("engine"),str),"DEV01_RECOVERY_BROWSER_REPORT")
+        key=(row["engine"],row["width"])
+        need(key in expected and key not in seen and row.get("home_status")==200 and
+             row.get("refresh_status") in (200,304) and row.get("page_errors")==0 and
+             row.get("external_requests")==0 and row.get("overflow") is False and
+             row.get("prototypes")==7 and row.get("webkit_resize_observer_notification_count")==0,
+             "DEV01_RECOVERY_BROWSER_REPORT")
+        seen.add(key)
+    need(seen==expected,"DEV01_RECOVERY_BROWSER_REPORT")
+
+
 def stage(api, q, root):
     repo = gov_owning(api, q)
     if q["proofs"]:
         proof_refs(api, q, repo)
+    if dev01_split_recovery(q) and q["action"]=="issue":
+        dev01_prior_verify(api,q)
     if q["action"] != "resume":
         absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
@@ -1781,6 +1837,8 @@ def stage(api, q, root):
         write_private(root / name, raw)
     if app03_adjacent_merge(q):
         app03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")))
+    if dev01_split_recovery(q):
+        dev01_recovered_browser_report(q,load(local_file(root,"STATIC_BROWSER_PROOF.json")))
     main_is(api, GOV, q["gov"])
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
@@ -2690,7 +2748,9 @@ def cli(phase):
                 "DEV01_RECOVERY_RUN", "DEV01_RECOVERY_JOB_INVENTORY", "DEV01_RECOVERY_JOB",
                 "DEV01_RECOVERY_HISTORY", "DEV01_RECOVERY_PROOFS", "DEV01_RECOVERY_LOG_PROOF",
                 "DEV01_RECOVERY_LOG_RECEIPT", "DEV01_RECOVERY_ORIGINAL_LEDGER",
-                "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF"}
+                "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF",
+                "DEV01_RECOVERY_VERIFY_REQUIRED", "DEV01_RECOVERY_VERIFY_RUN",
+                "DEV01_RECOVERY_VERIFY_IDENTITY", "DEV01_RECOVERY_BROWSER_REPORT"}
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
