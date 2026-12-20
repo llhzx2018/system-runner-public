@@ -39,6 +39,16 @@ Active workflow 名称、数量、Run / Job / Artifact、临时 branch 与 trigg
 Historical sandbox / request / trigger files are execution provenance, not Current Contract.
 
 
+## On-demand personal Hyper-V sessions (Owner 2026-12-21)
+
+Apply the existing GOV-DOC Infra Authority §§1.2–1.6 and owning repository native execution contracts. A personal host is available during Owner work sessions, not a 24-hour service. Normal shutdown/offline is expected availability, not an infrastructure incident. Keep existing autostart and recovery; never require the Owner to keep the PC running or change a healthy host.
+
+- Use native GitHub Run/Job truth for repository-scoped tasks; the existing Public admission queue is not a second scheduler for them. Distinguish queued/assigned/running/terminal. Calculate queue delay from Run creation (or the actual job eligibility time when available) to the assigned Job's actual start; calculate execution time from that Job start to completion (or current observation while running). A Run's creation or run_started_at alone is not an execution timeout. Preserve existing job/command limits and provider queue-expiry limits.
+- Before cancellation, inspect the exact current Run/attempt, Job, task scope, source/tree, replacement or supersession evidence and outstanding delivery obligation. Keep valid queued tasks across offline periods; cancel only confirmed obsolete, superseded, duplicate or genuinely stuck tasks under the original authorization. A quiet log, offline Runner or old creation timestamp alone is insufficient. Never delete Run history, logs, valid evidence or retained original bytes. Recheck current state before an authorized cancellation and verify the terminal result; no blind or repeated cancellation.
+- At the next normal boot, reuse the original registered Runner and read actual assignment/steps. If the original request is still queued or active and valid, do not dispatch another. A shutdown-interrupted Job is not a product failure: determine its actual terminal result and cleanup, and verify existing evidence/artifacts against exact identity. If remote state or cleanup is unproven, keep the existing safety hold, not an automatic replay. Once the original contract permits recovery, continue only the unfinished phase, using the original retained bytes and valid tests; do not reset consumed retry budgets or bypass a denial. Existing remote lease reconciliation and native FIFO/resource locks remain unchanged.
+- Independent authorized product work continues without waiting for this host. Use only existing suitable execution paths. No new Runner, Workflow, monitor, queue service, credentials, paid resources, or host/network configuration changes.
+- Evidence of assignment after a prior wait verifies resumption of scheduling only. Actual interruption recovery and retained evidence reuse require their own real terminal/cleanup and exact-source proof; no synthetic or inferred machine PASS.
+
 ## SYS03 Pages · DEV01 retired, WEB01 direct static delivery (Owner 2026-12-11)
 
 S03_PAGES_EXECUTION_ADOPTED=YES
