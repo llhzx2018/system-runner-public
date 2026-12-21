@@ -72,4 +72,22 @@ jobs:
               rest=re.sub(rb"<KNOWN_JOB>|<KNOWN_STEP>|<TIMESTAMP>|<ANSI>|[ \t]+|[^ \t]+",lambda m:m.group() if m.group() in (b"<KNOWN_JOB>",b"<KNOWN_STEP>",b"<TIMESTAMP>",b"<ANSI>") or not m.group().strip() else b"<OTHER>",rest)
               print("CANONICAL_LOG_SHAPE="+json.dumps({"prefix":rest.decode("ascii",errors="replace"),"prefix_bytes":len(prefix),"tab_count":prefix.count(b"\t"),"numeric_suffix":bool(re.fullmatch(rb"[1-9][0-9]*",suffix)),"trailing_whitespace":len(suffix)-len(suffix.rstrip()),"marker_offset":i,"known_job":prefix.startswith(b"deploy"),"known_step":b"Exact approved Direct Upload and canonical Provider readback" in prefix,"raw_timestamp":bool(re.match(rb"\d{4}-\d{2}-\d{2}T",prefix))}))
           if len(lines)!=1:raise SystemExit("HISTORICAL_MARKER_NOT_UNIQUE")
+          # Check exact official CLI fallback label and actual command boundaries.
+          # No arbitrary labels or stdout emitted.
+          records=[]
+          for line in p.stdout.splitlines():
+              m=re.fullmatch(rb"deploy\t([^\t]+)\t(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) (.*)",line)
+              if m:
+                  records.append((m[1],m[2],m[3]))
+          groups=[i for i,(_,_,msg) in enumerate(records) if msg.startswith(b"##[group]")]
+          starts=[i for i,(_,_,msg) in enumerate(records) if msg==b"##[group]Run python3 -B -m scripts.pages_fixed_control deploy"]
+          proof=[i for i,(_,_,msg) in enumerate(records) if re.fullmatch(re.escape(marker)+rb"[1-9][0-9]*",msg)]
+          ok=False
+          if len(starts)==1 and len(proof)==1:
+              start,idx=starts[0],proof[0]
+              end=next((i for i in groups if i>start),len(records))
+              middle=[r[2] for r in records[start+1:idx]]
+              ok=start<idx<end and middle.count(b"##[endgroup]")==1 and middle.count(b"PROVIDER_WRITE_ATTEMPTED=YES")==1 and any(re.fullmatch(rb"ACTUAL_HANDOFF_BYTES=PASS;FILES=[1-9][0-9]*",v) for v in middle)
+          print("CANONICAL_STEP_SHAPE="+json.dumps({"marker_unknown_step":len(proof)==1 and records[proof[0]][0]==b"UNKNOWN STEP","group_unknown_step":len(starts)==1 and records[starts[0]][0]==b"UNKNOWN STEP","unique_exact_provider_command":len(starts)==1,"unique_exact_proof":len(proof)==1,"ordered_provider_step_boundary":ok}))
+          if not ok:raise SystemExit("HISTORICAL_STEP_BOUNDARY_NOT_PROVEN")
           PY
