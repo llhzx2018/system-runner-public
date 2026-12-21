@@ -59,6 +59,7 @@ test('official SRI read must be 200, exact URL, exact script bytes and no redire
 })
 const observation=()=>({violations:[{trusted:true,mainFrame:true,disposition:'enforce',directive:'script-src-elem',policy,url}],
  issues:[{url,reportOnly:false,directive:'script-src-elem'}],failures:[{url,error:'net::ERR_BLOCKED_BY_CSP'}],
+ networkFailures:[{url,reason:'csp',error:''}],
  consoleErrors:[],jsErrors:0,badResponses:0,documentErrors:0,documentCount:1,beaconElements:1,
  statsRequests:0,beaconResponses:0,beaconNetwork:0,beaconParsed:0})
 test('exact enforcing CSP event, no execution or analytics traffic',()=>{
@@ -71,7 +72,7 @@ test('exact enforcing CSP event, no execution or analytics traffic',()=>{
  assert.equal(verifyObservation(correlated,good(),policy),'BLOCKED_BY_CSP')
  for(const failure of [{url,reason:'other',error:'net::ERR_FAILED'},
   {url:'https://unknown.example',reason:'csp',error:'net::ERR_FAILED'},
-  {url,reason:'csp',error:'net::ERR_ABORTED'}])
+  {url,reason:undefined,error:'net::ERR_ABORTED'}])
   assert.throws(()=>verifyObservation({...correlated,networkFailures:[failure]},good(),policy),/WEB01_ANALYTICS_/)
 })
 test('no generic exemption: wrong URL, report-only, untrusted, unrelated errors or actual execution fail',()=>{
@@ -79,10 +80,10 @@ test('no generic exemption: wrong URL, report-only, untrusted, unrelated errors 
   {violations:[{...observation().violations[0],disposition:'report'}]},
   {violations:[{...observation().violations[0],url:'https://other.example'}]},
   {issues:[{...observation().issues[0],url:'https://other.example'}]},
-  {failures:[{url,error:'net::ERR_FAILED'}]},{consoleErrors:['unknown CSP error']},
+  {networkFailures:[]},{failures:[{url:'https://other.example',error:'net::ERR_FAILED'}]},{failures:[{url,error:'net::ERR_FAILED'},{url,error:'net::ERR_FAILED'}]},{consoleErrors:['unknown CSP error']},
   {jsErrors:1},{badResponses:1},{documentErrors:1},{statsRequests:1},{beaconResponses:1},{beaconNetwork:1},{beaconParsed:1},{beaconElements:0}])
   assert.throws(()=>verifyObservation({...observation(),...patch},good(),policy),/WEB01_ANALYTICS_/)
- const native={...observation(),violations:[],issues:[],failures:[],beaconElements:0}
+ const native={...observation(),violations:[],issues:[],failures:[],networkFailures:[],beaconElements:0}
  assert.equal(verifyObservation(native,null,policy),'NOT_PRESENT')
  assert.throws(()=>verifyObservation(observation(),null,policy),/BROWSER_UNEXPECTED_ERROR/)
 })
