@@ -121,7 +121,23 @@ class PythonBrowserProfileTests(unittest.TestCase):
                     self.assertNotIn("TOKEN",call.kwargs["env"])
                     self.assertNotIn("PYTHONPATH",call.kwargs["env"])
                     self.assertEqual(call.kwargs["env"]["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"],"1")
-                self.assertIn("p.chromium.launch()",run.call_args_list[-1].args[0][-1])
+                launch=run.call_args_list[-1].args[0][-1]
+                self.assertIn("p.chromium.launch()",launch)
+                self.assertEqual(launch,e.BROWSER_LAUNCH_CODE)
+                # Compile exactly the argument passed to the isolated interpreter.
+                compile(launch,"<browser-launch>","exec")
+                self.assertNotIn(r"\n",launch)
+
+    def test_launch_failure_diagnostic_is_fixed_and_redacted(self):
+        from shared_test_execution import browser_launch_diagnostic
+        for raw, code in (
+            (b"SyntaxError: private=SECRET", "PYTHON_SYNTAX"),
+            (b"Executable doesn't exist at /private/SECRET", "CACHE_REVISION_OR_EXECUTABLE_MISSING"),
+            (b"error while loading shared libraries: SECRET", "HOST_LIBRARIES"),
+            (b"Permission denied: SECRET", "EXECUTION_PERMISSION"),
+            (b"private=SECRET", "UNCLASSIFIED"),
+        ):
+            self.assertEqual(browser_launch_diagnostic(raw),code)
 
     def test_missing_browser_cache_fails_before_install(self):
         from unittest import mock

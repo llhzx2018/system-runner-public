@@ -315,6 +315,35 @@ def _browser_cache_directory(path, *, writable=False):
         raise ValueError("BROWSER_CACHE_SCOPE")
     return str(path)
 
+# A real multiline program, not a string containing literal backslash-n tokens.
+BROWSER_LAUNCH_CODE = """from importlib.metadata import version
+from playwright.sync_api import sync_playwright
+assert version("playwright") == "1.65.2", "BROWSER_DRIVER_VERSION_MISMATCH"
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    try:
+        assert browser.is_connected(), "BROWSER_CONNECTION_FAILED"
+    finally:
+        browser.close()
+"""
+
+def browser_launch_diagnostic(output):
+    low = output.lower()
+    for marker, code in (
+        (b"syntaxerror", "PYTHON_SYNTAX"),
+        (b"browser_driver_version_mismatch", "DRIVER_VERSION_MISMATCH"),
+        (b"no module named", "DRIVER_IMPORT"),
+        (b"executable doesn't exist", "CACHE_REVISION_OR_EXECUTABLE_MISSING"),
+        (b"host system is missing dependencies", "HOST_LIBRARIES"),
+        (b"error while loading shared libraries", "HOST_LIBRARIES"),
+        (b"permission denied", "EXECUTION_PERMISSION"),
+        (b"browser_connection_failed", "CONNECTION_FAILED"),
+        (b"targetclosederror", "BROWSER_CLOSED"),
+    ):
+        if marker in low:
+            return code
+    return "UNCLASSIFIED"
+
 def prepare_python_browser(work: Path, env: dict[str, str], *, pip_cache: Path | None = None) -> str:
     """Existing admitted job only: isolated driver, existing browser bytes, no host installs."""
     if sys.platform != "linux" or sys.version_info[:2] != (3, 12) or platform.machine() != "x86_64":
@@ -346,11 +375,13 @@ def prepare_python_browser(work: Path, env: dict[str, str], *, pip_cache: Path |
             "install","--index-url","https://pypi.org/simple","--only-binary=:all:","--require-hashes","--no-deps",
             "--retries","0","--timeout","30",*cache_args,"-r",str(lock)],300),
         ("browser-dependency-check",[python,"-I","-m","pip","--isolated","--disable-pip-version-check","check"],30),
-        ("browser-launch",[python,"-I","-B","-c","from playwright.sync_api import sync_playwright\\nwith sync_playwright() as p:\\n b=p.chromium.launch(); b.close()"],60),
+        ("browser-launch",[python,"-I","-B","-c",BROWSER_LAUNCH_CODE],60),
     )
     for phase, argv, timeout in commands:
         result = run_trusted_phase(argv,cwd=work,env=safe,phase=phase,timeout=timeout)
         print(json.dumps(result.receipt(),sort_keys=True),flush=True)
         if not result.ok:
+            if phase == "browser-launch":
+                print("BROWSER_LAUNCH_DIAGNOSTIC="+browser_launch_diagnostic(result.private_output),flush=True)
             raise ValueError("BROWSER_RUNTIME_"+phase.upper().replace("-","_"))
     return python
