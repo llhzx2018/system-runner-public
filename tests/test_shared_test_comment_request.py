@@ -35,6 +35,33 @@ def admit(e):
 
 
 class TestOwnerCommentGateway(unittest.TestCase):
+    def test_native_control_exact_checkout_phases_and_negatives(self):
+        from native_control_review import expected_checkouts, check_phases
+        for repo in ("dev-wordpress","site-web"):
+            prefix=("vf-dev03-native-" if repo=="dev-wordpress" else "vf-web01-native-")+"$"+"{{ github.run_id }}"
+            runtime={"VF_SOURCE":"$"+"{{ steps.admit.outputs.source }}","VF_TREE":"$"+"{{ steps.admit.outputs.tree }}"}
+            if repo=="site-web":
+                runtime["VF_PRIVATE_READ_TOKEN"]="$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}"
+            steps=[{"id":"admit","env":{"GH_TOKEN":"$"+"{{ github.token }}"},"run":"true","shell":"bash"},
+                   *expected_checkouts(repo),
+                   {"run":"true","shell":"bash","env":runtime,"working-directory":prefix},
+                   {"run":"echo CLEANUP=PASS","shell":"bash","if":"always() && steps.admit.outputs.admitted == 'yes'"}]
+            check_phases(steps,repo)
+            for idx,key,value in ((1,"persist-credentials",True),(1,"ref","main"),
+                                  (2,"repository","llhzx2018/other"),(2,"token","arbitrary"),
+                                  (3,"ref","main"),(3,"path","/outside")):
+                bad=copy.deepcopy(steps);bad[idx]["with"][key]=value
+                with self.assertRaisesRegex(ValueError,"CONTROL_CHECKOUT_ACTIONS"):
+                    check_phases(bad,repo)
+            bad=copy.deepcopy(steps);bad[2]["uses"]="actions/checkout@main"
+            with self.assertRaisesRegex(ValueError,"CONTROL_CHECKOUT_ACTIONS"): check_phases(bad,repo)
+            bad=copy.deepcopy(steps);bad[4]["env"]["TOKEN"]="not-approved"
+            with self.assertRaisesRegex(ValueError,"CONTROL_RUNTIME_INPUTS"): check_phases(bad,repo)
+            bad=copy.deepcopy(steps);bad[-1]["if"]="always()"
+            with self.assertRaisesRegex(ValueError,"CONTROL_PHASES"): check_phases(bad,repo)
+            with self.assertRaisesRegex(ValueError,"CONTROL_PHASES"):
+                check_phases(steps+[{"uses":"anything"}],repo)
+
     def test_native_control_diagnostics_and_real_compilation(self):
         from native_control_review import failure_code, syntax_blocks
         import tempfile
