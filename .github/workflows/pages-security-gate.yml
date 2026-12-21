@@ -121,11 +121,17 @@ jobs:
             }finally{await context.close()}
             for(const width of [390,768,1440]){
              const ctx=await browser.newContext({viewport:{width,height:950},reducedMotion:'reduce'})
+             const sriContext=await browser.newContext()
              try{
               const page=await ctx.newPage()
-              const finish=await shared.watchBrowser(page,beacon,headers['content-security-policy'],async r=>{
-                if(r.status()!==200||new URL(r.url()).origin!==origin||new URL(r.url()).pathname!=='/'||!home.equals(await r.body()))throw Error('LIVE_DOCUMENT_DRIFT')
+              const finish=await shared.watchBrowser(page,headers['content-security-policy'],async r=>{
+                if(r.status()!==200||new URL(r.url()).origin!==origin||new URL(r.url()).pathname!=='/')throw Error('LIVE_DOCUMENT_DRIFT')
+                const bytes=await r.body()
+                const actual=shared.classifyBytes(expected,bytes,{custom:host==='dev.lanlihong.com',name:'index.html'})
                 shared.verifySecurity(await r.allHeaders(),headers)
+                if(actual)await shared.verifyOfficialScript(sriContext.request,actual)
+                console.log('LIVE_BROWSER_DOCUMENT=PASS;HOST='+host+';MODE='+(actual?'VERIFIED_ADDITION':'EXACT')+';ACTUAL_SHA256='+shared.digest(bytes))
+                return actual
               })
               await page.goto(origin+'/#/home',{waitUntil:'networkidle',timeout:30000})
               if(!(await page.title()).includes('VF Dev')||!(await page.locator('body').innerText()).trim())throw Error('LIVE_PRODUCT_ENTRY')
@@ -133,9 +139,9 @@ jobs:
               if(viewport.scroll>viewport.width+2)throw Error('LIVE_HORIZONTAL_OVERFLOW')
               await page.goto(origin+'/#/foundations',{waitUntil:'networkidle',timeout:30000})
               if(!(await page.locator('body').innerText()).trim())throw Error('LIVE_PRODUCT_FOUNDATIONS')
-              const status=await finish()
-              console.log('SHARED_LIVE_BROWSER_SECURITY=PASS;HOST='+host+';WIDTH='+width+';ANALYTICS_RUNTIME='+status+';OWNING_FULL_PRODUCT_SUITE=NOT_PERFORMED')
-             }finally{await ctx.close()}
+              const result=await finish()
+              console.log('SHARED_LIVE_BROWSER_SECURITY=PASS;HOST='+host+';WIDTH='+width+';ANALYTICS_RUNTIME='+result.status+';OWNING_FULL_PRODUCT_SUITE=NOT_PERFORMED')
+             }finally{await sriContext.close();await ctx.close()}
             }
            }
           }finally{await browser.close()}
