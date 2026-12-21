@@ -768,6 +768,17 @@ def require_web01_browser_receipt(result, site_id, host):
     expected = ("WEB01_ONLINE_BROWSER=PASS;SITE=" + site_id +
                 ";HOST=" + host + ";VIEWPORTS=390,768,1440").encode()
     lines = result.strip().splitlines()
+    # The exact adopted owning verifier emits a bounded public-only receipt.
+    # Old verifiers can only pass exact bytes; no broad arbitrary stdout.
+    details = None
+    if len(lines) >= 2 and lines[-2].startswith(b"WEB01_READBACK_SECURITY="):
+        details = lines.pop(-2)
+        prefix = rb"WEB01_READBACK_SECURITY=PASS;PRODUCT_FUNCTION=PASS;ANALYTICS_RUNTIME="
+        exact = re.fullmatch(prefix + rb"NOT_PRESENT;CONTENT=EXACT", details)
+        blocked = re.fullmatch(prefix + rb"BLOCKED_BY_CSP;CONTENT=VERIFIED_ADDITION;EXPECTED_BYTES=([1-9][0-9]{0,7});ACTUAL_BYTES=([1-9][0-9]{0,7});EXPECTED_SHA256=([a-f0-9]{64});ACTUAL_SHA256=([a-f0-9]{64})", details)
+        require(bool(exact) or (bool(blocked) and not host.endswith(".pages.dev")
+                and 0 < int(blocked[2])-int(blocked[1]) <= 2048
+                and blocked[3] != blocked[4]), "WEB01_ANALYTICS_RECEIPT")
     legacy_progress = [
         ("WEB01_DEV014_FIVE_DUTIES_REAL_BROWSER=PASS;WIDTH=" + str(width) +
          ";AREAS=2;VIEWS=10;THEMES=2;REAL_MODULES=12;EXPERIENCES=11").encode()
@@ -776,6 +787,8 @@ def require_web01_browser_receipt(result, site_id, host):
     require(lines == [expected] or
             (site_id == "dev" and lines == legacy_progress + [expected]),
             "WEB01_ONLINE_BROWSER_PROOF")
+    if details is not None:
+        print("WEB01_BROWSER_HOST="+host+";"+details.decode("ascii"))
 
 
 def browser_readback(source):
@@ -796,6 +809,7 @@ def browser_readback(source):
                     "P09_ISSUED_REGISTRY": str(source / "registry.json")})
         command("D01_OWNING_LIVE_BROWSER", ["node", "scripts/verifyCuratedStaticSite.mjs"], cwd=source, env=env)
     elif q["target"] in WEB01_SITES:
+        env["VF_WEB01_READBACK_HELPER"] = str(REPO_ROOT / "scripts/pages_web01_readback.mjs")
         command("WEB01_BROWSER_DEPS",["npm","ci","--ignore-scripts","--no-audit","--no-fund"],cwd=source,env=env)
         command("WEB01_CHROMIUM",["npx","--no-install","playwright","install","--with-deps","chromium"],cwd=source,env=env)
         hosts=[host]
