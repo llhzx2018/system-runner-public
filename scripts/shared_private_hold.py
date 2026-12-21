@@ -85,6 +85,12 @@ class Git:
                     "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": str(ask),
                     "GIT_AUTHOR_NAME": "VF Private Hold", "GIT_AUTHOR_EMAIL": "vf-hold@users.noreply.github.com",
                     "GIT_COMMITTER_NAME": "VF Private Hold", "GIT_COMMITTER_EMAIL": "vf-hold@users.noreply.github.com"}
+        # Reuse only the existing non-credential runner proxy settings, as the
+        # accepted DEV02 native transport does. Keep Git/config/HOME isolated.
+        for key in ("http_proxy","https_proxy","no_proxy","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"):
+            value = os.environ.get(key)
+            if value and not any(ch in value for ch in ("@", "\r", "\n", "\0")):
+                self.env[key] = value
 
     def run(self, repo, args, data=None, network=False, timeout=90):
         env = dict(self.env)
