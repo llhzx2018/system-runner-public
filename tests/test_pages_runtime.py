@@ -337,3 +337,11 @@ class Web01BrowserReceiptTest(unittest.TestCase):
             require_web01_browser_receipt(app, "app", "vf-app.pages.dev")
             with self.assertRaisesRegex(ValueError, "WEB01_ONLINE_BROWSER_PROOF"):
                 require_web01_browser_receipt(b"\n".join(progress+[app]), "app", "vf-app.pages.dev")
+
+class Web01AnalyticsCompatibilityTest(unittest.TestCase):
+    def test_public_exact_beacon_regressions(self):
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(['node', '--test', 'tests/test_pages_analytics.mjs'], cwd=root,
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
