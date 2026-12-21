@@ -92,15 +92,21 @@ jobs:
                   self.tags.append((tag,dict(attrs)))
               def handle_data(self,data):
                   if data.strip(): self.text.append(True)
+          # The common-prefix cut can split the opening '<' of an inserted
+          # element. Find complete elements in the full actual document and prove
+          # the exact original by removing only that element for diagnosis.
+          matches=[]
+          for m in re.finditer(rb"<script\b[^>]*>[\s\S]*?</script\s*>",actual,re.I):
+              if actual[:m.start()]+actual[m.end():]==expected:
+                  matches.append(m.group())
           t=Tags()
-          try:t.feed(new.decode("utf-8"))
-          except (ValueError,UnicodeError):pass
+          if len(matches)==1:
+              t.feed(matches[0].decode("utf-8"))
           scripts=[attrs for tag,attrs in t.tags if tag=="script"]
           src_hosts=[urlsplit(a.get("src") or "").hostname for a in scripts]
-          analytics=(not old and len(scripts)==1 and len(t.tags)==1 and
+          analytics=(not old and len(matches)==1 and len(scripts)==1 and len(t.tags)==1 and
                      src_hosts==["static.cloudflareinsights.com"] and
-                     "data-cf-beacon" in scripts[0] and not t.text and
-                     actual[:p]+actual[len(actual)-s:]==expected)
+                     "data-cf-beacon" in scripts[0] and not t.text)
           kind="CLOUDFLARE_WEB_ANALYTICS_BEACON" if analytics else "UNCLASSIFIED_HTML_TRANSFORM"
           print("HOME_TRANSFORM="+json.dumps({"classification":kind,"offset":p,
               "removed_original_bytes":len(old),"added_bytes":len(new),
