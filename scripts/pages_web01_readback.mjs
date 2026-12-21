@@ -58,9 +58,10 @@ function attrsOf(tag){
  }
  need(Object.keys(attrs).sort().join()===fields.join(),'ATTRIBUTE_SET')
  // Fixed, public-only denial details; never log config values or response HTML.
- need(attrs.type==='text/javascript','SCRIPT_TYPE_'+
-      (attrs.type==='application/javascript'?'APPLICATION_JAVASCRIPT':
-       attrs.type==='module'?'MODULE':'UNREVIEWED'))
+ // Actual Chromium navigation on the existing official host (Run
+ // 50806032753) uses the module form. Both reviewed forms still require
+ // identical original bytes, the fixed URL/SRI and actual CSP refusal.
+ need(['text/javascript','module'].includes(attrs.type),'SCRIPT_TYPE_UNREVIEWED')
  need(attrs.crossorigin==='anonymous','CROSSORIGIN')
  if(!urlPattern.test(attrs.src)){
   let kind='UNREVIEWED'
