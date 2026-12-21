@@ -167,9 +167,12 @@ export function verifyObservation(obs,beacon,policy){
  const networkFailures=obs.networkFailures||[]
  const cspFailures=networkFailures.filter(f=>f.url===url&&f.reason==='csp')
  need(networkFailures.every(f=>f.url===url&&f.reason==='csp'),'NETWORK_FAILURE')
- need(obs.failures.every(f=>f.url===url&&(
-   f.error==='net::ERR_BLOCKED_BY_CSP'||
-   cspFailures.some(x=>x.error===f.error))),'RESOURCE_FAILURE')
+ // CDP loadingFailed.blockedReason is the authoritative failure cause;
+ // Playwright's string is an adapter-dependent presentation. Match the
+ // complete failure inventories one-to-one for the exact verified URL.
+ // Every failed resource must be accounted for, including repeated URLs.
+ need(obs.failures.length===cspFailures.length&&
+      obs.failures.every(f=>f.url===url),'RESOURCE_FAILURE')
  need(obs.consoleErrors.every(msg=>knownCspText(msg,url)),'CONSOLE_ERROR')
  need(!obs.statsRequests&&!obs.beaconResponses&&!obs.beaconNetwork&&!obs.beaconParsed,'BEACON_EXECUTION_OR_NETWORK')
  need(obs.beaconElements>0&&obs.documentCount>0,'BEACON_DOCUMENT')
