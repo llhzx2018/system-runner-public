@@ -140,22 +140,45 @@ class IndependentReadbackTests(unittest.TestCase):
 
     def test_historical_log_exact_job_step_and_single_marker(self):
         from unittest.mock import patch
-        from scripts.pages_independent_readback import prior_log
+        from scripts.pages_independent_readback import prior_log, verify_canonical_log
         from scripts.pages_contract import REPO
         deployment="12345678-abcd"
-        line=(b"deploy\tExact approved Direct Upload and canonical Provider readback\t"
-              b"2026-12-21T11:26:54.5286256Z PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="
-              +deployment.encode()+b";NATIVE_HOSTS=8")
-        with patch("scripts.pages_independent_readback.runtime.command",return_value=line+b"\n") as read:
+        # Observed CLI formatting and ordered public markers from the actual
+        # historical deployment; synthetic deployment ID for negative fixtures.
+        prefix=b"deploy\tUNKNOWN STEP\t"
+        group=b"##[group]Run python3 -B -m scripts.pages_fixed_control deploy"
+        endgroup=b"##[endgroup]"
+        rehash=b"ACTUAL_HANDOFF_BYTES=PASS;FILES=157"
+        write=b"PROVIDER_WRITE_ATTEMPTED=YES"
+        marker=b"PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="+deployment.encode()+b";NATIVE_HOSTS=8"
+        cleanup=b"##[group]Run rm -rf -- stage"
+        bodies=[group,endgroup,rehash,write,marker,cleanup]
+        def fixture(items, label=prefix):
+            return b"\n".join(label+b"2026-12-21T11:26:54."+str(i).encode()+b"Z "+v
+                              for i,v in enumerate(items))+b"\n"
+        raw=fixture(bodies)
+        verify_canonical_log(raw,deployment)
+        verify_canonical_log(fixture(bodies,b"deploy\tExact approved Direct Upload and canonical Provider readback\t"),deployment)
+        with patch("scripts.pages_independent_readback.runtime.command",return_value=raw) as read:
             prior_log(123,{"id":456},deployment)
             self.assertEqual(read.call_args.args[1],["gh","run","view","123","--repo",REPO,
                 "--attempt","1","--job","456","--log"])
             self.assertNotIn("GH_DEBUG",read.call_args.kwargs["env"])
-        for invalid in (b"",line+b"\n"+line,line.replace(b"deploy\t",b"other\t"),
-                        line.replace(b"Exact approved Direct Upload and canonical Provider readback",b"other step"),
-                        line.replace(b"12345678-abcd",b"12345678-abce"),line+b" trailing",
-                        line.replace(b"PROVIDER_CANONICAL_SOURCE",b"echo PROVIDER_CANONICAL_SOURCE"),
-                        line.replace(b"NATIVE_HOSTS=8",b"NATIVE_HOSTS=0")):
+        for invalid in (
+                b"",fixture([group,endgroup,rehash,write,marker,marker,cleanup]),
+                fixture(bodies,b"other\tUNKNOWN STEP\t"),fixture(bodies,b"deploy\tother step\t"),
+                raw.replace(b"12345678-abcd",b"12345678-abce"),
+                raw.replace(marker,marker+b" trailing"),raw.replace(marker,b"echo "+marker),
+                raw.replace(b"NATIVE_HOSTS=8",b"NATIVE_HOSTS=0"),
+                fixture([group,endgroup,rehash,write,cleanup,marker]),
+                fixture([endgroup,rehash,write,marker,cleanup]),
+                fixture([group,group,endgroup,rehash,write,marker,cleanup]),
+                fixture([group,endgroup,write,rehash,marker,cleanup]),
+                fixture([group,endgroup,rehash,marker,cleanup]),
+                fixture([group,endgroup,rehash,write,marker]),
+                fixture([group,endgroup,rehash,write,marker,cleanup,
+                         marker.replace(b"12345678-abcd",b"12345678-abce")]),
+                raw+b"other job "+marker+b"\n"):
             with patch("scripts.pages_independent_readback.runtime.command",return_value=invalid) as read:
                 with self.assertRaisesRegex(ValueError,"READBACK_CANONICAL_PROOF"):
                     prior_log(123,{"id":456},deployment)
