@@ -17,6 +17,7 @@ test('exact native and custom; one reviewed insertion retains every original byt
  assert.equal(classifyBytes(expected,expected,{custom:false,name:'index.html'}),null)
  assert.equal(classifyBytes(expected,expected,scope),null)
  assert.equal(good().url,url)
+ assert.equal(classifyBytes(expected,inject(tag.replace('type="text/javascript"','type="module"')),scope).url,url)
  assert.equal(good().actualBytes,inject().length)
  assert.equal(good().expectedBytes,expected.length)
  assert.notEqual(good().actualSha,good().expectedSha)
@@ -33,7 +34,7 @@ test('fail closed on native, non-HTML, any original change, duplicate or shifted
 test('reject script URL/attributes/config/SRI drift and extra script body',()=>{
  for(const value of [tag.replace('https:','http:'),tag.replace('static.cloudflareinsights.com','static.cloudflareinsights.com.evil.example'),
   tag.replace(url,url+'?x=1'),tag.replace('crossorigin="anonymous"','crossorigin="use-credentials"'),
-  tag.replace('type="text/javascript"','type="module"'),tag.replace('<script ','<script onload="x" '),
+  tag.replace('type="text/javascript"','type="application/javascript"'),tag.replace('<script ','<script onload="x" '),
   tag.replace('<script ','<script type="text/javascript" '),tag.replace('"r":1','"r":1,"r":1'),
   tag.replace('"r":1','"r":2'),tag.replace('"spa":1','"extra":1'),tag.replace('></script>','>alert(1)</script>'),
   tag.replace(integrity,'sha512-invalid'),tag.replace(' crossorigin',' async="true" crossorigin')])
