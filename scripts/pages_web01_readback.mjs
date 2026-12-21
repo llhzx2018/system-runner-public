@@ -90,7 +90,14 @@ function attrsOf(tag){
  need(keys.join()===cfgFields.join(),'CONFIG_DUPLICATE_OR_UNKNOWN_KEY')
  need(typeof data.version==='string'&&/^\d{1,4}(?:\.\d{1,4}){1,3}$/.test(data.version),'CONFIG_VERSION')
  need(typeof data.token==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(data.token),'CONFIG_TOKEN_FORMAT')
- need([0,1].includes(data.r)&&[0,1].includes(data.spa),'CONFIG_FLAG_VALUE')
+ // Cloudflare documents SPA tracking as a configuration option, not a
+ // boolean-only wire format. Automatic module injection uses numeric mode
+ // 2 in public deployments (including the 2024.11 beacon family).
+ // Accept reviewed numeric modes, not arbitrary numbers/strings/fields.
+ // r remains the existing binary provider flag; its internal semantics
+ // are not part of our security decision. Actual SRI and CSP enforcement
+ // with zero execution/network evidence remain mandatory.
+ need([0,1].includes(data.r)&&[0,1,2].includes(data.spa),'CONFIG_FLAG_VALUE')
  return {url:attrs.src,integrity:attrs.integrity}
 }
 
