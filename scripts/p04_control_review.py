@@ -29,7 +29,7 @@ def need(ok, code):
         raise ValueError(code)
 
 
-def metadata(api, source, tree):
+def metadata(api, source, tree, *, profile=None):
     # Reuse the current Publisher's exact owning control path and complete
     # Git inventory rules; no request-supplied paths or executable commands.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,11 +39,12 @@ def metadata(api, source, tree):
             need(method == "GET" and not kw, "CONTROL_READ_ONLY")
             return api("GET", "/" + path)
     r = Read()
-    root = "/repos/" + REPO
+    repo_name, repo_id, allowed = profile or (REPO, RID, p.APP03_CONTROL_FILES)
+    root = "/repos/" + repo_name
     def get(path):
         return api("GET", root + path)
     def same(x):
-        return (x.get("id"), x.get("full_name"), x.get("private")) == (RID, REPO, True)
+        return (x.get("id"), x.get("full_name"), x.get("private")) == (repo_id, repo_name, True)
     need(re.fullmatch(SHA, source) and re.fullmatch(SHA, tree), "CONTROL_SOURCE")
     repo = get("")
     need(same(repo) and repo.get("default_branch") == "main", "CONTROL_REPO")
@@ -61,17 +62,17 @@ def metadata(api, source, tree):
          pr.get("head",{}).get("sha") == source and pr.get("base",{}).get("sha") == base and
          pr.get("base",{}).get("ref") == "main" and same(pr["head"]["repo"]) and same(pr["base"]["repo"]),
          "CONTROL_EXACT_PR")
-    p.commit_tree(r, REPO, source, tree)
+    p.commit_tree(r, repo_name, source, tree)
     relation = get("/compare/" + base + "..." + source + "?per_page=1")
     need(relation.get("status") == "ahead" and relation.get("behind_by") == 0 and
          relation.get("merge_base_commit",{}).get("sha") == base and relation.get("too_large") is not True,
          "CONTROL_ANCESTRY")
     b = get("/git/commits/" + base)
     need(b.get("sha") == base and re.fullmatch(SHA, b.get("tree",{}).get("sha","")), "CONTROL_BASE_TREE")
-    old = p.tree_inventory(r, REPO, b["tree"]["sha"])
-    new = p.tree_inventory(r, REPO, tree)
+    old = p.tree_inventory(r, repo_name, b["tree"]["sha"])
+    new = p.tree_inventory(r, repo_name, tree)
     delta = {x for x in set(old)|set(new) if old.get(x) != new.get(x)}
-    need(bool(delta) and delta <= p.APP03_CONTROL_FILES, "CONTROL_ONLY_DIFF")
+    need(bool(delta) and delta <= allowed, "CONTROL_ONLY_DIFF")
     files = get("/pulls/" + str(n) + "/files?per_page=100")
     need(isinstance(files,list) and len(files) == pr.get("changed_files") == len(delta) and
          {x.get("filename") for x in files} == delta, "CONTROL_PR_DIFF")

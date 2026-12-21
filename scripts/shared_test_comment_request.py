@@ -24,7 +24,7 @@ OWNER = "llhzx2018"
 CONTROL_PR = 4475
 PREFIX = "VFTEST_REQUEST_V1\n"
 MAX_BODY_BYTES = 3000
-TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "p04-control-review", "dev01-page-review", "p08-stack-contract"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review", "dev02-asset-review", "dev02-architecture-review", "p04-source-structure", "p04-control-review", "dev01-page-review", "p08-stack-contract", "native-control-review"}
 PROJECT_REPOS = {
     "P11": {"vf-startnew"},
     "P12": {"vf-doc"},
@@ -35,6 +35,8 @@ PROJECT_REPOS = {
     "DEV02": {"dev-web"},
     "DEV01": {"dev-ui"},
     "P04": {"app-cloud"},
+    "DEV03": {"dev-wordpress"},
+    "WEB01": {"site-web"},
 }
 
 
@@ -92,7 +94,7 @@ def parse_owner_comment(event: dict, *, actor: str, triggering_actor: str) -> di
     except (ValueError, UnicodeError) as exc:
         raise InvalidTask("INVALID_REQUEST_JSON") from exc
     job = validate(request)
-    if (job["project"] == "P04" or job["test_id"] == "p08-stack-contract") and (comment.get("author_association") != "OWNER" or
+    if (job["project"] == "P04" or job["test_id"] in {"p08-stack-contract", "native-control-review"}) and (comment.get("author_association") != "OWNER" or
             comment.get("created_at") != comment.get("updated_at") or not comment.get("created_at") or
             comment.get("user", {}).get("id") != 211045687 or
             event.get("sender", {}).get("id") != 211045687):
@@ -788,6 +790,19 @@ def run_p08_stack_contract():
 
 def main() -> int:
     try:
+        if sys.argv[1:] == ["--verify-native-control"]:
+            from native_control_review import metadata, review_file
+            from shared_test_actions_bridge import GithubApiHTTPS
+            meta = metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")),
+                            os.environ["VF_REPO"], os.environ["VF_SHA"], os.environ["VF_TREE"])
+            with review_file().open("x", encoding="utf-8") as f:
+                json.dump(meta, f)
+            print("NATIVE_CONTROL_EXACT_OWNER_PR=PASS")
+            return 0
+        if sys.argv[1:] == ["--run-native-control"]:
+            from native_control_review import review
+            review()
+            return 0
         if sys.argv[1:] == ["--verify-p08-control"]:
             from shared_test_actions_bridge import GithubApiHTTPS
             meta = p08_control_metadata(GithubApiHTTPS(token=os.environ.get("VF_PRIVATE_READ_TOKEN", "")), os.environ["VF_SHA"], os.environ["VF_TREE"])
