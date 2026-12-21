@@ -78,18 +78,19 @@ function attrsOf(tag){
   fail('SCRIPT_URL_'+kind)
  }
  need(sriPattern.test(attrs.integrity),'SCRIPT_SRI_FORMAT')
- // Narrow observed configuration shape, with duplicate keys rejected before
- // JSON.parse. Never log the token or accept URL/HTML/escape-bearing strings.
+ // Parse the actual flat JSON object, not a specific serializer's formatting.
+ // No escaped keys or values, duplicate keys, extra fields or nested objects.
  const cfg=attrs['data-cf-beacon']
- const pairs=cfg.match(/"(?:r|spa|token|version)"\s*:\s*(?:"[A-Za-z0-9_.-]+"|[01])/g)||[]
- const keys=pairs.map(p=>p.match(/^"([^"]+)"/)[1]).sort()
- need(keys.join()===cfgFields.join()&&
-      /^\{\s*(?:"(?:r|spa|token|version)"\s*:\s*(?:"[A-Za-z0-9_.-]+"|[01])\s*,\s*){3}"(?:r|spa|token|version)"\s*:\s*(?:"[A-Za-z0-9_.-]+"|[01])\s*\}$/.test(cfg),'CONFIG_SHAPE')
+ need(typeof cfg==='string'&&cfg.length<=512&&!cfg.includes('\\'),'CONFIG_ENCODING')
  let data
  try{data=JSON.parse(cfg)}catch{fail('CONFIG_JSON')}
- need(typeof data.version==='string'&&/^\d{1,4}(?:\.\d{1,4}){1,3}$/.test(data.version)&&
-      typeof data.token==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(data.token)&&
-      [0,1].includes(data.r)&&[0,1].includes(data.spa),'CONFIG_VALUES')
+ need(data&&typeof data==='object'&&!Array.isArray(data)&&
+      Object.keys(data).sort().join()===cfgFields.join(),'CONFIG_SHAPE')
+ const keys=[...cfg.matchAll(/"([A-Za-z0-9_]+)"\s*:/g)].map(m=>m[1]).sort()
+ need(keys.join()===cfgFields.join(),'CONFIG_DUPLICATE_OR_UNKNOWN_KEY')
+ need(typeof data.version==='string'&&/^\d{1,4}(?:\.\d{1,4}){1,3}$/.test(data.version),'CONFIG_VERSION')
+ need(typeof data.token==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(data.token),'CONFIG_TOKEN_FORMAT')
+ need([0,1].includes(data.r)&&[0,1].includes(data.spa),'CONFIG_FLAG_VALUE')
  return {url:attrs.src,integrity:attrs.integrity}
 }
 
