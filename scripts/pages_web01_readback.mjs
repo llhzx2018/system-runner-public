@@ -123,7 +123,7 @@ function knownCspText(value,url){
 export function verifyObservation(obs,beacon,policy){
  need(!obs.jsErrors&&!obs.badResponses&&!obs.documentErrors,'BROWSER_OTHER_FAILURE')
  if(!beacon){
-  need(obs.violations.length===0&&obs.failures.length===0&&obs.consoleErrors.length===0,'BROWSER_UNEXPECTED_ERROR')
+  need(obs.violations.length===0&&obs.issues.length===0&&obs.failures.length===0&&obs.consoleErrors.length===0&&obs.documentCount>0&&!obs.statsRequests,'BROWSER_UNEXPECTED_ERROR')
   return 'NOT_PRESENT'
  }
  const url=beacon.url
