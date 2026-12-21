@@ -43,3 +43,33 @@ jobs:
           else
             echo 'WRITER_LIVE_COMPARE=NOT_APPLICABLE;UNCHANGED_CONTROL'
           fi
+
+      - name: Inspect only historical canonical log structure (read only)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.id == 211045687 && github.event.pull_request.head.ref == 'fix/pages-canonical-log-format'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          python3 -B - <<'PY'
+          import re, subprocess, json, os
+          args=["gh","run","view","50789900304","--repo","llhzx2018/system-runner-public","--attempt","1","--job","156738478210","--log"]
+          p=subprocess.run(args,capture_output=True,timeout=60,env={**os.environ,"GH_PROMPT_DISABLED":"1","NO_COLOR":"1"})
+          if p.returncode: raise SystemExit("HISTORICAL_LOG_SHAPE_READ_FAILED")
+          marker=b"PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT=3ec896a7-9184-4659-9ce0-a0627ebb88ae;NATIVE_HOSTS="
+          lines=[x for x in p.stdout.splitlines() if marker in x]
+          print("CANONICAL_LOG_SHAPE_COUNT="+str(len(lines)))
+          for line in lines:
+              i=line.index(marker)
+              prefix=line[:i]
+              suffix=line[i+len(marker):]
+              # Only log the structure; never arbitrary job log text, URLs or credentials.
+              # All known public names are replaced by fixed tokens. Other printable
+              # characters are reported by class, not their value.
+              rest=prefix.replace(b"Exact approved Direct Upload and canonical Provider readback",b"<KNOWN_STEP>").replace(b"deploy",b"<KNOWN_JOB>")
+              rest=re.sub(rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z",b"<TIMESTAMP>",rest)
+              rest=re.sub(rb"\x1b\[[0-9;]*m",b"<ANSI>",rest)
+              rest=re.sub(rb"<KNOWN_JOB>|<KNOWN_STEP>|<TIMESTAMP>|<ANSI>|[ \t]+|[^ \t]+",lambda m:m.group() if m.group() in (b"<KNOWN_JOB>",b"<KNOWN_STEP>",b"<TIMESTAMP>",b"<ANSI>") or not m.group().strip() else b"<OTHER>",rest)
+              print("CANONICAL_LOG_SHAPE="+json.dumps({"prefix":rest.decode("ascii",errors="replace"),"prefix_bytes":len(prefix),"tab_count":prefix.count(b"\t"),"numeric_suffix":bool(re.fullmatch(rb"[1-9][0-9]*",suffix)),"trailing_whitespace":len(suffix)-len(suffix.rstrip()),"marker_offset":i,"known_job":prefix.startswith(b"deploy"),"known_step":b"Exact approved Direct Upload and canonical Provider readback" in prefix,"raw_timestamp":bool(re.match(rb"\d{4}-\d{2}-\d{2}T",prefix))}))
+          if len(lines)!=1:raise SystemExit("HISTORICAL_MARKER_NOT_UNIQUE")
+          PY
