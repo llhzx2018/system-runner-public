@@ -90,4 +90,7 @@ jobs:
               ok=start<idx<end and middle.count(b"##[endgroup]")==1 and middle.count(b"PROVIDER_WRITE_ATTEMPTED=YES")==1 and any(re.fullmatch(rb"ACTUAL_HANDOFF_BYTES=PASS;FILES=[1-9][0-9]*",v) for v in middle)
           print("CANONICAL_STEP_SHAPE="+json.dumps({"marker_unknown_step":len(proof)==1 and records[proof[0]][0]==b"UNKNOWN STEP","group_unknown_step":len(starts)==1 and records[starts[0]][0]==b"UNKNOWN STEP","unique_exact_provider_command":len(starts)==1,"unique_exact_proof":len(proof)==1,"ordered_provider_step_boundary":ok}))
           if not ok:raise SystemExit("HISTORICAL_STEP_BOUNDARY_NOT_PROVEN")
+          from scripts.pages_independent_readback import verify_canonical_log
+          verify_canonical_log(p.stdout,"3ec896a7-9184-4659-9ce0-a0627ebb88ae")
+          print("ACTUAL_CANONICAL_PARSER=PASS;RUN=50789900304;JOB=156738478210")
           PY
