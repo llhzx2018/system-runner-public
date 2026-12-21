@@ -227,9 +227,13 @@ def validate(body, *, private=False):
                  v.get("step") == "Read-only verify approved Private originals and owning identity"
                  for v in q["proofs"]), "RESUME_VERIFICATION")
     elif set(q) == resume_fields:
-        need(q["action"] == "resume" and q["project"] == "APP07" and
-             q["version"] == "0.1.5" and type(q["resume_release_id"]) is int and
-             q["resume_release_id"] == 480987570, "RESUME_SCOPE")
+        # DEV02 may finish only the exact existing Owner draft; a fresh issue
+        # remains unable to replace any existing tag or release.
+        dev02_resume = q.get("project") == "DEV02" and pos(q.get("resume_release_id"))
+        app07_resume = (q.get("project") == "APP07" and q.get("version") == "0.1.5"
+                        and type(q.get("resume_release_id")) is int
+                        and q["resume_release_id"] == 480987570)
+        need(q.get("action") == "resume" and (dev02_resume or app07_resume), "RESUME_SCOPE")
     else:
         need(q["action"] != "resume", "RESUME_ID_REQUIRED")
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
@@ -264,6 +268,10 @@ def validate(body, *, private=False):
         key = (p["repo"], p["run"], p["job"])
         need(key not in seen, "DUPLICATE_PROOF")
         seen.add(key)
+    if q["project"] == "DEV02" and q["action"] == "resume":
+        need(any(x["repo"] == "SYS03" and x["attempt"] == 1 and
+                 x["step"] == "Read-only verify approved Private originals and owning identity"
+                 for x in q["proofs"]), "RESUME_VERIFICATION")
     if "reviewed_control" in q:
         reviewed_control_request(q)
         if dev01_split_recovery(q):
@@ -1718,9 +1726,13 @@ def resume_marker(api, q, root):
     matches = release_inventory(api, repo, tag)
     if not matches:
         matches = release_inventory(api, repo, tag)
-    if q["project"] == "APP03":
+    if q["project"] in ("APP03", "DEV02"):
         need(len(matches) == 1 and owner(rel.get("author", {})), "RESUME_RELEASE_UNIQUENESS")
         release_identity(matches[0], tag, q["source"], draft, rid)
+        if q["project"] == "DEV02":
+            need(owner(matches[0].get("author", {})) and
+                 matches[0].get("name") == rel.get("name") and
+                 matches[0].get("body") == rel.get("body"), "RESUME_RELEASE_CONTENT")
     if matches:
         need(len(matches) == 1 and matches[0].get("id") == rid,
              "RESUME_RELEASE_UNIQUENESS")
