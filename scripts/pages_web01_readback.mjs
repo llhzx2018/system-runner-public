@@ -152,7 +152,7 @@ export function verifyObservation(obs,beacon,policy){
  need(!obs.badResponses,'BROWSER_HTTP_ERROR')
  need(!obs.documentErrors,'BROWSER_DOCUMENT_ERROR')
  if(!beacon){
-  need(obs.violations.length===0&&obs.issues.length===0&&obs.failures.length===0&&obs.consoleErrors.length===0&&obs.documentCount>0&&!obs.statsRequests,'BROWSER_UNEXPECTED_ERROR')
+  need(obs.violations.length===0&&obs.issues.length===0&&obs.failures.length===0&&!(obs.networkFailures||[]).length&&obs.consoleErrors.length===0&&obs.documentCount>0&&!obs.statsRequests,'BROWSER_UNEXPECTED_ERROR')
   return 'NOT_PRESENT'
  }
  const url=beacon.url
@@ -162,7 +162,14 @@ export function verifyObservation(obs,beacon,policy){
       v.directive==='script-src-elem'&&v.policy===policy&&
       (v.url===url||(v.url===originOf(url)&&exactIssues.length>0))),'CSP_EVENT')
  need(exactIssues.length>0&&obs.issues.length===exactIssues.length,'CSP_AUDIT')
- need(obs.failures.every(f=>f.url===url&&f.error==='net::ERR_BLOCKED_BY_CSP'),'RESOURCE_FAILURE')
+ // Chromium can expose a generic failure to Playwright. Require the
+ // corresponding exact network-layer CSP reason before classifying it.
+ const networkFailures=obs.networkFailures||[]
+ const cspFailures=networkFailures.filter(f=>f.url===url&&f.reason==='csp')
+ need(networkFailures.every(f=>f.url===url&&f.reason==='csp'),'NETWORK_FAILURE')
+ need(obs.failures.every(f=>f.url===url&&(
+   f.error==='net::ERR_BLOCKED_BY_CSP'||
+   cspFailures.some(x=>x.error===f.error))),'RESOURCE_FAILURE')
  need(obs.consoleErrors.every(msg=>knownCspText(msg,url)),'CONSOLE_ERROR')
  need(!obs.statsRequests&&!obs.beaconResponses&&!obs.beaconNetwork&&!obs.beaconParsed,'BEACON_EXECUTION_OR_NETWORK')
  need(obs.beaconElements>0&&obs.documentCount>0,'BEACON_DOCUMENT')
@@ -176,7 +183,7 @@ export async function watchBrowser(page,policy,verifyDocument){
  const obs={violations:[],issues:[],failures:[],consoleErrors:[],jsErrors:0,badResponses:0,
    documentErrors:0,documentCount:0,beaconElements:0,statsRequests:0,beaconResponses:0,
    beaconNetwork:0,beaconParsed:0}
- const pending=[],net=new Map(),extra=new Set(),documents=[],requests=[],responses=[],parsed=[]
+ const pending=[],net=new Map(),extra=new Set(),documents=[],requests=[],responses=[],parsed=[],networkFailures=[]
  const analytics=url=>{
   try{const u=new URL(url)
    return (u.hostname==='cloudflareinsights.com'||u.hostname.endsWith('.cloudflareinsights.com')||
@@ -203,6 +210,7 @@ export async function watchBrowser(page,policy,verifyDocument){
   requests.push(e.request.url)
  })
  cdp.on('Network.requestWillBeSentExtraInfo',e=>extra.add(e.requestId))
+ cdp.on('Network.loadingFailed',e=>networkFailures.push({id:e.requestId,reason:e.blockedReason,error:e.errorText}))
  cdp.on('Debugger.scriptParsed',e=>parsed.push(e.url))
  page.on('pageerror',()=>obs.jsErrors++)
  page.on('console',m=>{if(m.type()==='error')obs.consoleErrors.push(m.text())})
@@ -235,6 +243,7 @@ export async function watchBrowser(page,policy,verifyDocument){
     'BROWSER_DOCUMENT_STATE_CHANGED')
   const exact=url=>beacon&&url===beacon.url
   obs.statsRequests=requests.filter(url=>analytics(url)&&!exact(url)).length
+  obs.networkFailures=networkFailures.map(f=>({url:net.get(f.id),reason:f.reason,error:f.error}))
   obs.beaconResponses=responses.filter(exact).length
   obs.beaconParsed=parsed.filter(exact).length
   for(const [id,url] of net)if(exact(url)&&extra.has(id))obs.beaconNetwork++
@@ -247,7 +256,8 @@ export async function watchBrowser(page,policy,verifyDocument){
      auditIssues:obs.issues.length,resourceFailures:obs.failures.length,consoleErrors:obs.consoleErrors.length,
      jsErrors:obs.jsErrors,httpErrors:obs.badResponses,statsRequests:obs.statsRequests,
      beaconResponses:obs.beaconResponses,beaconNetwork:obs.beaconNetwork,beaconParsed:obs.beaconParsed,
-     verifiedBeacon:!!beacon}))
+     verifiedBeacon:!!beacon,
+     exactCspNetworkFailures:obs.networkFailures.filter(f=>exact(f.url)&&f.reason==='csp').length}))
    throw e
   }finally{await cdp.detach()}
  }
