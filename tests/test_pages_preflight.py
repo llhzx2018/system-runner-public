@@ -138,6 +138,33 @@ class IndependentReadbackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"READBACK_PRIOR_STEP"):
                 successful_job(rows,"deploy",step)
 
+    def test_historical_log_exact_job_step_and_single_marker(self):
+        from unittest.mock import patch
+        from scripts.pages_independent_readback import prior_log
+        from scripts.pages_contract import REPO
+        deployment="12345678-abcd"
+        line=(b"deploy\tExact approved Direct Upload and canonical Provider readback\t"
+              b"2026-12-21T11:26:54.5286256Z PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="
+              +deployment.encode()+b";NATIVE_HOSTS=8")
+        with patch("scripts.pages_independent_readback.runtime.command",return_value=line+b"\n") as read:
+            prior_log(123,{"id":456},deployment)
+            self.assertEqual(read.call_args.args[1],["gh","run","view","123","--repo",REPO,
+                "--attempt","1","--job","456","--log"])
+            self.assertNotIn("GH_DEBUG",read.call_args.kwargs["env"])
+        for invalid in (b"",line+b"\n"+line,line.replace(b"deploy\t",b"other\t"),
+                        line.replace(b"Exact approved Direct Upload and canonical Provider readback",b"other step"),
+                        line.replace(b"12345678-abcd",b"12345678-abce"),line+b" trailing",
+                        line.replace(b"PROVIDER_CANONICAL_SOURCE",b"echo PROVIDER_CANONICAL_SOURCE"),
+                        line.replace(b"NATIVE_HOSTS=8",b"NATIVE_HOSTS=0")):
+            with patch("scripts.pages_independent_readback.runtime.command",return_value=invalid) as read:
+                with self.assertRaisesRegex(ValueError,"READBACK_CANONICAL_PROOF"):
+                    prior_log(123,{"id":456},deployment)
+                read.assert_called_once()
+        with patch("scripts.pages_independent_readback.runtime.command",side_effect=ValueError("READBACK_PRIOR_LOG_FAILED")) as read:
+            with self.assertRaisesRegex(ValueError,"READBACK_PRIOR_LOG_FAILED"):
+                prior_log(123,{"id":456},deployment)
+            read.assert_called_once()
+
     def test_independent_job_neither_writer_nor_build(self):
         import yaml
         from scripts.check_pages_preflight import StrictLoader
