@@ -127,6 +127,8 @@ def stage(q,req):
     require(a.get("name")=="verified-public-pages-data-"+req["run"] and a.get("expired") is False
             and a.get("digest")=="sha256:"+req["archive_sha256"]
             and a.get("workflow_run",{}).get("id")==int(req["run"])
+            and a.get("workflow_run",{}).get("head_sha")==q["control"]
+            and a.get("workflow_run",{}).get("repository_id")==REPO_ID
             and type(a.get("size_in_bytes")) is int and 0<a["size_in_bytes"]<=50_000_000,
             "READBACK_ARTIFACT_IDENTITY")
     raw=runtime.command("READBACK_ARCHIVE",["gh","api","--method","GET",
@@ -184,6 +186,7 @@ def admit():
     inv=fixed.inventory("issue_comment",comment["created_at"])
     require(inv.get("total_count")==len(inv.get("workflow_runs",[])),"READBACK_RUN_INVENTORY")
     fixed.unique(inv,rid,title)
+    fixed.shared_control_identity(req["control"])
     check_helper(req)
     stage(previous(req),req)
     for k in ("owning","helper"):
