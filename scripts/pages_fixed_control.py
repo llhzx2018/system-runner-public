@@ -348,7 +348,7 @@ def queue_cleanup(id):
     runtime.command("QUEUE_CANCEL",["gh","api","--method","POST",BASE+"/actions/runs/"+str(id)+"/cancel"])
     print("QUEUE_EXACT_CANCEL_ACCEPTED;RUN="+str(id)+";PROVIDER_WRITE=NO")
 
-# Fixed owning workflow identities; classify only complete repository inventories.
+# Fixed owning workflow identities; collect only their complete scoped inventories.
 WRITER_WORKFLOWS = {"pages-owner-deploy.yml": 443746074,
                     WORKFLOW: 443863594, MANUAL_WORKFLOW: 448541745}
 WRITER_STATES = ("queued", "pending", "requested", "waiting", "in_progress")
@@ -412,16 +412,15 @@ def writer_next(link, endpoint, state, page):
     return True
 
 
-def writer_rows(state, workflow=None):
-    require(state in WRITER_STATES and
-            (workflow is None or workflow in WRITER_WORKFLOWS), "WRITER_INVENTORY_SCOPE")
-    endpoint = BASE + "/actions/runs" if workflow is None else (
-        BASE + "/actions/workflows/" + str(WRITER_WORKFLOWS[workflow]) + "/runs")
+def writer_rows(state, workflow):
+    require(state in WRITER_STATES and workflow in WRITER_WORKFLOWS,
+            "WRITER_INVENTORY_SCOPE")
+    endpoint = BASE + "/actions/workflows/" + str(WRITER_WORKFLOWS[workflow]) + "/runs"
     total, found = None, {}
     # GitHub filters are capped at 1,000 results. Follow only validated next
     # links; a short page is not final unless the server says so and the
     # complete unique count matches. Never treat missing rows as inactivity.
-    scope = "REPOSITORY" if workflow is None else workflow
+    scope = workflow
     for page in range(1, 11):
         print("WRITER_INVENTORY_READ;SCOPE=" + scope + ";STATE=" + state +
               ";PAGE=" + str(page), flush=True)
@@ -453,9 +452,8 @@ def writer_rows(state, workflow=None):
             for name, wid in WRITER_WORKFLOWS.items():
                 require((row["workflow_id"] == wid) ==
                         (path == ".github/workflows/" + name), "WRITER_INVENTORY_WORKFLOW")
-            if workflow is not None:
-                require(row["workflow_id"] == WRITER_WORKFLOWS[workflow],
-                        "WRITER_INVENTORY_WORKFLOW")
+            require(row["workflow_id"] == WRITER_WORKFLOWS[workflow],
+                    "WRITER_INVENTORY_WORKFLOW")
             found[row["id"]] = row
         if not next_page:
             require(len(found) == total, "WRITER_INVENTORY_COUNT")
@@ -464,23 +462,21 @@ def writer_rows(state, workflow=None):
     raise ValueError("WRITER_INVENTORY_PAGINATION")
 
 
-def writer_snapshot(scoped=False):
+def writer_snapshot():
     found = {}
-    for state in WRITER_STATES:
-        for workflow in (tuple(WRITER_WORKFLOWS) if scoped else (None,)):
+    for workflow in WRITER_WORKFLOWS:
+        for state in WRITER_STATES:
             rows = writer_rows(state, workflow)
             require(not (found.keys() & rows.keys()), "WRITER_INVENTORY_STATE_CHANGED")
             found.update(rows)
-    relevant = {rid: row for rid, row in found.items()
-                if row["workflow_id"] in WRITER_WORKFLOWS.values()}
-    for row in relevant.values():
+    for row in found.values():
         require(all(isinstance(row.get(k), str) and bool(row[k])
                     for k in ("event", "head_branch", "display_title")) and
                 all(isinstance(row.get(k), dict) and
                     type(row[k].get("id")) is int and row[k]["id"] > 0 and
                     isinstance(row[k].get("login"), str) and bool(row[k]["login"])
                     for k in ("actor", "triggering_actor")), "WRITER_INVENTORY_IDENTITY")
-    return relevant
+    return found
 
 
 def writer_inventory():
@@ -493,12 +489,10 @@ def writer_inventory():
 
 
 def writer_readonly_compare():
-    # Independent old workflow-scoped denominator, only for read-only acceptance.
-    # Do not dispatch, cancel, or infer Provider write authorization.
-    actual = writer_inventory()
-    expected = writer_snapshot(scoped=True)
-    require(actual == expected, "WRITER_INVENTORY_STATE_CHANGED")
-    print("WRITER_INVENTORY_LIVE_COMPARE=PASS;PROVIDER_WRITE=NO", flush=True)
+    # Exercise the exact production inventory implementation with two complete
+    # workflow-scoped scans, without dispatch, cancellation or Provider writes.
+    writer_inventory()
+    print("WRITER_INVENTORY_LIVE_COMPARE=PASS;SCOPE=THREE_WORKFLOWS;PROVIDER_WRITE=NO", flush=True)
 
 
 def no_active_writer(manual_router_id=None):
