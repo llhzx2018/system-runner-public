@@ -62,6 +62,56 @@ def successful_job(rows, name, step):
     return found[0]
 
 
+def verify_canonical_log(raw, deployment):
+    # Actual gh run view output (50824172612) labels the historical
+    # provider step UNKNOWN STEP. Bind the proof to its exact command
+    # group and ordered output instead of trusting the presentation label.
+    # previous() independently binds the successful named job/step metadata.
+    step = b"Exact approved Direct Upload and canonical Provider readback"
+    labels = (step, b"UNKNOWN STEP")
+    command_group = b"##[group]Run python3 -B -m scripts.pages_fixed_control deploy"
+    marker = b"PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="
+    expected = marker + deployment.encode("ascii") + b";NATIVE_HOSTS="
+    records = []
+    # Reject an unparsed occurrence of the canonical success marker, including
+    # command echoes and other jobs. Never choose just one matching deployment.
+    for line in raw.splitlines():
+        m = re.fullmatch(rb"deploy\t([^\t]+)\t"
+                         rb"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) (.*)", line)
+        if m is None:
+            require(marker not in line and command_group not in line,
+                    "READBACK_CANONICAL_PROOF")
+            continue
+        records.append(m.groups())
+    starts = [i for i, (_, _, body) in enumerate(records) if body == command_group]
+    proofs = [i for i, (_, _, body) in enumerate(records) if marker in body]
+    require(len(starts) == len(proofs) == 1, "READBACK_CANONICAL_PROOF")
+    start, proof = starts[0], proofs[0]
+    end = next((i for i in range(start + 1, len(records))
+                if records[i][2].startswith(b"##[group]")), None)
+    require(end is not None and start < proof < end and
+            all(label in labels for label, _, _ in records[start:proof+1]) and
+            re.fullmatch(re.escape(expected) + rb"[1-9][0-9]*", records[proof][2]),
+            "READBACK_CANONICAL_PROOF")
+    # GitHub's group encloses command setup; actual stdout follows endgroup.
+    # Require the exact rehash and write-attempt records before canonical
+    # success, all within the same command's output and before the next group.
+    body = [row[2] for row in records[start+1:proof]]
+    closed = [i for i,v in enumerate(body) if v == b"##[endgroup]"]
+    rehashed = [i for i,v in enumerate(body) if re.fullmatch(
+        rb"ACTUAL_HANDOFF_BYTES=PASS;FILES=[1-9][0-9]*", v)]
+    written = [i for i,v in enumerate(body) if v == b"PROVIDER_WRITE_ATTEMPTED=YES"]
+    require(len(closed) == len(rehashed) == len(written) == 1 and
+            closed[0] < rehashed[0] < written[0], "READBACK_CANONICAL_PROOF")
+    try:
+        stamps = [datetime.fromisoformat(row[1].decode("ascii").replace("Z","+00:00"))
+                  for row in records[start:proof+1]]
+    except (ValueError, UnicodeError):
+        raise ValueError("READBACK_CANONICAL_PROOF") from None
+    require(all(a <= b for a,b in zip(stamps, stamps[1:])),
+            "READBACK_CANONICAL_PROOF")
+
+
 def prior_log(rid, dep, deployment):
     # Select the documented job-log reader before any request. Same repository,
     # same Actions read credential, exact historical successful attempt/job.
@@ -72,14 +122,7 @@ def prior_log(rid, dep, deployment):
     env.update(GH_PROMPT_DISABLED="1",NO_COLOR="1")
     raw=runtime.command("READBACK_PRIOR_LOG",["gh","run","view",str(rid),
                         "--repo",REPO,"--attempt","1","--job",str(dep["id"]),"--log"],env=env)
-    # CLI job/step prefixes are tab separated. Bind the canonical line to
-    # the actual successful provider step, not command echo or another step.
-    marker=("PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="+deployment+";NATIVE_HOSTS=").encode()
-    pattern=(rb"deploy\tExact approved Direct Upload and canonical Provider readback\t"
-             rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z "
-             +re.escape(marker)+rb"[1-9][0-9]*")
-    matches=[line for line in raw.splitlines() if re.fullmatch(pattern,line)]
-    require(len(matches)==1,"READBACK_CANONICAL_PROOF")
+    verify_canonical_log(raw, deployment)
     print("READBACK_PRIOR_CANONICAL_LOG=PASS;RUN="+str(rid)+";JOB="+str(dep["id"]))
 
 
