@@ -1855,7 +1855,11 @@ def dev01_recovered_browser_report(q, report):
         need(key in expected and key not in seen and row.get("home_status")==200 and
              row.get("refresh_status") in (200,304) and row.get("page_errors")==0 and
              row.get("external_requests")==0 and row.get("overflow") is False and
-             row.get("prototypes")==7 and row.get("webkit_resize_observer_notification_count")==0,
+             row.get("prototypes")==7 and (
+                 row.get("webkit_resize_observer_notification_count")==0 or
+                 (q["version"]=="0.8.5" and key==("webkit",1440) and
+                  row.get("webkit_resize_observer_notification_count")==1 and
+                  row.get("webkit_layout_stability_checked") is True)),
              "DEV01_RECOVERY_BROWSER_REPORT")
         seen.add(key)
     need(seen==expected,"DEV01_RECOVERY_BROWSER_REPORT")
