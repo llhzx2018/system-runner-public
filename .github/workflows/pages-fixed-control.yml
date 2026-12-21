@@ -450,3 +450,54 @@ jobs:
             *) exit 1 ;;
           esac
           echo "FIXED_SELECTED_EXECUTION_CHAIN=PASS;MODE=$KIND"
+
+  independent-readback:
+    name: Existing retained Pages independent owning browser
+    if: ${{ github.event_name == 'issue_comment' && github.repository_id == '1334918847' && github.ref == 'refs/heads/main' && github.actor_id == '211045687' && github.run_attempt == 1 && github.event.issue.number == 4764 && startsWith(github.event.comment.body, 'VF-S03-PAGES-READBACK-V1 ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: admit
+        name: Bind fresh Owner, original successful deployment and exact retained public handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_independent_readback admit
+      - id: private
+        name: Verify exact approved owning verifier with existing private read credential
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.pages_independent_readback private
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.admit.outputs.helper }}
+          path: .readback-public
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.private.outputs.repository }}
+          ref: ${{ steps.admit.outputs.owning }}
+          path: .readback-owning
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Run exact existing owning dual-domain browser without build or provider credentials
+        run: python3 -B -m scripts.pages_independent_readback browser
+      - name: Remove temporary owning checkout and public handoff
+        if: always()
+        run: |
+          rm -rf -- .readback-owning .readback-public "$RUNNER_TEMP/s03-pages-run"
+          test ! -e .readback-owning
+          test ! -e .readback-public
+          test ! -e "$RUNNER_TEMP/s03-pages-run"
+          echo INDEPENDENT_READBACK_CLEANUP=PASS

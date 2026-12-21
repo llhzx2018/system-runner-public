@@ -106,5 +106,61 @@ class PagesPreflightTests(unittest.TestCase):
             self.scan("on: push\njobs:\n  test:\n    environment: dev\n    environment: prod\n")
 
 
+class IndependentReadbackTests(unittest.TestCase):
+    def setUp(self):
+        from scripts.pages_independent_readback import PREFIX
+        self.body=(PREFIX+" RUN=123 ARTIFACT=456 ARCHIVE_SHA256="+"a"*64+
+                   " DEPLOYMENT=12345678-abcd GOV="+"b"*40+" OWNING_BASE="+"c"*40+
+                   " OWNING="+"d"*40+" OWNING_TREE="+"e"*40+" VERIFIER="+"f"*40+
+                   " HELPER="+"1"*40+" HELPER_TREE="+"2"*40+" HELPER_PR=5107"+
+                   " PROOF=789 CONTROL="+"3"*40)
+
+    def test_exact_readback_request_and_no_arbitrary_command(self):
+        from scripts.pages_independent_readback import parse
+        q=parse(self.body)
+        self.assertEqual(q["run"],"123")
+        self.assertEqual(q["owning"],"d"*40)
+        for bad in (self.body+" COMMAND=node",self.body+"\n",
+                    self.body.replace("RUN=123","RUN=0"),self.body.replace("HELPER_PR=5107","HELPER_PR=-1"),
+                    self.body.replace("DEPLOYMENT=12345678-abcd","DEPLOYMENT=https://other"),
+                    self.body.replace("VERIFIER="+"f"*40,"VERIFIER=main"),
+                    self.body.replace("ARCHIVE_SHA256="+"a"*64,"ARCHIVE_SHA256="+"a"*63)):
+            with self.subTest(bad=bad[-50:]),self.assertRaisesRegex(ValueError,"READBACK_REQUEST"):
+                parse(bad)
+
+    def test_only_actual_successful_deploy_step_counts(self):
+        from scripts.pages_independent_readback import successful_job
+        step="Exact approved Direct Upload and canonical Provider readback"
+        job={"id":123,"name":"deploy","conclusion":"success","steps":[{"name":step,"conclusion":"success"}]}
+        self.assertEqual(successful_job([job],"deploy",step),job)
+        for rows in ([],[job,job],[{**job,"conclusion":"failure"}],
+                     [{**job,"steps":[]}],[{**job,"steps":[{"name":step,"conclusion":"skipped"}]}]):
+            with self.assertRaisesRegex(ValueError,"READBACK_PRIOR_STEP"):
+                successful_job(rows,"deploy",step)
+
+    def test_independent_job_neither_writer_nor_build(self):
+        import yaml
+        from scripts.check_pages_preflight import StrictLoader
+        root=Path(__file__).resolve().parents[1]
+        row=yaml.load((root/".github/workflows/pages-fixed-control.yml").read_text(),Loader=StrictLoader)
+        job=row["jobs"]["independent-readback"]
+        self.assertNotIn("environment",job)
+        self.assertNotIn("needs",job)
+        self.assertEqual(set(job["permissions"].values()),{"read"})
+        self.assertIn("github.run_attempt == 1",job["if"])
+        self.assertIn("VF-S03-PAGES-READBACK-V1 ",job["if"])
+        self.assertNotIn("VF-S03-PAGES-READBACK-V1 ",row["jobs"]["router"]["if"])
+        steps=job["steps"]
+        self.assertEqual([x["run"] for x in steps if x.get("run","").startswith("python3")],
+          ["python3 -B -m scripts.pages_independent_readback admit",
+           "python3 -B -m scripts.pages_independent_readback private",
+           "python3 -B -m scripts.pages_independent_readback browser"])
+        browser=next(x for x in steps if x.get("run","").endswith("readback browser"))
+        self.assertNotIn("env",browser)
+        self.assertEqual(steps[-1]["if"],"always()")
+        self.assertIn("INDEPENDENT_READBACK_CLEANUP=PASS",steps[-1]["run"])
+        self.assertFalse(any("CLOUDFLARE_" in str(x) or "wrangler" in str(x) for x in steps))
+
+
 if __name__ == "__main__":
     unittest.main()
