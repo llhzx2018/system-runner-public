@@ -903,7 +903,10 @@ def main() -> int:
         print("VFTEST_OWNER_COMMENT_ADMISSION=PASS")
         print("VFTEST_COMMENT_ID=" + values["comment_id"])
         return 0
-    except (InvalidTask, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+    except (InvalidTask, KeyError, TypeError, ValueError, OSError, ImportError, subprocess.SubprocessError) as exc:
+        if sys.argv[1:] in (["--verify-native-control"], ["--run-native-control"]):
+            from native_control_review import failure_code
+            print("NATIVE_CONTROL_BLOCKER=" + failure_code(exc))
         # Only fixed internal identifiers are printed for the control-review lane.
         if sys.argv[1:] in (["--verify-p08-control"], ["--run-p08-stack-contract"]):
             code = str(exc)

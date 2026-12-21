@@ -35,6 +35,21 @@ def admit(e):
 
 
 class TestOwnerCommentGateway(unittest.TestCase):
+    def test_native_control_diagnostics_and_real_compilation(self):
+        from native_control_review import failure_code, syntax_blocks
+        import tempfile
+        import subprocess
+        self.assertEqual(failure_code(ValueError("CONTROL_CHECKOUT_BASE")),"CONTROL_CHECKOUT_BASE")
+        self.assertEqual(failure_code(ValueError("credential SECRET")),"UNCLASSIFIED")
+        self.assertEqual(failure_code(subprocess.CalledProcessError(1,["private"])),"CONTROL_PROCESS_EXIT")
+        with tempfile.TemporaryDirectory() as d:
+            env={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":d,"LANG":"C.UTF-8"}
+            code="set -euo pipefail\npython3 -I -B - <<'PY'\nprint('fixture')\nPY\n"
+            self.assertEqual(len(syntax_blocks({"steps":[{"run":code}]},Path(d),env)),1)
+            bad=code.replace("print('fixture')","if")
+            with self.assertRaises(SyntaxError):
+                syntax_blocks({"steps":[{"run":bad}]},Path(d),env)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch

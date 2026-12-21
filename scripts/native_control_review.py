@@ -83,8 +83,10 @@ def check_workflow(old, new, repo, root, env):
              steps[-1].get("if") == "always() && steps.admit.outputs.admitted == 'yes'" and
              "CLEANUP=PASS" in steps[-1]["run"], "CONTROL_PHASES")
         need(all(not step.get("uses") for step in steps), "CONTROL_NO_EXTERNAL_ACTION")
+        print("NATIVE_CONTROL_WORKFLOW_CONTRACT=PASS",flush=True)
         trees = syntax_blocks(job,root,env)
         need(len(trees) == 2, "CONTROL_PYTHON_COVERAGE")
+        print("NATIVE_CONTROL_INLINE_SYNTAX=PASS",flush=True)
         fn = {x.name:x for x in trees[1].body if isinstance(x,ast.FunctionDef)}
         need({"heavy_lock","owned_dir","need","main"} <= set(fn), "CONTROL_LOCK_FUNCTIONS")
         lock = ast.unparse(fn["heavy_lock"])
@@ -111,20 +113,48 @@ def review():
                                            stderr=subprocess.DEVNULL,timeout=30)
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
-        need((meta["head"],meta["tree"])==PROFILES[repo][6:8] and
-             git(root,"rev-parse","HEAD")==meta["head"] and
-             git(root,"rev-parse","HEAD^{tree}")==meta["tree"] and
-             git(root,"rev-parse","refs/remotes/origin/main")==meta["base"] and
-             git(root,"merge-base",meta["base"],meta["head"])==meta["base"] and
-             git(root,"remote","get-url","origin") in {"https://github.com/llhzx2018/"+repo,
-                                                       "https://github.com/llhzx2018/"+repo+".git"} and
-             git(gov,"rev-parse","HEAD")==meta["gov_main"] and
-             git(gov,"remote","get-url","origin") in {"https://github.com/"+GOV,"https://github.com/"+GOV+".git"} and
-             clean(root) and clean(gov),"CONTROL_EXACT_CHECKOUT")
+        need((meta["head"],meta["tree"])==PROFILES[repo][6:8],"CONTROL_FROZEN_IDENTITY")
+        need(git(root,"rev-parse","HEAD")==meta["head"] and
+             git(root,"rev-parse","HEAD^{tree}")==meta["tree"],"CONTROL_CHECKOUT_SOURCE")
+        need(git(root,"rev-parse","refs/remotes/origin/main")==meta["base"] and
+             git(root,"merge-base",meta["base"],meta["head"])==meta["base"],"CONTROL_CHECKOUT_BASE")
+        need(git(root,"remote","get-url","origin") in {"https://github.com/llhzx2018/"+repo,
+                                                       "https://github.com/llhzx2018/"+repo+".git"},"CONTROL_CHECKOUT_ORIGIN")
+        need(git(gov,"rev-parse","HEAD")==meta["gov_main"] and
+             git(gov,"remote","get-url","origin") in {"https://github.com/"+GOV,"https://github.com/"+GOV+".git"},
+             "CONTROL_CHECKOUT_GOV")
+        need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
+        print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         need(git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])=="M\t"+path,
              "CONTROL_EXACT_DIFF")
+        print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
         check_workflow(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),repo,root,env)
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_WORKFLOW_AND_INLINE_SYNTAX=PASS")
         print("NATIVE_CONTROL_EXACT_SOURCE="+meta["head"]+";TREE="+meta["tree"]+";BASE="+meta["base"])
     print("NATIVE_CONTROL_REVIEW=PASS;NATIVE_LOCK=NOT_PROVEN;PRODUCT=NOT_PROVEN")
+
+def failure_code(exc):
+    # Only trusted internal fixed categories. Never print a raw parser error,
+    # subprocess stderr, candidate text, private path or credential.
+    allowed = frozenset({
+        "CONTROL_PROFILE","CONTROL_FROZEN_IDENTITY","CONTROL_DIFF","CONTROL_FROZEN_BLOB",
+        "CONTROL_READ_ONLY","CONTROL_TRIGGER","CONTROL_PRESERVE_EXISTING","CONTROL_JOB_SCOPE",
+        "CONTROL_RUNNER","CONTROL_OWNER_GATE","CONTROL_PHASES","CONTROL_NO_EXTERNAL_ACTION",
+        "CONTROL_SHELL_SYNTAX","CONTROL_PYTHON_COVERAGE","CONTROL_LOCK_FUNCTIONS",
+        "CONTROL_LOCK_BOUNDARY","CONTROL_LOCK_COVERAGE","CONTROL_SYNTAX",
+        "CONTROL_CHECKOUT_SOURCE","CONTROL_CHECKOUT_BASE","CONTROL_CHECKOUT_ORIGIN",
+        "CONTROL_CHECKOUT_GOV","CONTROL_DIRTY_CHECKOUT","CONTROL_EXACT_DIFF",
+        "CONTROL_REPO","CONTROL_MAIN","CONTROL_PR_LOOKUP","CONTROL_PR_UNIQUE","CONTROL_EXACT_PR",
+        "CONTROL_ANCESTRY","CONTROL_BASE_TREE","CONTROL_ONLY_DIFF","CONTROL_PR_DIFF",
+        "CONTROL_REGULAR_BLOB","CONTROL_GOV_REPO","CONTROL_GOV_MAIN","CONTROL_SOURCE",
+        "GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED","UNTRUSTED_GITHUB_REDIRECT","GIT_COMMIT_TREE"
+    })
+    if type(exc) is ValueError and str(exc) in allowed:
+        return str(exc)
+    if isinstance(exc, subprocess.TimeoutExpired): return "CONTROL_PROCESS_TIMEOUT"
+    if isinstance(exc, subprocess.CalledProcessError): return "CONTROL_PROCESS_EXIT"
+    if isinstance(exc, ImportError): return "CONTROL_IMPORT"
+    if isinstance(exc, OSError): return "CONTROL_OS"
+    if isinstance(exc, KeyError): return "CONTROL_REQUIRED_FIELD"
+    return "UNCLASSIFIED"
