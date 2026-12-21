@@ -100,5 +100,47 @@ class SharedExecutionTests(unittest.TestCase):
         self.assertEqual(set(discover_stack(self.root)), {"php","composer","laravel","phpunit","node","vue","vitest","vite","playwright","docker","python","shell"})
         self.assertNotIn("mysql", discover_stack(self.root))
 
+class PythonBrowserProfileTests(unittest.TestCase):
+    def test_exact_hashes_and_isolated_commands(self):
+        from unittest import mock
+        import shared_test_execution as e
+        with tempfile.TemporaryDirectory() as d:
+            work=Path(d)/"work"; work.mkdir(mode=0o700)
+            cache=Path(d)/"browser"; cache.mkdir(mode=0o700)
+            wheel=Path(d)/"pip"; wheel.mkdir(mode=0o700)
+            with mock.patch.object(e.sys,"version_info",(3,12)), mock.patch.object(e.platform,"machine",return_value="x86_64"), mock.patch.object(e,"_browser_cache_directory",side_effect=lambda p,**kw:str(p)), mock.patch.object(e,"run_trusted_phase",return_value=e.PhaseResult("synthetic",0,"EXIT_ZERO",b"private")) as run:
+                result=e.prepare_python_browser(work,{"PLAYWRIGHT_BROWSERS_PATH":str(cache),"TOKEN":"secret","PYTHONPATH":"bad"},pip_cache=wheel)
+                self.assertEqual(result,str(work/"venv/bin/python"))
+                self.assertEqual(run.call_count,4)
+                argv=run.call_args_list[1].args[0]
+                for flag in ("--require-hashes","--only-binary=:all:","--no-deps","--isolated","--cache-dir","--retries"):
+                    self.assertIn(flag,argv)
+                self.assertIn("playwright==1.65.2 --hash=sha256:",(work/"browser-requirements.txt").read_text())
+                self.assertIn("greenlet==3.5.6 --hash=sha256:",(work/"browser-requirements.txt").read_text())
+                for call in run.call_args_list:
+                    self.assertNotIn("TOKEN",call.kwargs["env"])
+                    self.assertNotIn("PYTHONPATH",call.kwargs["env"])
+                    self.assertEqual(call.kwargs["env"]["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"],"1")
+                self.assertIn("p.chromium.launch()",run.call_args_list[-1].args[0][-1])
+
+    def test_missing_browser_cache_fails_before_install(self):
+        from unittest import mock
+        import shared_test_execution as e
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(e.sys,"version_info",(3,12)), mock.patch.object(e.platform,"machine",return_value="x86_64"), mock.patch.object(e,"run_trusted_phase") as run:
+                with self.assertRaisesRegex(ValueError,"BROWSER_CACHE_UNAVAILABLE"):
+                    e.prepare_python_browser(Path(d),{})
+                run.assert_not_called()
+
+    def test_failed_install_cannot_claim_launch(self):
+        from unittest import mock
+        import shared_test_execution as e
+        with tempfile.TemporaryDirectory() as d:
+            work=Path(d)/"work"; work.mkdir(mode=0o700)
+            with mock.patch.object(e.sys,"version_info",(3,12)), mock.patch.object(e.platform,"machine",return_value="x86_64"), mock.patch.object(e,"_browser_cache_directory",return_value="/fixture/cache"), mock.patch.object(e,"run_trusted_phase",side_effect=[e.PhaseResult("venv",0,"EXIT_ZERO",b""),e.PhaseResult("install",1,"PERMISSION_DENIED",b"secret")]) as run:
+                with self.assertRaisesRegex(ValueError,"BROWSER_RUNTIME_BROWSER_DEPENDENCIES"):
+                    e.prepare_python_browser(work,{"PLAYWRIGHT_BROWSERS_PATH":"/fixture/cache"})
+                self.assertEqual(run.call_count,2)
+
 if __name__ == "__main__":
     unittest.main()
