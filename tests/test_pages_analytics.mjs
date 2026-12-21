@@ -65,6 +65,14 @@ test('exact enforcing CSP event, no execution or analytics traffic',()=>{
  assert.equal(verifyObservation(observation(),good(),policy),'BLOCKED_BY_CSP')
  const o=observation();o.violations[0].url=new URL(url).origin
  assert.equal(verifyObservation(o,good(),policy),'BLOCKED_BY_CSP')
+ const correlated=observation()
+ correlated.failures=[{url,error:'net::ERR_FAILED'}]
+ correlated.networkFailures=[{url,reason:'csp',error:'net::ERR_FAILED'}]
+ assert.equal(verifyObservation(correlated,good(),policy),'BLOCKED_BY_CSP')
+ for(const failure of [{url,reason:'other',error:'net::ERR_FAILED'},
+  {url:'https://unknown.example',reason:'csp',error:'net::ERR_FAILED'},
+  {url,reason:'csp',error:'net::ERR_ABORTED'}])
+  assert.throws(()=>verifyObservation({...correlated,networkFailures:[failure]},good(),policy),/WEB01_ANALYTICS_/)
 })
 test('no generic exemption: wrong URL, report-only, untrusted, unrelated errors or actual execution fail',()=>{
  for(const patch of [{violations:[]},{issues:[]},{violations:[{...observation().violations[0],trusted:false}]},
