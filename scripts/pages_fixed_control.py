@@ -10,7 +10,7 @@ import sys
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, parse_qs
 
 from scripts import pages_runtime as runtime
 from scripts.pages_contract import REPO, REPO_ID, OWNER, OWNER_ID, TARGETS, WEB01_SITES, owner, require, parse_request, parse_web01_fixed_request, parse_direct_static_request, web01_site_binding
@@ -361,7 +361,7 @@ def writer_get(path):
            if k not in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")}
     for attempt in (1, 2):
         try:
-            p = subprocess.run(["gh", "api", "--method", "GET", path],
+            p = subprocess.run(["gh", "api", "--method", "GET", "--include", path],
                                env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, timeout=45, check=False)
         except subprocess.TimeoutExpired:
@@ -370,7 +370,12 @@ def writer_get(path):
             raise ValueError("WRITER_INVENTORY_CLI_START") from None
         if p.returncode == 0:
             try:
-                return json.loads(p.stdout)
+                headers, body = re.split(rb"\r?\n\r?\n", p.stdout, maxsplit=1)
+                require(re.match(rb"HTTP/\S+\s+200(?:\s|$)", headers) is not None,
+                        "WRITER_INVENTORY_HTTP")
+                links = re.findall(rb"(?mi)^Link:[ \t]*([^\r\n]+)", headers)
+                require(len(links) <= 1, "WRITER_INVENTORY_LINK")
+                return json.loads(body), links[0].decode("ascii") if links else ""
             except (ValueError, UnicodeError):
                 raise ValueError("WRITER_INVENTORY_RESPONSE") from None
         status, kind = runtime.command_failure(p.stderr)
@@ -387,17 +392,40 @@ def writer_get(path):
                          "WRITER_INVENTORY_READ_FAILED")
 
 
+def writer_next(link, endpoint, state, page):
+    if not link:
+        return False
+    relations = {}
+    for item in link.split(","):
+        m = re.fullmatch(r'\s*<([^<>\s]+)>;\s*rel="(next|prev|first|last)"\s*', item)
+        require(m is not None and m[2] not in relations, "WRITER_INVENTORY_LINK")
+        relations[m[2]] = m[1]
+    if "next" not in relations:
+        return False
+    u = urlsplit(relations["next"])
+    alternate = "/repositories/" + str(REPO_ID) + endpoint[len(BASE):]
+    require(u.scheme == "https" and u.netloc == "api.github.com" and
+            u.path in ("/" + endpoint, alternate) and not u.fragment and
+            parse_qs(u.query, keep_blank_values=True) ==
+            {"status": [state], "per_page": ["100"], "page": [str(page + 1)]},
+            "WRITER_INVENTORY_LINK_SCOPE")
+    return True
+
+
 def writer_rows(state, workflow=None):
     require(state in WRITER_STATES and
             (workflow is None or workflow in WRITER_WORKFLOWS), "WRITER_INVENTORY_SCOPE")
     endpoint = BASE + "/actions/runs" if workflow is None else (
         BASE + "/actions/workflows/" + str(WRITER_WORKFLOWS[workflow]) + "/runs")
     total, found = None, {}
-    # GitHub filters are capped at 1,000 results. Do not infer completeness at
-    # that boundary. Explicit page numbers plus exact sizes/counts/unique IDs
-    # make short, repeated, omitted and inconsistent pages fail closed.
+    # GitHub filters are capped at 1,000 results. Follow only validated next
+    # links; a short page is not final unless the server says so and the
+    # complete unique count matches. Never treat missing rows as inactivity.
+    scope = "REPOSITORY" if workflow is None else workflow
     for page in range(1, 11):
-        rows = writer_get(endpoint + "?" + urlencode(
+        print("WRITER_INVENTORY_READ;SCOPE=" + scope + ";STATE=" + state +
+              ";PAGE=" + str(page), flush=True)
+        rows, link = writer_get(endpoint + "?" + urlencode(
             {"status": state, "per_page": 100, "page": page}))
         require(isinstance(rows, dict) and type(rows.get("total_count")) is int and
                 0 <= rows["total_count"] < 1000 and
@@ -406,9 +434,12 @@ def writer_rows(state, workflow=None):
             total = rows["total_count"]
         require(rows["total_count"] == total, "WRITER_INVENTORY_STATE_CHANGED")
         items = rows["workflow_runs"]
-        print("WRITER_INVENTORY_PAGE;STATE=" + state + ";PAGE=" + str(page) +
-              ";TOTAL=" + str(total) + ";ROWS=" + str(len(items)), flush=True)
-        require(len(items) == min(100, total - len(found)), "WRITER_INVENTORY_COUNT")
+        next_page = writer_next(link, endpoint, state, page)
+        print("WRITER_INVENTORY_PAGE;SCOPE=" + scope + ";STATE=" + state +
+              ";PAGE=" + str(page) + ";TOTAL=" + str(total) + ";ROWS=" +
+              str(len(items)) + ";NEXT=" + ("YES" if next_page else "NO"), flush=True)
+        require(len(items) <= min(100, total - len(found)) and
+                (not next_page or bool(items)), "WRITER_INVENTORY_COUNT")
         for row in items:
             require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0
                     and isinstance(row.get("repository"), dict) and
@@ -426,8 +457,10 @@ def writer_rows(state, workflow=None):
                 require(row["workflow_id"] == WRITER_WORKFLOWS[workflow],
                         "WRITER_INVENTORY_WORKFLOW")
             found[row["id"]] = row
-        if len(found) == total:
+        if not next_page:
+            require(len(found) == total, "WRITER_INVENTORY_COUNT")
             return found
+        require(len(found) < total, "WRITER_INVENTORY_COUNT")
     raise ValueError("WRITER_INVENTORY_PAGINATION")
 
 
