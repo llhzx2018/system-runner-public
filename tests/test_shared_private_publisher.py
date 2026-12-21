@@ -1776,6 +1776,58 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.validate(p.PREFIX+json.dumps(bad))
 
+    def test_dev02_resume_requires_explicit_draft_and_verified_originals(self):
+        q=dict(req("DEV02","0.1.2"),action="resume",resume_release_id=812)
+        with self.assertRaisesRegex(ValueError,"RESUME_VERIFICATION"):
+            parse(q)
+        q["proofs"].append(dict(repo="SYS03",run=3,job=4,head=H,attempt=1,
+            step="Read-only verify approved Private originals and owning identity"))
+        self.assertEqual(parse(q),q)
+        for key,value in (("resume_release_id",0),("resume_release_id",True),
+                          ("project","APP101"),("action","issue")):
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):
+                parse(dict(q,**{key:value}))
+        bad=dict(q);bad.pop("resume_release_id")
+        with self.assertRaises(ValueError): parse(bad)
+
+    def test_dev02_resume_existing_owner_draft_without_new_release(self):
+        q=dict(req("DEV02","0.1.2"),action="resume",resume_release_id=812)
+        q["proofs"].append(dict(repo="SYS03",run=3,job=4,head=H,attempt=1,
+            step="Read-only verify approved Private originals and owning identity"))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            api.empty_release_inventory_reads=2
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            with patch.dict(api.rel,body="altered"),self.assertRaisesRegex(ValueError,"RESUME_RELEASE_CONTENT"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.resume_publish(api,q,root)
+            self.assertNotIn(("POST","/releases"),api.mutations)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),2)
+            self.assertFalse(api.rel["draft"])
+            self.assertEqual(api.rel["id"],812)
+            p.readback(api,q,root)
+
+    def test_dev02_resume_rejects_missing_duplicate_or_conflicting_inventory(self):
+        q=dict(req("DEV02","0.1.2"),action="resume",resume_release_id=812)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            call=api.call
+            for rows in ([api.rel,dict(api.rel,id=813)],[dict(api.rel,id=813)],[]):
+                def conflicting(path,*args,**kw):
+                    if "/releases?" in path: return rows
+                    return call(path,*args,**kw)
+                with self.subTest(rows=len(rows)),patch.object(api,"call",side_effect=conflicting),self.assertRaises(ValueError):
+                    p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+
     def test_resume_existing_empty_draft_without_creating_second_release(self):
         q=self.resume_request()
         with tempfile.TemporaryDirectory() as d:
