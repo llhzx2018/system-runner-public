@@ -57,8 +57,26 @@ function attrsOf(tag){
   tail=tail.slice(a[0].length)
  }
  need(Object.keys(attrs).sort().join()===fields.join(),'ATTRIBUTE_SET')
- need(attrs.type==='text/javascript'&&attrs.crossorigin==='anonymous'&&
-      urlPattern.test(attrs.src)&&sriPattern.test(attrs.integrity),'SOURCE_OR_SRI')
+ // Fixed, public-only denial details; never log config values or response HTML.
+ need(attrs.type==='text/javascript','SCRIPT_TYPE_'+
+      (attrs.type==='application/javascript'?'APPLICATION_JAVASCRIPT':
+       attrs.type==='module'?'MODULE':'UNREVIEWED'))
+ need(attrs.crossorigin==='anonymous','CROSSORIGIN')
+ if(!urlPattern.test(attrs.src)){
+  let kind='UNREVIEWED'
+  try{
+   const u=new URL(attrs.src)
+   if(u.protocol==='https:'&&u.host==='static.cloudflareinsights.com'&&
+      !u.username&&!u.password&&!u.search&&!u.hash&&
+      /^\/beacon\.min\.js\/[A-Za-z0-9._-]{1,100}$/.test(u.pathname)){
+    // The official public script path alone is not a credential or identifier.
+    console.error('PUBLIC_BEACON_VERSION_PATH='+u.pathname)
+    kind='VERSION_PATH'
+   }
+  }catch{}
+  fail('SCRIPT_URL_'+kind)
+ }
+ need(sriPattern.test(attrs.integrity),'SCRIPT_SRI_FORMAT')
  // Narrow observed configuration shape, with duplicate keys rejected before
  // JSON.parse. Never log the token or accept URL/HTML/escape-bearing strings.
  const cfg=attrs['data-cf-beacon']
