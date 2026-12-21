@@ -15,6 +15,8 @@ import stat
 import subprocess
 import time
 import threading
+import platform
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -289,3 +291,66 @@ def discover_stack(root: Path) -> tuple[str, ...]:
                     hints.add(capability)
                     break
     return tuple(sorted(hints))
+
+
+# Fixed public runtime profile for Ubuntu 24.04 x86-64 / CPython 3.12.
+# Playwright matches the reviewed Node driver version; greenlet is the
+# upstream playwright-python v1.65.2 requirements.txt pin. Wheel digests:
+# https://pypi.org/project/playwright/1.65.2/
+# https://pypi.org/project/greenlet/3.5.6/
+PYTHON_BROWSER_LOCK = (
+    "playwright==1.65.2 --hash=sha256:58932d35f56767ab7ebcdd3d4a733bfb3e62a1a5bc43c08e28b9fa9b3e61cf33\n"
+    "greenlet==3.5.6 --hash=sha256:975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1\n"
+)
+
+def _browser_cache_directory(path, *, writable=False):
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError("BROWSER_CACHE_SCOPE")
+    for parent in (path, *path.parents):
+        st = parent.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or st.st_mode & 0o022):
+            raise ValueError("BROWSER_CACHE_SCOPE")
+    if writable and path.stat().st_uid != os.geteuid():
+        raise ValueError("BROWSER_CACHE_SCOPE")
+    return str(path)
+
+def prepare_python_browser(work: Path, env: dict[str, str], *, pip_cache: Path | None = None) -> str:
+    """Existing admitted job only: isolated driver, existing browser bytes, no host installs."""
+    if sys.platform != "linux" or sys.version_info[:2] != (3, 12) or platform.machine() != "x86_64":
+        raise ValueError("BROWSER_PYTHON_PROFILE")
+    st = work.lstat()
+    if not work.is_absolute() or work.resolve() != work or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise ValueError("BROWSER_WORK_SCOPE")
+    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        raise ValueError("BROWSER_CACHE_UNAVAILABLE")
+    browser_cache = _browser_cache_directory(Path(env["PLAYWRIGHT_BROWSERS_PATH"]))
+    cache_args = ["--no-cache-dir"] if pip_cache is None else ["--cache-dir", _browser_cache_directory(pip_cache, writable=True)]
+    home = work / "home"
+    home.mkdir(mode=0o700)
+    # Fresh explicit environment; never inherit caller secrets or Python startup settings.
+    safe = {"PATH":"/usr/local/bin:/usr/bin:/bin", "HOME":str(home), "LANG":"C.UTF-8",
+            "PIP_CONFIG_FILE":"/dev/null", "PLAYWRIGHT_BROWSERS_PATH":browser_cache,
+            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD":"1"}
+    for name in ("http_proxy","https_proxy","no_proxy","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"):
+        if env.get(name) and "@" not in env[name]:
+            safe[name] = env[name]
+    lock = work / "browser-requirements.txt"
+    with os.fdopen(os.open(lock, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"w") as f:
+        f.write(PYTHON_BROWSER_LOCK)
+    venv = work / "venv"
+    python = str(venv / "bin/python")
+    commands = (
+        ("browser-venv",[sys.executable,"-I","-m","venv","--copies",str(venv)],120),
+        ("browser-dependencies",[python,"-I","-m","pip","--isolated","--disable-pip-version-check","--no-input",
+            "install","--index-url","https://pypi.org/simple","--only-binary=:all:","--require-hashes","--no-deps",
+            "--retries","0","--timeout","30",*cache_args,"-r",str(lock)],300),
+        ("browser-dependency-check",[python,"-I","-m","pip","--isolated","--disable-pip-version-check","check"],30),
+        ("browser-launch",[python,"-I","-B","-c","from playwright.sync_api import sync_playwright\\nwith sync_playwright() as p:\\n b=p.chromium.launch(); b.close()"],60),
+    )
+    for phase, argv, timeout in commands:
+        result = run_trusted_phase(argv,cwd=work,env=safe,phase=phase,timeout=timeout)
+        print(json.dumps(result.receipt(),sort_keys=True),flush=True)
+        if not result.ok:
+            raise ValueError("BROWSER_RUNTIME_"+phase.upper().replace("-","_"))
+    return python
