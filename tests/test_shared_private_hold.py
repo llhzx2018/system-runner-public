@@ -19,6 +19,20 @@ def sample_zip():
 
 
 class FetchFailureTests(unittest.TestCase):
+    def test_inherit_only_safe_existing_proxy_fields(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(h.os.environ,{
+                "http_proxy":"http://127.0.0.1:7890","NO_PROXY":"localhost",
+                "HTTPS_PROXY":"http://user:fixture@host","HTTP_PROXY":"bad\nvalue",
+                "HOME":"/fixture","TOKEN":"fixture","GIT_CONFIG_GLOBAL":"/unsafe"},clear=True):
+            git=h.Git(root,"synthetic")
+            self.assertEqual(git.env["http_proxy"],"http://127.0.0.1:7890")
+            self.assertEqual(git.env["NO_PROXY"],"localhost")
+            for key in ("HTTPS_PROXY","HTTP_PROXY","TOKEN","VF_HOLD_TOKEN"):
+                self.assertNotIn(key,git.env)
+            self.assertEqual(git.env["GIT_CONFIG_GLOBAL"],"/dev/null")
+            self.assertEqual(git.env["HOME"],str(Path(root)/"git-home"))
+
+
     def test_only_confirmed_transient_reads_retry_once(self):
         for operation, reason, calls in (
                 ("fetch", b"connection reset by peer", 2),
