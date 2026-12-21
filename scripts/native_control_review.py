@@ -50,6 +50,43 @@ def syntax_blocks(job, root, env):
                 parsed.append(ast.parse(program))
     return parsed
 
+def expected_checkouts(repo):
+    need(repo in PROFILES, "CONTROL_PROFILE")
+    prefix = ("vf-dev03-native-" if repo=="dev-wordpress" else "vf-web01-native-")+"$"+"{{ github.run_id }}"
+    action = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    def checkout(**values):
+        return {"uses":action,"with":{"persist-credentials":False,**values}}
+    own=checkout(ref="$"+"{{ steps.admit.outputs.source }}",path=prefix+"/source",
+                 **{"fetch-depth":0,"lfs":False,"submodules":False})
+    if repo=="dev-wordpress":
+        dependency=checkout(repository="llhzx2018/gov-doc",ref="main",path=prefix+"/gov",
+                            token="$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}",**{"fetch-depth":1})
+    else:
+        dependency=checkout(repository="llhzx2018/dev-ui",ref="20a21a283d5ebadb567261886b92f5d0cab0088e",
+                            path=prefix+"/design",token="$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}",
+                            **{"fetch-depth":1})
+    public=checkout(repository="llhzx2018/system-runner-public",
+                    ref="ed62edf7cc9ea245e1c0916f20c8cf5b0974b5c6",path=prefix+"/public",
+                    **{"fetch-depth":1})
+    return [own,dependency,public]
+
+def check_phases(steps, repo):
+    need(len(steps)==6 and steps[0].get("id")=="admit" and
+         steps[0].get("env")=={"GH_TOKEN":"$"+"{{ github.token }}"} and
+         steps[-1].get("if")=="always() && steps.admit.outputs.admitted == 'yes'" and
+         "CLEANUP=PASS" in steps[-1]["run"],"CONTROL_PHASES")
+    # The three already-reviewed pin-bound checkouts are necessary inputs,
+    # not arbitrary actions. All other actions and added steps are refused.
+    need(steps[1:4]==expected_checkouts(repo),"CONTROL_CHECKOUT_ACTIONS")
+    need(all("uses" not in steps[n] and isinstance(steps[n].get("run"),str)
+             and steps[n].get("shell")=="bash" for n in (0,4,5)), "CONTROL_NO_EXTERNAL_ACTION")
+    prefix=("vf-dev03-native-" if repo=="dev-wordpress" else "vf-web01-native-")+"$"+"{{ github.run_id }}"
+    runtime={"VF_SOURCE":"$"+"{{ steps.admit.outputs.source }}","VF_TREE":"$"+"{{ steps.admit.outputs.tree }}"}
+    if repo=="site-web":
+        runtime["VF_PRIVATE_READ_TOKEN"]="$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}"
+    need(steps[4].get("working-directory")==prefix and steps[4].get("env")==runtime,
+         "CONTROL_RUNTIME_INPUTS")
+
 def check_workflow(old, new, repo, root, env):
     import yaml
     rid, path, name, runner, test, _, _, _, blob = PROFILES[repo]
@@ -78,11 +115,7 @@ def check_workflow(old, new, repo, root, env):
                      "github.run_attempt == 1", "VFTEST-NATIVE-HEAVY-V1 SOURCE=", " TEST="+test):
             need(term in job["if"], "CONTROL_OWNER_GATE")
         steps = job["steps"]
-        need(len(steps) == 3 and steps[0].get("id") == "admit" and
-             steps[0].get("env") == {"GH_TOKEN":"$"+"{{ github.token }}"} and
-             steps[-1].get("if") == "always() && steps.admit.outputs.admitted == 'yes'" and
-             "CLEANUP=PASS" in steps[-1]["run"], "CONTROL_PHASES")
-        need(all(not step.get("uses") for step in steps), "CONTROL_NO_EXTERNAL_ACTION")
+        check_phases(steps,repo)
         print("NATIVE_CONTROL_WORKFLOW_CONTRACT=PASS",flush=True)
         trees = syntax_blocks(job,root,env)
         need(len(trees) == 2, "CONTROL_PYTHON_COVERAGE")
@@ -141,6 +174,7 @@ def failure_code(exc):
         "CONTROL_PROFILE","CONTROL_FROZEN_IDENTITY","CONTROL_DIFF","CONTROL_FROZEN_BLOB",
         "CONTROL_READ_ONLY","CONTROL_TRIGGER","CONTROL_PRESERVE_EXISTING","CONTROL_JOB_SCOPE",
         "CONTROL_RUNNER","CONTROL_OWNER_GATE","CONTROL_PHASES","CONTROL_NO_EXTERNAL_ACTION",
+        "CONTROL_CHECKOUT_ACTIONS","CONTROL_RUNTIME_INPUTS",
         "CONTROL_SHELL_SYNTAX","CONTROL_PYTHON_COVERAGE","CONTROL_LOCK_FUNCTIONS",
         "CONTROL_LOCK_BOUNDARY","CONTROL_LOCK_COVERAGE","CONTROL_SYNTAX",
         "CONTROL_CHECKOUT_SOURCE","CONTROL_CHECKOUT_BASE","CONTROL_CHECKOUT_ORIGIN",
