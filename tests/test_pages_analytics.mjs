@@ -17,6 +17,8 @@ test('exact native and custom; one reviewed insertion retains every original byt
  assert.equal(classifyBytes(expected,expected,{custom:false,name:'index.html'}),null)
  assert.equal(classifyBytes(expected,expected,scope),null)
  assert.equal(good().url,url)
+ for(const mode of [0,1,2])assert.equal(classifyBytes(expected,inject(tag.replace('"spa":1','"spa":'+mode)),scope).url,url)
+ for(const mode of ['3','-1','1.5','"2"','null','{}','true'])assert.throws(()=>classifyBytes(expected,inject(tag.replace('"spa":1','"spa":'+mode)),scope),/CONFIG_FLAG_VALUE/)
  assert.equal(classifyBytes(expected,inject(tag.replace('type="text/javascript"','type="module"')),scope).url,url)
  assert.equal(good().actualBytes,inject().length)
  assert.equal(good().expectedBytes,expected.length)
