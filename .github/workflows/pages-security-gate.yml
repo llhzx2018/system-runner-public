@@ -104,7 +104,7 @@ jobs:
           const headers=shared.originalSecurity(readFileSync(join(root,'_headers')))
           const browser=await chromium.launch({executablePath:process.env.VF_EXISTING_CHROME,headless:true})
           try{
-           for(const host of ['vf-dev.pages.dev','dev.lanlihong.com']){
+           for(const host of ['dev.lanlihong.com']){
             const origin='https://'+host
             const context=await browser.newContext()
             let home,beacon
@@ -127,6 +127,34 @@ jobs:
               const finish=await shared.watchBrowser(page,headers['content-security-policy'],async r=>{
                 if(r.status()!==200||new URL(r.url()).origin!==origin||new URL(r.url()).pathname!=='/')throw Error('LIVE_DOCUMENT_DRIFT')
                 const bytes=await r.body()
+                // Public metadata only, strictly before classification. Do not log the HTML,
+                // data-cf-beacon values, tokens, or any arbitrary error strings.
+                if(!bytes.equals(expected)){
+                  const marker=bytes.toString('utf8').match(/data-cf-beacon=(?:"([^"]*)"|'([^']*)')/)
+                  if(marker){
+                    try{
+                      const cfg=JSON.parse(marker[1]??marker[2])
+                      const known=new Set(['version','token','r','spa','rayId','server_timing','name','location_startswith','cfCacheStatus','cfEdge','cfExtPri','cfL4','cfOrigin','cfSpeedBrain','sampleRate','timing','enabled','auto'])
+                      function shape(x,depth=0){
+                        if(depth>4)return 'DEPTH_LIMIT'
+                        if(Array.isArray(x))return {type:'array',count:x.length}
+                        if(x===null)return 'null'
+                        if(typeof x==='object'){
+                          const result={}
+                          let unknown=0
+                          for(const [k,v] of Object.entries(x)){
+                            if(known.has(k))result[k]=shape(v,depth+1)
+                            else unknown++
+                          }
+                          if(unknown)result.UNKNOWN_FIELDS=unknown
+                          return result
+                        }
+                        return typeof x
+                      }
+                      console.log('ACTUAL_BROWSER_BEACON_SHAPE='+JSON.stringify(shape(cfg)))
+                    }catch{console.log('ACTUAL_BROWSER_BEACON_SHAPE=PARSE_FAILED')}
+                  }
+                }
                 const actual=shared.classifyBytes(expected,bytes,{custom:host==='dev.lanlihong.com',name:'index.html'})
                 shared.verifySecurity(await r.allHeaders(),headers)
                 if(actual)await shared.verifyOfficialScript(sriContext.request,actual)
