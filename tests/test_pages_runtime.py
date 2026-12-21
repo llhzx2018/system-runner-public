@@ -339,6 +339,26 @@ class Web01BrowserReceiptTest(unittest.TestCase):
                 require_web01_browser_receipt(b"\n".join(progress+[app]), "app", "vf-app.pages.dev")
 
 class Web01AnalyticsCompatibilityTest(unittest.TestCase):
+    def test_separate_analytics_receipt_and_legacy_output(self):
+        from scripts.pages_runtime import require_web01_browser_receipt
+        from unittest.mock import patch
+        host = "dev.lanlihong.com"
+        final = ("WEB01_ONLINE_BROWSER=PASS;SITE=dev;HOST="+host+
+                 ";VIEWPORTS=390,768,1440").encode()
+        details = (b"WEB01_READBACK_SECURITY=PASS;PRODUCT_FUNCTION=PASS;ANALYTICS_RUNTIME=BLOCKED_BY_CSP;CONTENT=VERIFIED_ADDITION;EXPECTED_BYTES=511;ACTUAL_BYTES=878;EXPECTED_SHA256="
+                   + b"a"*64 + b";ACTUAL_SHA256=" + b"b"*64)
+        with patch("builtins.print") as out:
+            require_web01_browser_receipt(details+b"\n"+final, "dev", host)
+            out.assert_called_once()
+        for bad in (details.replace(b"878",b"511"), details.replace(b"b"*64,b"a"*64),
+                    details.replace(b"BLOCKED_BY_CSP",b"RUNNING"),
+                    details.replace(b"PRODUCT_FUNCTION=PASS",b"PRODUCT_FUNCTION=FAIL")):
+            with self.assertRaisesRegex(ValueError,"WEB01_ANALYTICS_RECEIPT"):
+                require_web01_browser_receipt(bad+b"\n"+final, "dev", host)
+        native="vf-dev.pages.dev"
+        with self.assertRaisesRegex(ValueError,"WEB01_ANALYTICS_RECEIPT"):
+            require_web01_browser_receipt(details+b"\n"+final.replace(host.encode(),native.encode()),"dev",native)
+
     def test_public_exact_beacon_regressions(self):
         import subprocess
         root = Path(__file__).resolve().parents[1]
