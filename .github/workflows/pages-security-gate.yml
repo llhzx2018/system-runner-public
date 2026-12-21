@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.11'
@@ -29,5 +30,16 @@ jobs:
           cd ops/pages/wrangler
           echo 'b30d72cab5a7c02edfacb109fde42b9a487c1b1b262df81f2acd8c9320961b29  package.json' | sha256sum -c -
           echo 'b91228009389d691bb8d75fd95c7211a9aec9895f5436b6eb7d7bd54c6367dcd  package-lock.json' | sha256sum -c -
-
-
+      - name: Compare complete live Writer inventory against existing scoped reads
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.id == 211045687
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if grep -Fxq scripts/pages_fixed_control.py <<< "$changed"; then
+            python -B -c 'from scripts.pages_fixed_control import writer_readonly_compare; writer_readonly_compare()'
+          else
+            echo 'WRITER_LIVE_COMPARE=NOT_APPLICABLE;UNCHANGED_CONTROL'
+          fi

@@ -7,8 +7,10 @@ import json
 import os
 import re
 import sys
+import subprocess
+import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, parse_qs
 
 from scripts import pages_runtime as runtime
 from scripts.pages_contract import REPO, REPO_ID, OWNER, OWNER_ID, TARGETS, WEB01_SITES, owner, require, parse_request, parse_web01_fixed_request, parse_direct_static_request, web01_site_binding
@@ -346,41 +348,185 @@ def queue_cleanup(id):
     runtime.command("QUEUE_CANCEL",["gh","api","--method","POST",BASE+"/actions/runs/"+str(id)+"/cancel"])
     print("QUEUE_EXACT_CANCEL_ACCEPTED;RUN="+str(id)+";PROVIDER_WRITE=NO")
 
+# Fixed owning workflow identities; collect only their complete scoped inventories.
+WRITER_WORKFLOWS = {"pages-owner-deploy.yml": 443746074,
+                    WORKFLOW: 443863594, MANUAL_WORKFLOW: 448541745}
+WRITER_STATES = ("queued", "pending", "requested", "waiting", "in_progress")
+
+
+def writer_get(path):
+    # Only the fixed GET inventory endpoints are constructed by writer_rows.
+    # Existing CLI auth and proxy inheritance; no Provider credentials.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")}
+    for attempt in (1, 2):
+        try:
+            p = subprocess.run(["gh", "api", "--method", "GET", "--include", path],
+                               env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=45, check=False)
+        except subprocess.TimeoutExpired:
+            raise ValueError("WRITER_INVENTORY_CLI_TIMEOUT") from None
+        except OSError:
+            raise ValueError("WRITER_INVENTORY_CLI_START") from None
+        if p.returncode == 0:
+            try:
+                headers, body = re.split(rb"\r?\n\r?\n", p.stdout, maxsplit=1)
+                require(re.match(rb"HTTP/\S+\s+200(?:\s|$)", headers) is not None,
+                        "WRITER_INVENTORY_HTTP")
+                links = re.findall(rb"(?mi)^Link:[ \t]*([^\r\n]+)", headers)
+                require(len(links) <= 1, "WRITER_INVENTORY_LINK")
+                return json.loads(body), links[0].decode("ascii") if links else ""
+            except (ValueError, UnicodeError):
+                raise ValueError("WRITER_INVENTORY_RESPONSE") from None
+        status, kind = runtime.command_failure(p.stderr)
+        timed_out = (status == "UNKNOWN" and kind == "TRANSPORT"
+                     and re.search(rb"(?i)\bi/o timeout\b", p.stderr)
+                     and not re.search(rb"(?i)\b(?:TLS|certificate)\b", p.stderr))
+        print("WRITER_READ_DENIED;HTTP=" + status + ";KIND=" +
+              ("NETWORK_TIMEOUT" if timed_out else kind) +
+              ";ATTEMPT=" + str(attempt), flush=True)
+        if timed_out and attempt == 1:
+            time.sleep(90)
+            continue
+        raise ValueError("WRITER_INVENTORY_NETWORK_TIMEOUT" if timed_out else
+                         "WRITER_INVENTORY_READ_FAILED")
+
+
+def writer_next(link, endpoint, state, page):
+    if not link:
+        return False
+    relations = {}
+    for item in link.split(","):
+        m = re.fullmatch(r'\s*<([^<>\s]+)>;\s*rel="(next|prev|first|last)"\s*', item)
+        require(m is not None and m[2] not in relations, "WRITER_INVENTORY_LINK")
+        relations[m[2]] = m[1]
+    if "next" not in relations:
+        return False
+    u = urlsplit(relations["next"])
+    alternate = "/repositories/" + str(REPO_ID) + endpoint[len(BASE):]
+    require(u.scheme == "https" and u.netloc == "api.github.com" and
+            u.path in ("/" + endpoint, alternate) and not u.fragment and
+            parse_qs(u.query, keep_blank_values=True) ==
+            {"status": [state], "per_page": ["100"], "page": [str(page + 1)]},
+            "WRITER_INVENTORY_LINK_SCOPE")
+    return True
+
+
+def writer_rows(state, workflow):
+    require(state in WRITER_STATES and workflow in WRITER_WORKFLOWS,
+            "WRITER_INVENTORY_SCOPE")
+    endpoint = BASE + "/actions/workflows/" + str(WRITER_WORKFLOWS[workflow]) + "/runs"
+    total, found = None, {}
+    # GitHub filters are capped at 1,000 results. Follow only validated next
+    # links; a short page is not final unless the server says so and the
+    # complete unique count matches. Never treat missing rows as inactivity.
+    scope = workflow
+    for page in range(1, 11):
+        print("WRITER_INVENTORY_READ;SCOPE=" + scope + ";STATE=" + state +
+              ";PAGE=" + str(page), flush=True)
+        rows, link = writer_get(endpoint + "?" + urlencode(
+            {"status": state, "per_page": 100, "page": page}))
+        require(isinstance(rows, dict) and type(rows.get("total_count")) is int and
+                0 <= rows["total_count"] < 1000 and
+                isinstance(rows.get("workflow_runs"), list), "WRITER_INVENTORY_FORMAT_OR_CAP")
+        if total is None:
+            total = rows["total_count"]
+        require(rows["total_count"] == total, "WRITER_INVENTORY_STATE_CHANGED")
+        items = rows["workflow_runs"]
+        next_page = writer_next(link, endpoint, state, page)
+        print("WRITER_INVENTORY_PAGE;SCOPE=" + scope + ";STATE=" + state +
+              ";PAGE=" + str(page) + ";TOTAL=" + str(total) + ";ROWS=" +
+              str(len(items)) + ";NEXT=" + ("YES" if next_page else "NO"), flush=True)
+        require(len(items) <= min(100, total - len(found)) and
+                (not next_page or bool(items)), "WRITER_INVENTORY_COUNT")
+        for row in items:
+            require(isinstance(row, dict) and type(row.get("id")) is int and row["id"] > 0
+                    and isinstance(row.get("repository"), dict) and
+                    row["repository"].get("id") == REPO_ID and
+                    type(row.get("workflow_id")) is int and row["workflow_id"] > 0 and
+                    isinstance(row.get("path"), str) and bool(row["path"]),
+                    "WRITER_INVENTORY_IDENTITY")
+            require(row.get("status") == state, "WRITER_INVENTORY_STATE_CHANGED")
+            require(row["id"] not in found, "WRITER_INVENTORY_DUPLICATE")
+            path = row["path"].split("@", 1)[0]
+            for name, wid in WRITER_WORKFLOWS.items():
+                require((row["workflow_id"] == wid) ==
+                        (path == ".github/workflows/" + name), "WRITER_INVENTORY_WORKFLOW")
+            require(row["workflow_id"] == WRITER_WORKFLOWS[workflow],
+                    "WRITER_INVENTORY_WORKFLOW")
+            found[row["id"]] = row
+        if not next_page:
+            require(len(found) == total, "WRITER_INVENTORY_COUNT")
+            return found
+        require(len(found) < total, "WRITER_INVENTORY_COUNT")
+    raise ValueError("WRITER_INVENTORY_PAGINATION")
+
+
+def writer_snapshot():
+    found = {}
+    for workflow in WRITER_WORKFLOWS:
+        for state in WRITER_STATES:
+            rows = writer_rows(state, workflow)
+            require(not (found.keys() & rows.keys()), "WRITER_INVENTORY_STATE_CHANGED")
+            found.update(rows)
+    for row in found.values():
+        require(all(isinstance(row.get(k), str) and bool(row[k])
+                    for k in ("event", "head_branch", "display_title")) and
+                all(isinstance(row.get(k), dict) and
+                    type(row[k].get("id")) is int and row[k]["id"] > 0 and
+                    isinstance(row[k].get("login"), str) and bool(row[k]["login"])
+                    for k in ("actor", "triggering_actor")), "WRITER_INVENTORY_IDENTITY")
+    return found
+
+
+def writer_inventory():
+    # Two complete scans catch observable writer changes; production mutex and
+    # all downstream authorization checks remain necessary (not atomic snapshots).
+    before, after = writer_snapshot(), writer_snapshot()
+    require(before == after, "WRITER_INVENTORY_STATE_CHANGED")
+    print("WRITER_INVENTORY_COMPLETE;WRITERS=" + str(len(after)), flush=True)
+    return after
+
+
+def writer_readonly_compare():
+    # Exercise the exact production inventory implementation with two complete
+    # workflow-scoped scans, without dispatch, cancellation or Provider writes.
+    writer_inventory()
+    print("WRITER_INVENTORY_LIVE_COMPARE=PASS;SCOPE=THREE_WORKFLOWS;PROVIDER_WRITE=NO", flush=True)
+
+
 def no_active_writer(manual_router_id=None):
-    # Do not dispatch a second writing run into GitHub's single pending slot.
-    # Valid production requests remain serialized; a busy request fails closed.
-    for workflow in ("pages-owner-deploy.yml",WORKFLOW,MANUAL_WORKFLOW):
-        for state in ("queued","pending","requested","waiting","in_progress"):
-            rows=runtime.gh(BASE+"/actions/workflows/"+workflow+"/runs?"+urlencode({"status":state,"per_page":100}))
-            require(type(rows.get("total_count")) is int and rows["total_count"]==len(rows.get("workflow_runs",[]))<=100,"WRITER_INVENTORY")
-            for row in rows["workflow_runs"]:
-                if workflow==MANUAL_WORKFLOW:
-                    if (row.get("event")=="workflow_dispatch" and row.get("head_branch")=="main"
-                            and owner(row.get("actor")) and owner(row.get("triggering_actor"))
-                            and row.get("id")!=manual_router_id):
-                        raise ValueError("PRODUCTION_WRITER_BUSY")
-                elif workflow==WORKFLOW:
-                    # Close the new ingress/old ingress dispatch race. The old
-                    # fixed router already checks active manual ingress above.
-                    if manual_router_id is not None and row.get("head_branch")=="main" and owner(row.get("actor")):
-                        if row.get("event")=="schedule":
-                            raise ValueError("PRODUCTION_WRITER_BUSY")
-                        if row.get("event")=="issue_comment":
-                            title=re.fullmatch(re.escape(PREFIX)+r" router-([1-9][0-9]*)",row.get("display_title",""))
-                            if title:
-                                comment=runtime.gh(BASE+"/issues/comments/"+title[1])
-                                body=comment.get("body")
-                                if (isinstance(body,str) and
-                                        body.startswith((PREFIX+" SYNC ",PREFIX+" TARGET="))):
-                                    raise ValueError("PRODUCTION_WRITER_BUSY")
-                    if row.get("event")=="workflow_dispatch" and re.fullmatch(PREFIX+r" (?:deploy [A-Z][A-Z0-9_]{1,39} comment-|sync (?:W01|W01_APP) (?:comment-|schedule-|manual-))[1-9][0-9]*",row.get("display_title","")):
-                        raise ValueError("PRODUCTION_WRITER_BUSY")
-                elif row.get("event")=="issue_comment":
-                    title=re.fullmatch(r"VF-S03-PAGES-V1 comment-([1-9][0-9]*)",row.get("display_title",""))
+    # Keep the existing writer classification and serialized production entry.
+    for row in writer_inventory().values():
+        workflow = next(name for name, wid in WRITER_WORKFLOWS.items()
+                        if wid == row["workflow_id"])
+        if workflow==MANUAL_WORKFLOW:
+            if (row.get("event")=="workflow_dispatch" and row.get("head_branch")=="main"
+                    and owner(row.get("actor")) and owner(row.get("triggering_actor"))
+                    and row.get("id")!=manual_router_id):
+                raise ValueError("PRODUCTION_WRITER_BUSY")
+        elif workflow==WORKFLOW:
+            # Close the new ingress/old ingress dispatch race. The old
+            # fixed router already checks active manual ingress above.
+            if manual_router_id is not None and row.get("head_branch")=="main" and owner(row.get("actor")):
+                if row.get("event")=="schedule":
+                    raise ValueError("PRODUCTION_WRITER_BUSY")
+                if row.get("event")=="issue_comment":
+                    title=re.fullmatch(re.escape(PREFIX)+r" router-([1-9][0-9]*)",row.get("display_title",""))
                     if title:
-                        c=runtime.gh(BASE+"/issues/comments/"+title[1])
-                        if isinstance(c.get("body"),str) and c["body"].startswith("VF-S03-PAGES-V1 "):
+                        comment=runtime.gh(BASE+"/issues/comments/"+title[1])
+                        body=comment.get("body")
+                        if (isinstance(body,str) and
+                                body.startswith((PREFIX+" SYNC ",PREFIX+" TARGET="))):
                             raise ValueError("PRODUCTION_WRITER_BUSY")
+            if row.get("event")=="workflow_dispatch" and re.fullmatch(PREFIX+r" (?:deploy [A-Z][A-Z0-9_]{1,39} comment-|sync (?:W01|W01_APP) (?:comment-|schedule-|manual-))[1-9][0-9]*",row.get("display_title","")):
+                raise ValueError("PRODUCTION_WRITER_BUSY")
+        elif row.get("event")=="issue_comment":
+            title=re.fullmatch(r"VF-S03-PAGES-V1 comment-([1-9][0-9]*)",row.get("display_title",""))
+            if title:
+                c=runtime.gh(BASE+"/issues/comments/"+title[1])
+                if isinstance(c.get("body"),str) and c["body"].startswith("VF-S03-PAGES-V1 "):
+                    raise ValueError("PRODUCTION_WRITER_BUSY")
 
 def route():
     e=context("issue_comment","refs/heads/main",OWNER)

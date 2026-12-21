@@ -325,27 +325,198 @@ class FixedControlTest(unittest.TestCase):
             with patch.object(runtime,"gh",return_value={**row,**invalid}),self.assertRaises(ValueError):
                 router_record(123,NOW)
         def inventory_for(workflow, value):
-            def respond(path):
-                if "/actions/workflows/"+workflow+"/runs?" in path:
-                    return {"total_count":1,"workflow_runs":[value]}
-                return {"total_count":0,"workflow_runs":[]}
-            return respond
-        with patch.object(runtime,"gh",side_effect=inventory_for(MANUAL_WORKFLOW,row)):
+            return {value["id"]: {**value, "workflow_id": WRITER_WORKFLOWS[workflow]}}
+        with patch("scripts.pages_fixed_control.writer_inventory",return_value=inventory_for(MANUAL_WORKFLOW,row)):
             no_active_writer(manual_router_id=123)
             with self.assertRaisesRegex(ValueError,"PRODUCTION_WRITER_BUSY"):
                 no_active_writer()
             with self.assertRaisesRegex(ValueError,"PRODUCTION_WRITER_BUSY"):
                 no_active_writer(manual_router_id=124)
-        with patch.object(runtime,"gh",side_effect=inventory_for(WORKFLOW,{**row,"event":"schedule"})):
+        with patch("scripts.pages_fixed_control.writer_inventory",return_value=inventory_for(WORKFLOW,{**row,"event":"schedule"})):
             with self.assertRaisesRegex(ValueError,"PRODUCTION_WRITER_BUSY"):
                 no_active_writer(manual_router_id=123)
         child={**row,"head_branch":MANUAL_TAG,"display_title":PREFIX+" sync W01_APP manual-123"}
-        with patch.object(runtime,"gh",side_effect=inventory_for(WORKFLOW,child)):
+        with patch("scripts.pages_fixed_control.writer_inventory",return_value=inventory_for(WORKFLOW,child)):
             with self.assertRaisesRegex(ValueError,"PRODUCTION_WRITER_BUSY"):
                 no_active_writer()
-        with patch.object(runtime,"gh",return_value={"total_count":1,"workflow_runs":[]}):
-            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY"):
-                no_active_writer(manual_router_id=123)
+
+class WriterInventoryTests(unittest.TestCase):
+    @staticmethod
+    def row(rid, state="queued", workflow=WORKFLOW):
+        owner_row={"login":OWNER,"id":OWNER_ID}
+        wid=WRITER_WORKFLOWS.get(workflow,999)
+        return {"id":rid,"repository":{"id":REPO_ID},"workflow_id":wid,
+                "path":".github/workflows/"+workflow,"status":state,
+                "event":"workflow_dispatch","head_branch":"main","head_sha":SHA,
+                "display_title":PREFIX+" deploy W01_DEV comment-123",
+                "actor":owner_row,"triggering_actor":owner_row}
+
+    @staticmethod
+    def page(rows,total=None,link=""):
+        return {"total_count":len(rows) if total is None else total,
+                "workflow_runs":rows},link
+
+    @staticmethod
+    def next_link(state="queued",page=2):
+        return '<https://api.github.com/'+BASE+'/actions/workflows/'+str(WRITER_WORKFLOWS[WORKFLOW])+'/runs?status='+state+'&per_page=100&page='+str(page)+'>; rel="next"'
+
+    def test_empty_inventory_uses_only_three_workflows_and_all_five_states(self):
+        from unittest.mock import patch
+        from urllib.parse import parse_qs,urlsplit
+        with patch("scripts.pages_fixed_control.writer_get",return_value=self.page([])) as get:
+            no_active_writer()
+        self.assertEqual(get.call_count,30)
+        urls=[urlsplit(x.args[0]) for x in get.call_args_list]
+        queries=[parse_qs(u.query) for u in urls]
+        self.assertEqual([q["status"][0] for q in queries],list(WRITER_STATES)*6)
+        self.assertEqual([u.path for u in urls],
+                         [BASE+"/actions/workflows/"+str(wid)+"/runs"
+                          for wid in WRITER_WORKFLOWS.values() for _ in WRITER_STATES]*2)
+        self.assertTrue(all(q["page"]==["1"] for q in queries))
+
+    def test_paginated_rows_and_busy_writer_on_second_page(self):
+        from unittest.mock import patch
+        from urllib.parse import parse_qs,urlsplit
+        other=[{**self.row(i),"event":"push","display_title":"nonwriter"} for i in range(1,101)]
+        writer=self.row(101)
+        def get(path):
+            u=urlsplit(path)
+            q=parse_qs(u.query)
+            if q["status"]!=["queued"] or not u.path.endswith("/"+str(WRITER_WORKFLOWS[WORKFLOW])+"/runs"): return self.page([])
+            return self.page(other,101,self.next_link()) if q["page"]==["1"] else self.page([writer],101)
+        with patch("scripts.pages_fixed_control.writer_get",side_effect=get) as read:
+            with self.assertRaisesRegex(ValueError,"PRODUCTION_WRITER_BUSY"):
+                no_active_writer()
+        self.assertEqual(read.call_count,32)
+
+    def test_short_page_follows_only_exact_next_link_and_requires_total(self):
+        from unittest.mock import patch
+        a,b=self.row(1),self.row(2)
+        with patch("scripts.pages_fixed_control.writer_get",side_effect=[
+                self.page([a],2,self.next_link()),self.page([b],2)]) as read:
+            self.assertEqual(writer_rows("queued",WORKFLOW),{1:a,2:b})
+            self.assertEqual(read.call_count,2)
+        for link in (self.next_link().replace("api.github.com","example.org"),
+                     self.next_link(state="waiting"),
+                     self.next_link(page=3),
+                     self.next_link().replace(str(WRITER_WORKFLOWS[WORKFLOW]),"1")):
+            with patch("scripts.pages_fixed_control.writer_get",return_value=self.page([a],2,link)) as read:
+                with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_LINK_SCOPE"):
+                    writer_rows("queued",WORKFLOW)
+                read.assert_called_once()
+        with patch("scripts.pages_fixed_control.writer_get",return_value=self.page([a],2)):
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_COUNT"):
+                writer_rows("queued",WORKFLOW)
+        with patch("scripts.pages_fixed_control.writer_get",return_value=self.page([a],1,self.next_link())):
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_COUNT"):
+                writer_rows("queued",WORKFLOW)
+
+    def test_inventory_malformed_short_duplicate_wrong_identity_or_cap(self):
+        from unittest.mock import patch
+        bad=[(self.page([],1),"COUNT"),
+             (self.page([self.row(1),self.row(1)]),"DUPLICATE"),
+             (self.page([{**self.row(1),"repository":{"id":1}}]),"IDENTITY"),
+             (self.page([{**self.row(1),"path":".github/workflows/other.yml"}]),"WORKFLOW"),
+             (self.page([{**self.row(1),"status":"waiting"}]),"STATE_CHANGED"),
+             (self.page([],1000),"FORMAT_OR_CAP"),
+             (({"total_count":False,"workflow_runs":[]},""),"FORMAT_OR_CAP"),
+             (({"total_count":0,"workflow_runs":None},""),"FORMAT_OR_CAP")]
+        for response,code in bad:
+            with self.subTest(code=code),patch("scripts.pages_fixed_control.writer_get",return_value=response):
+                with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_"+code):
+                    writer_rows("queued",WORKFLOW)
+
+    def test_second_page_count_changes_or_repeats_id(self):
+        from unittest.mock import patch
+        first=[self.row(i) for i in range(1,101)]
+        for second,code in ((self.page([self.row(101)],102),"STATE_CHANGED"),
+                            (self.page([self.row(1)],101),"DUPLICATE"),
+                            (self.page([],101),"COUNT")):
+            with patch("scripts.pages_fixed_control.writer_get",side_effect=[self.page(first,101,self.next_link()),second]):
+                with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_"+code):
+                    writer_rows("queued",WORKFLOW)
+
+    def test_changes_between_scans_and_cross_state_duplicates(self):
+        from unittest.mock import patch
+        with patch("scripts.pages_fixed_control.writer_snapshot",side_effect=[{}, {1:self.row(1)}]):
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_STATE_CHANGED"):
+                no_active_writer()
+        with patch("scripts.pages_fixed_control.writer_rows",return_value={1:self.row(1)}):
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_STATE_CHANGED"):
+                writer_snapshot()
+
+    def test_unrelated_workflow_or_wrong_scoped_row_is_rejected(self):
+        from unittest.mock import patch
+        with patch("scripts.pages_fixed_control.writer_get") as get:
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_SCOPE"):
+                writer_rows("queued","other.yml")
+            get.assert_not_called()
+        for row in (self.row(1,workflow="other.yml"),self.row(1,workflow=MANUAL_WORKFLOW)):
+            with patch("scripts.pages_fixed_control.writer_get",return_value=self.page([row])):
+                with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_WORKFLOW"):
+                    writer_rows("queued",WORKFLOW)
+
+    def test_actual_legacy_comment_writer_remains_busy(self):
+        from unittest.mock import patch
+        row={**self.row(1,workflow="pages-owner-deploy.yml"),"event":"issue_comment",
+             "display_title":"VF-S03-PAGES-V1 comment-123"}
+        with patch("scripts.pages_fixed_control.writer_inventory",return_value={1:row}), \
+             patch.object(runtime,"gh",return_value={"body":"VF-S03-PAGES-V1 approved request"}):
+            with self.assertRaisesRegex(ValueError,"PRODUCTION_WRITER_BUSY"):
+                no_active_writer()
+
+    def test_network_timeout_retry_once_90_seconds(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        bad=CompletedProcess([],1,b"",b"Get request: i/o timeout")
+        good=CompletedProcess([],0,b'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"total_count":0,"workflow_runs":[]}',b"")
+        with patch("scripts.pages_fixed_control.subprocess.run",side_effect=[bad,good]) as run, \
+             patch("scripts.pages_fixed_control.time.sleep") as sleep:
+            self.assertEqual(writer_get("fixed-test-path"),self.page([]))
+            self.assertEqual(run.call_count,2)
+            sleep.assert_called_once_with(90)
+        with patch("scripts.pages_fixed_control.subprocess.run",return_value=bad) as run, \
+             patch("scripts.pages_fixed_control.time.sleep") as sleep:
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_NETWORK_TIMEOUT"):
+                writer_get("fixed-test-path")
+            self.assertEqual(run.call_count,2)
+            sleep.assert_called_once_with(90)
+
+    def test_http_security_unknown_or_tls_not_retried(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        for msg in (b"HTTP 403",b"HTTP 401",b"HTTP 429",b"TLS handshake timeout",
+                    b"unknown failure",b"connection refused"):
+            with self.subTest(msg=msg), \
+                 patch("scripts.pages_fixed_control.subprocess.run",return_value=CompletedProcess([],1,b"",msg)) as run, \
+                 patch("scripts.pages_fixed_control.time.sleep") as sleep:
+                with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_READ_FAILED"):
+                    writer_get("fixed-test-path")
+                run.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_cli_timeout_and_invalid_json_fail_closed(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess,TimeoutExpired
+        for failure,code in ((TimeoutExpired(["gh"],45),"CLI_TIMEOUT"),(OSError(),"CLI_START")):
+            with patch("scripts.pages_fixed_control.subprocess.run",side_effect=failure) as run:
+                with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_"+code):
+                    writer_get("fixed-test-path")
+                run.assert_called_once()
+        with patch("scripts.pages_fixed_control.subprocess.run",return_value=CompletedProcess([],0,b"not-json",b"")):
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_RESPONSE"):
+                writer_get("fixed-test-path")
+
+    def test_readonly_comparison_requires_exact_stable_scoped_snapshots(self):
+        from unittest.mock import patch
+        row={1:self.row(1)}
+        with patch("scripts.pages_fixed_control.writer_snapshot",side_effect=[row,row]) as scan:
+            writer_readonly_compare()
+            self.assertEqual(scan.call_count,2)
+        with patch("scripts.pages_fixed_control.writer_snapshot",side_effect=[{},row]):
+            with self.assertRaisesRegex(ValueError,"WRITER_INVENTORY_STATE_CHANGED"):
+                writer_readonly_compare()
+
 
 class SharedManualTests(unittest.TestCase):
     def test_stable_shared_manual_authority(self):
