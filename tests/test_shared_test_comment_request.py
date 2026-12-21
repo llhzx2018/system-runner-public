@@ -35,6 +35,41 @@ def admit(e):
 
 
 class TestOwnerCommentGateway(unittest.TestCase):
+    def test_native_control_fixed_profiles(self):
+        from native_control_review import PROFILES, metadata
+        from unittest.mock import Mock, patch
+        for project,repo in (("DEV03","dev-wordpress"),("WEB01","site-web")):
+            profile=PROFILES[repo]
+            rid,path,_,_,_,pr,source,tree,_=profile
+            job=request()
+            job.update(project=project,test_id="native-control-review",kind="lint",timeout_seconds=600)
+            job["source"].update(repo="llhzx2018/"+repo,sha=source,tree_sha=tree)
+            e=event(job)
+            e["sender"]={"id":211045687}
+            e["comment"].update(author_association="OWNER",created_at="fixture",updated_at="fixture")
+            e["comment"]["user"]["id"]=211045687
+            self.assertEqual(admit(e)["repo"],repo)
+            for change in ({"project":"P04"},{"test_id":"git-integrity"},{"kind":"build"},
+                           {"privacy":"PRIVATE_EVIDENCE"},{"profile":"heavy"},{"timeout_seconds":601}):
+                bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
+                with self.assertRaises(InvalidTask): admit(bad)
+            bad=copy.deepcopy(e);bad["comment"]["updated_at"]="edited"
+            with self.assertRaises(InvalidTask): admit(bad)
+            api=Mock()
+            with patch("native_control_review.control_metadata",return_value={"paths":[path],"pr":pr}) as get:
+                self.assertEqual(metadata(api,repo,source,tree)["repo"],repo)
+                get.assert_called_once_with(api,source,tree,profile=("llhzx2018/"+repo,rid,{path}))
+                with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
+                    metadata(api,repo,"a"*40,tree)
+                get.return_value={"paths":[path,"VERSION"],"pr":pr}
+                with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+                    metadata(api,repo,source,tree)
+        workflow=(Path(__file__).resolve().parents[1]/".github/workflows/shared-test-on-demand.yml").read_text()
+        self.assertLess(workflow.index("--verify-native-control"),workflow.index("Exact private source transient checkout"))
+        self.assertIn("native-control-review) python3 -B",workflow)
+        self.assertIn("vf-native-control-review.json",workflow)
+
+
 
     def test_dev01_page_review_is_fixed_normal_synthetic_scope(self):
         from shared_test_comment_request import dev01_page_changes, dev01_review_metadata

@@ -20,7 +20,7 @@ REPO_ID = 1334918847
 WORKFLOW = "shared-test-on-demand.yml"
 # Exact reviewed Draft workflow Git blob; will only dispatch when this blob
 # is independently observed on default main after separate Owner approval.
-REVIEWED_WORKFLOW_BLOB = "403a359c8ccf29f452f48126749fcf0435d7c667"
+REVIEWED_WORKFLOW_BLOB = "350bc983cd7400d056ca375b8f1e75a37437585a"
 OWNER = "llhzx2018"
 TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review"}
 
@@ -47,7 +47,7 @@ class GithubApiHTTPS:
         # Reviewed owning control ancestry lookups use GitHub's literal triple-dot separator.
         # Do not relax the traversal guard for any other endpoint, repo or method.
         owning_compare = (method == "GET" and payload is None and isinstance(path, str)
-                          and re.fullmatch(r"/repos/llhzx2018/(?:app-cloud|app-adops)/compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=1", path) is not None)
+                          and re.fullmatch(r"/repos/llhzx2018/(?:app-cloud|app-adops|dev-wordpress|site-web)/compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=1", path) is not None)
         if method not in ("GET","POST") or not isinstance(path,str) or not path.startswith("/") or "://" in path or (".." in path and not owning_compare):
             raise InvalidTask("GITHUB_API_ENDPOINT_UNSAFE")
         data=None if payload is None else json.dumps(payload,separators=(",",":")).encode("utf-8")

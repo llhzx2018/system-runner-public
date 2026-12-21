@@ -95,6 +95,8 @@ the real product upgrade and original retention remain on owning Hyper-V.
 No additional workflow, secret, runner or infrastructure.
 
 
+The existing Public-safe Owner-comment entry additionally admits only the two source-reviewed DEV03 and WEB01 native control candidates under fixed `native-control-review` profiles. Exact private repository ID, Owner PR, Source/Tree, regular workflow blob, live main and GOV identity are independently checked before checkout. Trusted machine checks verify the exact reviewed workflow bytes, existing WEB01 job preservation, read-only permissions, Owner/Runner gates, shell and Python syntax, physical lock and cleanup contract. No candidate workflow commands are executed or credentials passed to candidate code. Previously accepted functional fixture evidence is retained; actual native lock admission, product execution, retention, release and deployment remain independently required. No new Workflow, Token, Runner or platform.
+
 ## Shared retained-original Private software Publisher
 
 The reviewed protected main admits one reusable exact Owner request comment on
