@@ -121,7 +121,9 @@ function knownCspText(value,url){
  return [first,second].some(prefix=>[prefix,prefix+suffix,prefix+' The action has been blocked.',prefix+suffix+' The action has been blocked.'].includes(value.trim()))
 }
 export function verifyObservation(obs,beacon,policy){
- need(!obs.jsErrors&&!obs.badResponses&&!obs.documentErrors,'BROWSER_OTHER_FAILURE')
+ need(!obs.jsErrors,'BROWSER_JS_ERROR')
+ need(!obs.badResponses,'BROWSER_HTTP_ERROR')
+ need(!obs.documentErrors,'BROWSER_DOCUMENT_ERROR')
  if(!beacon){
   need(obs.violations.length===0&&obs.issues.length===0&&obs.failures.length===0&&obs.consoleErrors.length===0&&obs.documentCount>0&&!obs.statsRequests,'BROWSER_UNEXPECTED_ERROR')
   return 'NOT_PRESENT'
@@ -142,17 +144,16 @@ export function verifyObservation(obs,beacon,policy){
 
 // Real Chromium observations. No request interception, policy override,
 // response modification, console suppression, or synthetic CSP event.
-export async function watchBrowser(page,beacon,policy,verifyDocument){
+export async function watchBrowser(page,policy,verifyDocument){
  const context=page.context(),cdp=await context.newCDPSession(page)
  const obs={violations:[],issues:[],failures:[],consoleErrors:[],jsErrors:0,badResponses:0,
    documentErrors:0,documentCount:0,beaconElements:0,statsRequests:0,beaconResponses:0,
    beaconNetwork:0,beaconParsed:0}
- const pending=[],net=new Map(),extra=new Set()
- const exact=url=>beacon&&url===beacon.url
+ const pending=[],net=new Map(),extra=new Set(),documents=[],requests=[],responses=[],parsed=[]
  const analytics=url=>{
   try{const u=new URL(url)
    return (u.hostname==='cloudflareinsights.com'||u.hostname.endsWith('.cloudflareinsights.com')||
-      /\/cdn-cgi\/(?:rum|zaraz)(?:\/|$)/.test(u.pathname))&&!exact(url)
+      /\/cdn-cgi\/(?:rum|zaraz)(?:\/|$)/.test(u.pathname))
   }catch{return false}
  }
  await page.exposeBinding('__vfExactCspObservation',(source,v)=>{
@@ -172,24 +173,25 @@ export async function watchBrowser(page,beacon,policy,verifyDocument){
  })
  cdp.on('Network.requestWillBeSent',e=>{
   net.set(e.requestId,e.request.url)
-  if(analytics(e.request.url))obs.statsRequests++
+  requests.push(e.request.url)
  })
  cdp.on('Network.requestWillBeSentExtraInfo',e=>extra.add(e.requestId))
- cdp.on('Debugger.scriptParsed',e=>{if(exact(e.url))obs.beaconParsed++})
+ cdp.on('Debugger.scriptParsed',e=>parsed.push(e.url))
  page.on('pageerror',()=>obs.jsErrors++)
  page.on('console',m=>{if(m.type()==='error')obs.consoleErrors.push(m.text())})
- context.on('request',r=>{if(analytics(r.url()))obs.statsRequests++})
+ context.on('request',r=>requests.push(r.url()))
  context.on('requestfailed',r=>obs.failures.push({url:r.url(),error:r.failure()?.errorText}))
  context.on('response',r=>{
-  if(exact(r.url()))obs.beaconResponses++
+  responses.push(r.url())
   if(r.status()>=400)obs.badResponses++
   if(r.request().isNavigationRequest()&&r.request().frame()===page.mainFrame()){
    pending.push((async()=>{
     try{
-     await verifyDocument(r)
+     const document=await verifyDocument(r)
+     documents.push(document)
      obs.documentCount++
-     if(beacon)obs.beaconElements++
-    }catch{obs.documentErrors++}
+     if(document)obs.beaconElements++
+    }catch(e){obs.documentErrors++;const code=String(e.message);console.error('DOCUMENT_CHECK_DENIED;KIND='+( /^WEB01_ANALYTICS_[A-Z_]+$/.test(code)?code:'DOCUMENT_CHECK_FAILED'))}
    })())
   }
  })
@@ -198,9 +200,28 @@ export async function watchBrowser(page,beacon,policy,verifyDocument){
  await cdp.send('Debugger.enable')
  return async()=>{
   await Promise.all(pending)
+  const beacon=documents[0]??null
+  // The actual browser navigation, not a different HTTP client's response,
+  // determines which exact CSP event may be recognized. Never force the
+  // request UA or intercept/modify the response to manufacture evidence.
+  need(documents.length>0&&documents.every(d=>JSON.stringify(d)===JSON.stringify(beacon)),
+    'BROWSER_DOCUMENT_STATE_CHANGED')
+  const exact=url=>beacon&&url===beacon.url
+  obs.statsRequests=requests.filter(url=>analytics(url)&&!exact(url)).length
+  obs.beaconResponses=responses.filter(exact).length
+  obs.beaconParsed=parsed.filter(exact).length
   for(const [id,url] of net)if(exact(url)&&extra.has(id))obs.beaconNetwork++
-  const status=verifyObservation(obs,beacon,policy)
-  await cdp.detach()
-  return status
+  try{
+   const status=verifyObservation(obs,beacon,policy)
+   return {status,beacon}
+  }catch(e){
+   console.error('BROWSER_SECURITY_DENIED;COUNTS='+JSON.stringify({
+     documents:obs.documentCount,documentErrors:obs.documentErrors,violations:obs.violations.length,
+     auditIssues:obs.issues.length,resourceFailures:obs.failures.length,consoleErrors:obs.consoleErrors.length,
+     jsErrors:obs.jsErrors,httpErrors:obs.badResponses,statsRequests:obs.statsRequests,
+     beaconResponses:obs.beaconResponses,beaconNetwork:obs.beaconNetwork,beaconParsed:obs.beaconParsed,
+     verifiedBeacon:!!beacon}))
+   throw e
+  }finally{await cdp.detach()}
  }
 }
