@@ -62,6 +62,27 @@ def successful_job(rows, name, step):
     return found[0]
 
 
+def prior_log(rid, dep, deployment):
+    # Select the documented job-log reader before any request. Same repository,
+    # same Actions read credential, exact historical successful attempt/job.
+    # No fallback or retry on a failed read, no raw output or credential logs.
+    require(type(dep.get("id")) is int and dep["id"]>0,"READBACK_PRIOR_JOB_ID")
+    env={k:v for k,v in os.environ.items() if k not in
+         ("CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_API_TOKEN","GH_DEBUG","GH_FORCE_TTY")}
+    env.update(GH_PROMPT_DISABLED="1",NO_COLOR="1")
+    raw=runtime.command("READBACK_PRIOR_LOG",["gh","run","view",str(rid),
+                        "--repo",REPO,"--attempt","1","--job",str(dep["id"]),"--log"],env=env)
+    # CLI job/step prefixes are tab separated. Bind the canonical line to
+    # the actual successful provider step, not command echo or another step.
+    marker=("PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="+deployment+";NATIVE_HOSTS=").encode()
+    pattern=(rb"deploy\tExact approved Direct Upload and canonical Provider readback\t"
+             rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z "
+             +re.escape(marker)+rb"[1-9][0-9]*")
+    matches=[line for line in raw.splitlines() if re.fullmatch(pattern,line)]
+    require(len(matches)==1,"READBACK_CANONICAL_PROOF")
+    print("READBACK_PRIOR_CANONICAL_LOG=PASS;RUN="+str(rid)+";JOB="+str(dep["id"]))
+
+
 def previous(req):
     rid=int(req["run"])
     run=runtime.gh(BASE+"/actions/runs/"+str(rid))
@@ -82,11 +103,7 @@ def previous(req):
     rows=jobs(rid)
     successful_job(rows,"prepare","Clear private sources, original ZIPs and temporary evidence")
     dep=successful_job(rows,"deploy","Exact approved Direct Upload and canonical Provider readback")
-    raw=runtime.command("READBACK_PRIOR_LOG",["gh","api","--method","GET",
-                          BASE+"/actions/jobs/"+str(dep["id"])+"/logs"])
-    marker=("PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="+req["deployment"]+";NATIVE_HOSTS=").encode()
-    require(sum(1 for line in raw.splitlines() if marker in line and
-                re.search(re.escape(marker)+rb"[1-9][0-9]*$",line))==1,"READBACK_CANONICAL_PROOF")
+    prior_log(rid,dep,req["deployment"])
     return q
 
 
