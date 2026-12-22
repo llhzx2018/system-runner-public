@@ -188,6 +188,34 @@ def app03_owning_parent(q):
     return found[0]["head"]
 
 
+def dev03_dual(q):
+    return (q.get("project") == "DEV03" and "integrated_source" in q
+            and "reviewed_control" not in q and
+            q.get("action") in ("verify", "issue"))
+
+
+DEV03_WORKFLOW = ".github/workflows/asset-checks.yml"
+DEV03_PRODUCT_STEP = "Exact source, package, isolated WordPress install and browser"
+DEV03_RETAIN_STEP = "Retain exact DEV03 originals and separate private visual evidence"
+
+
+def dev03_proofs(q):
+    owning = [v for v in q["proofs"] if v["repo"] == "OWNING"]
+    need(len(owning) == 2 and {v["step"] for v in owning} ==
+         {DEV03_PRODUCT_STEP, DEV03_RETAIN_STEP} and
+         all(v["attempt"] == 1 for v in owning) and
+         len({v["run"] for v in owning}) == len({v["job"] for v in owning}) == 2,
+         "DEV03_OWNING_PROOFS")
+    verify = [v for v in q["proofs"] if v["repo"] == "SYS03" and v["attempt"] == 1
+              and v["head"] == q["control"] and
+              v["step"] == "Read-only verify approved Private originals and owning identity"]
+    need((q["action"] == "verify" and len(q["proofs"]) == 2) or
+         (q["action"] == "issue" and len(q["proofs"]) == 3 and len(verify) == 1),
+         "DEV03_VERIFICATION")
+    return tuple(next(v for v in owning if v["step"] == step)
+                 for step in (DEV03_PRODUCT_STEP, DEV03_RETAIN_STEP))
+
+
 def validate(body, *, private=False):
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
     q = load(body[len(PREFIX):])
@@ -280,6 +308,10 @@ def validate(body, *, private=False):
                   p["step"]=="Read-only verify approved Private originals and owning identity"]
             need((q["action"]=="verify" and not refs) or (q["action"]=="issue" and len(refs)==1),
                  "DEV01_RECOVERY_VERIFY_REQUIRED")
+    if dev03_dual(q):
+        need(private, "DEV03_PRIVATE_REQUIRED")
+        need(tuple(map(int, q["version"].split("."))) > (0, 1, 1), "DEV03_VERSION")
+        dev03_proofs(q)
     if app03_adjacent_merge(q):
         need(private, "APP03_PRIVATE_REQUIRED")
         app03_owning_parent(q)
@@ -1006,7 +1038,25 @@ def main_identity(api, repo, q):
         need(previous.get("sha") == parent and match(HEX, previous.get("tree", {}).get("sha")) and
              text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip() ==
              "2.8." + str(int(q["version"].split(".")[-1]) - 1), "APP03_PREVIOUS_VERSION")
-    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or
+    dev03_regular = repo == profile("DEV03")[0] and dev03_dual(q) and tuple(map(int, q["version"].split("."))) > (0, 1, 1)
+    if dev03_regular:
+        product, retain = dev03_proofs(q)
+        parent = retain["head"]
+        need(parent not in (q["source"], integrated_source) and
+             [x["sha"] for x in integrated_commit.get("parents", [])] == [parent, q["source"]],
+             "DEV03_PRODUCT_PARENTS")
+        previous = get(api, repo, "/git/commits/" + parent)
+        need(previous.get("sha") == parent and match(HEX, previous.get("tree", {}).get("sha")), "GIT_COMMIT_TREE")
+        prior = text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip()
+        need(match(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", prior)
+             and tuple(map(int, prior.split("."))) < tuple(map(int, q["version"].split("."))),
+             "DEV03_PREVIOUS_VERSION")
+        if product["head"] != parent:
+            relation = get(api, repo, "/compare/" + product["head"] + "..." + parent)
+            need(relation.get("too_large") is not True and relation.get("status") == "ahead"
+                 and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == product["head"],
+                 "DEV03_CONTROL_ANCESTRY")
+    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or dev03_regular or
          (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]),
          "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
@@ -1027,6 +1077,16 @@ def main_identity(api, repo, q):
     if ((q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"])
             or app06_regular_same_tree or app03_regular or dev02_regular_same_tree):
         need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
+        return
+    if dev03_regular:
+        # All product and authority blobs stay identical. The single existing
+        # workflow may differ only by the actual first-parent owning control.
+        need(set(changed) <= {DEV03_WORKFLOW}, "DEV03_CONTROL_DIFF")
+        before, after = original.get(DEV03_WORKFLOW), integrated.get(DEV03_WORKFLOW)
+        parent_files = tree_inventory(api, repo, previous["tree"]["sha"])
+        need(all(v is not None and v[:2] == ("blob", "100644") and
+                 type(v[3]) is int and 0 < v[3] <= 2*1024*1024 for v in (before, after))
+             and after == parent_files.get(DEV03_WORKFLOW), "DEV03_CONTROL_BLOB")
         return
     if any(path in INTEGRATION_PROTECTED_PATHS for path in changed):
         raise ValueError("INTEGRATION_VERSION_DRIFT")
@@ -1393,6 +1453,11 @@ def gov_owning(api, q):
     commit_tree(api, repo, q["hold"], q["hold_tree"])
     cmp = get(api, repo, "/compare/" + q["source"] + "..." + q["hold"])
     need(cmp.get("status") == "ahead" and cmp.get("merge_base_commit", {}).get("sha") == q["source"], "HOLD_SOURCE_ANCESTRY")
+    if dev03_dual(q):
+        hold = commit_tree(api, repo, q["hold"], q["hold_tree"])
+        need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "DEV03_HOLD_PARENT")
+        ref = get(api, repo, "/git/ref/heads/private-hold/dev03-v" + q["version"])
+        need(ref.get("object", {}).get("sha") == q["hold"], "DEV03_HOLD_REF")
     return repo
 
 
@@ -1410,6 +1475,16 @@ def proof_refs(api, q, repo):
         found = [x for x in j["jobs"] if x.get("id") == p["job"]]
         need(len(found) == 1 and found[0].get("run_id") == p["run"] and found[0].get("conclusion") == "success" and
              any(x.get("name") == p["step"] and x.get("conclusion") == "success" for x in found[0].get("steps", [])), "PROOF_JOB")
+        if dev03_dual(q) and p["repo"] == "OWNING":
+            retain = p["step"] == DEV03_RETAIN_STEP
+            job = found[0]
+            need(r.get("event") == "issue_comment" and r.get("head_branch") == "main"
+                 and r.get("path", "").split("@")[0] == DEV03_WORKFLOW
+                 and owner(r.get("actor", {})) and owner(r.get("triggering_actor", {}))
+                 and job.get("name") == ("retain" if retain else "native")
+                 and any(t.get("name") == ("Clean only retention control workspace" if retain else
+                     "Always clean this admitted checkout") and t.get("conclusion") == "success"
+                     for t in job.get("steps", [])), "DEV03_MACHINE_PROOF")
 
 
 def owner(row):
@@ -1508,7 +1583,7 @@ def public_input(body):
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
          ((ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue", "resume")) or
-          (ticket["project"] == "DEV01" and ticket["action"] in ("verify", "issue"))) and
+          (ticket["project"] in ("DEV01", "DEV03") and ticket["action"] in ("verify", "issue"))) and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -1550,7 +1625,8 @@ def private_request(api, ticket, event, *, historical=False):
          row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
-    binding = (q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
+    binding = (q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
+               q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
                dev01_split_recovery(q) and q["reviewed_control"]["pr"]==pr["number"] and
                q["reviewed_control"]["source"]==pr["head"]["sha"])
     need(all(q[k] == ticket[k] for k in ("project", "control", "action")) and
@@ -1814,7 +1890,8 @@ def resume_publish(api, q, root):
     print("SHARED_PUBLISHER_RELEASE=" + str(rid), flush=True)
 
 
-def dev01_prior_verify(api,q):
+def dev01_prior_verify(api,q, *, project="DEV01"):
+    need(project in ("DEV01", "DEV03") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
     refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
           p["step"]=="Read-only verify approved Private originals and owning identity"]
     need(len(refs)==1,"DEV01_RECOVERY_VERIFY_REQUIRED")
@@ -1833,7 +1910,7 @@ def dev01_prior_verify(api,q):
          comment.get("author_association")=="OWNER" and isinstance(comment.get("created_at"),str)
          and comment["created_at"]==comment.get("updated_at"), "DEV01_RECOVERY_VERIFY_RUN")
     ticket=public_input(comment.get("body"))
-    need("private_ticket" in ticket and ticket["action"]=="verify" and ticket["project"]=="DEV01"
+    need("private_ticket" in ticket and ticket["action"]=="verify" and ticket["project"]==project
          and ticket["control"]==q["control"],"DEV01_RECOVERY_VERIFY_RUN")
     prior=private_request(api,ticket,comment,historical=True)["request"]
     need(prior=={**q,"action":"verify","proofs":[p for p in q["proofs"] if p!=proof]},
@@ -1871,11 +1948,16 @@ def stage(api, q, root):
         proof_refs(api, q, repo)
     if dev01_split_recovery(q) and q["action"]=="issue":
         dev01_prior_verify(api,q)
+    if dev03_dual(q) and q["action"]=="issue":
+        dev01_prior_verify(api,q,project="DEV03")
     if q["action"] != "resume":
         absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
         raw = read_blob(api, repo, q["hold_tree"], a, q, emit=True)
         write_private(root / name, raw)
+    if dev03_dual(q):
+        dev03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")),
+                        local_file(root, "SHA256SUMS"))
     if app03_adjacent_merge(q):
         app03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")))
     if dev01_split_recovery(q):
@@ -1884,6 +1966,22 @@ def stage(api, q, root):
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
+
+
+def dev03_originals(q, receipt, sums):
+    specs = assets(q)
+    zipped = {n for n in specs if n.endswith(".zip")}
+    rows = receipt.get("assets")
+    need(all(receipt.get(k) == q[v] for k,v in (("source_sha","source"),
+         ("tree_sha","tree"), ("version","version"))) and isinstance(rows, list)
+         and len(rows) == len(zipped) and {v.get("filename") for v in rows} == zipped
+         and all(v.get("bytes") == specs[v["filename"]]["bytes"] and
+                 v.get("sha256") == specs[v["filename"]]["sha256"] for v in rows),
+         "DEV03_ORIGINAL_PROVENANCE")
+    lines = sums.decode("ascii").splitlines()
+    need(len(lines) == len(specs)-1 and set(lines) ==
+         {a["sha256"]+"  "+n for n,a in specs.items() if n != "SHA256SUMS"},
+         "DEV03_ORIGINAL_SUMS")
 
 
 def app03_originals(q, receipt):
@@ -2791,7 +2889,12 @@ def cli(phase):
                 "DEV01_RECOVERY_LOG_RECEIPT", "DEV01_RECOVERY_ORIGINAL_LEDGER",
                 "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF",
                 "DEV01_RECOVERY_VERIFY_REQUIRED", "DEV01_RECOVERY_VERIFY_RUN",
-                "DEV01_RECOVERY_VERIFY_IDENTITY", "DEV01_RECOVERY_BROWSER_REPORT"}
+                "DEV01_RECOVERY_VERIFY_IDENTITY", "DEV01_RECOVERY_BROWSER_REPORT",
+                "DEV03_PRIVATE_REQUIRED", "DEV03_VERSION", "DEV03_OWNING_PROOFS",
+                "DEV03_VERIFICATION", "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION",
+                "DEV03_CONTROL_ANCESTRY", "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB",
+                "DEV03_HOLD_PARENT", "DEV03_HOLD_REF", "DEV03_MACHINE_PROOF",
+                "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS", "PRIVATE_VERIFY_PROJECT"}
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
