@@ -649,7 +649,7 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             p.dev03_resume_read("HISTORY_LOG",fail)
         def deny():
             raise ValueError("API_HTTP_403")
-        with self.assertRaisesRegex(ValueError,"^API_HTTP_403$"):
+        with self.assertRaisesRegex(ValueError,"^PUBLISHER_DRAFT_API_HTTP_403$"):
             p.dev03_resume_read("DRAFT",deny)
         def nested():
             return p.dev03_resume_read("HISTORY_LOG",fail)
@@ -3013,6 +3013,93 @@ class App06HoldTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     p.app06_hold_write(object(),q,root)
                 authority.assert_not_called()
+
+class PublisherStageSeparationTests(unittest.TestCase):
+    """Synthetic bytes and fake API only. No real repository or credential."""
+    def test_original_staging_has_no_draft_read(self):
+        for project in ("DEV01", "DEV02", "DEV03"):
+            q = req(project)
+            reader = object()
+            repo = p.profile(project)[0]
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as td, \
+                 patch.object(p, "read_blob", side_effect=lambda *a, **kw: b"{}"), \
+                 patch.object(p, "dev03_originals"), \
+                 patch.object(p, "dev01_recovered_browser_report"), \
+                 patch.object(p, "main_is"), patch.object(p, "main_identity"), \
+                 patch.object(p, "get", side_effect=AssertionError("unexpected remote request")) as get, \
+                 patch.object(p, "resume_marker") as draft:
+                root = Path(td)
+                p.stage_originals(reader, q, root, repo, project != "DEV02")
+                self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
+                draft.assert_not_called()
+                get.assert_not_called()
+
+    def test_recovery_mandatory_draft_gate_uses_same_reader_and_stops_once(self):
+        for project in ("DEV01", "DEV03"):
+            q = dict(req(project), action="verify", resume_release_id=42,
+                     resume_issue={"run": 1, "job": 2, "head": H})
+            reader = object()
+            order = []
+            def originals(*args):
+                order.append("originals")
+                self.assertIs(args[0], reader)
+            def denied(*args):
+                order.append("draft")
+                self.assertIs(args[0], reader)
+                raise ValueError("API_HTTP_403")
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as td, \
+                 patch.object(p, "private_draft_recovery", return_value=True), \
+                 patch.object(p, "gov_owning", return_value=p.profile(project)[0]), \
+                 patch.object(p, "proof_refs"), patch.object(p, "private_resume_prior_issue"), \
+                 patch.object(p, "stage_originals", side_effect=originals), \
+                 patch.object(p, "resume_marker", side_effect=denied) as draft, \
+                 patch.object(p, "absent") as absent, patch.object(p, "publish") as publish, \
+                 self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_API_HTTP_403$"):
+                p.stage(reader, q, Path(td))
+            self.assertEqual(order, ["originals", "draft"])
+            draft.assert_called_once()
+            absent.assert_not_called()
+            publish.assert_not_called()
+
+    def test_draft_direct_and_inventory_denial_are_distinct_no_retry(self):
+        q = dict(req("DEV02", "0.1.2"), action="resume", resume_release_id=42)
+        draft = dict(id=42, tag_name="v"+q["version"], target_commitish=q["source"],
+                     draft=True, prerelease=False, author=dict(id=p.OID, login=p.OWNER),
+                     name="DEV02 v"+q["version"], body=p.release_notes(q), assets=[])
+        with patch.object(p, "staged"), patch.object(p, "scope", return_value=p.profile("DEV02")[0]), \
+             patch.object(p, "main_identity"), patch.object(p, "get", side_effect=ValueError("API_HTTP_403")) as direct, \
+             patch.object(p, "release_inventory") as inventory:
+            with self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_DIRECT_API_HTTP_403$"):
+                p.resume_marker(object(), q, Path("."))
+            direct.assert_called_once()
+            inventory.assert_not_called()
+            direct.side_effect = None
+            direct.return_value = draft
+            inventory.side_effect = ValueError("API_HTTP_403")
+            with self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_LIST_API_HTTP_403$"):
+                p.resume_marker(object(), q, Path("."))
+            inventory.assert_called_once()
+
+    def test_private_cli_keeps_only_fixed_operation_category(self):
+        import contextlib
+        q = dict(action="verify", project="DEV01", private_ticket="9"*32, control=H)
+        for reason, expected in (
+                ("PUBLISHER_DRAFT_LIST_API_HTTP_403", "PUBLISHER_DRAFT_LIST_API_HTTP_403"),
+                ("PUBLISHER_PRIVATE_PAYLOAD_API_HTTP_403", "PRIVATE_PHASE_FAILED")):
+            stream = io.StringIO()
+            def denied(*args):
+                print("synthetic-private-detail")
+                raise ValueError(reason)
+            with tempfile.TemporaryDirectory() as td, \
+                 patch.dict(p.os.environ, {"GITHUB_EVENT_PATH": str(Path(td) / "event.json")}), \
+                 patch.object(p.Path, "read_bytes", return_value=b"{}"), \
+                 patch.object(p, "context", return_value=(q, {}, 1)), \
+                 patch.object(p, "execute_phase", side_effect=denied), \
+                 patch.object(p.os, "umask"), contextlib.redirect_stdout(stream), \
+                 contextlib.redirect_stderr(stream), self.assertRaisesRegex(ValueError, "^"+expected+"$"):
+                p.cli("verify")
+            self.assertEqual(stream.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
