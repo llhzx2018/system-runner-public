@@ -52,57 +52,20 @@ jobs:
           set -Eeuo pipefail
           set +x
           python3 -B - <<'PY'
-          import json, re
+          import re
           from scripts import shared_private_publisher as p
           raw=p.dev03_history_log(50963448594,157331257656)
-          if not 0 < len(raw) <= 64*1024*1024:
-              raise SystemExit("HISTORICAL_DIAG_SIZE")
-          phases=("admit","verify","authority-recheck","recheck","issue")
-          expected=[("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v).encode() for v in phases[:-1]]
-          expected += [b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS",b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
-          markers=(b"SHARED_PUBLISHER_STOP=",b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS",b"VF_PHASE_RECEIPT=")
-          def shape(value):
-              # Fixed syntax tokens only; never emit unknown text, private values, hashes or raw records.
-              known=(b"echo",b"printf",b"##[group]",b"##[endgroup]",b"##[error]",b"Run",b"\\r",b"\\n")
-              rx=rb"\x1b\[[0-9;]*[A-Za-z]|"+b"|".join(re.escape(k) for k in known)+rb"|[ \t]+|[\"'\\\\=;:()\[\]{}%]+|[^\s\"'\\\\=;:()\[\]{}%]+"
-              parts=[]
-              for m in re.finditer(rx,value[:512]):
-                  v=m.group()
-                  if v in known: parts.append(v.decode("ascii"))
-                  elif re.fullmatch(rb"\x1b\[[0-9;]*[A-Za-z]",v): parts.append("ANSI")
-                  elif re.fullmatch(rb"[ \t]+",v): parts.append("WS:"+str(len(v)))
-                  elif re.fullmatch(rb"[\"'\\\\=;:()\[\]{}%]+",v): parts.append("PUNCT:"+v.decode("ascii"))
-                  else: parts.append("OTHER:"+str(len(v)))
-              return parts[:32]
+          known=b"^[[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS^[[0m"
           count=0
           for line in raw.splitlines():
-              if not any(v in line for v in markers): continue
-              count+=1
-              if count>40: raise SystemExit("HISTORICAL_DIAG_COUNT")
               m=re.fullmatch(rb"(?:(publish)\t[^\t]+\t)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)",line)
-              if not m:
-                  print("HISTORICAL_SHAPE="+json.dumps({"format":"UNMATCHED","length":len(line),"tabs":line.count(b"\t")}))
-                  continue
-              body=re.sub(rb"\x1b\[[0-9;]+m",b"",m[3]).strip(b" \t")
-              known=next((i for i,v in enumerate(expected) if body==v),None)
-              if known is not None:
-                  print("HISTORICAL_SHAPE="+json.dumps({"type":"MARKER","index":known}))
-                  continue
-              if body.startswith(b"VF_PHASE_RECEIPT="):
-                  print("HISTORICAL_SHAPE="+json.dumps({"type":"RECEIPT"}))
-                  continue
-              # Report marker family and exact known value match, and redacted prefix/suffix shapes.
-              marker=next(v for v in markers if v in body)
-              pos=body.index(marker)
-              tail=body[pos:]
-              full=next((v for v in expected if tail.startswith(v)),None)
-              print("HISTORICAL_SHAPE="+json.dumps({"type":"OTHER","family":markers.index(marker),"length":len(body),"offset":pos,"prefix":shape(body[:pos]),"known_value":expected.index(full) if full else None,"suffix":shape(tail[len(full or marker):]),"ansi_count":m[3].count(b"\x1b"),"control_count":sum(v<32 and v not in (9,27) for v in m[3])}))
-          print("HISTORICAL_SHAPE_COUNT="+str(count))
-          try:
-              p.dev03_history_lines(raw,50963448594,"a6e8e49695ded49b37844eb4c6d01f93d97f18db")
-          except ValueError as exc:
-              reason=str(exc)
-              print("HISTORICAL_PARSER="+(reason if reason in p.DEV03_RESUME_REASONS else "UNCLASSIFIED"))
-          else:
-              print("HISTORICAL_PARSER=PASS")
+              if m and re.sub(rb"\x1b\[[0-9;]+m",b"",m[3]).strip(b" \t")==known:
+                  count+=1
+          print("ACTUAL_EXACT_CARET_ECHO_COUNT="+str(count))
+          if count!=1:
+              raise SystemExit("OBSERVED_FORMAT_NOT_CONFIRMED")
+          rows=p.dev03_history_lines(raw,50963448594,"a6e8e49695ded49b37844eb4c6d01f93d97f18db")
+          if len(rows)!=6:
+              raise SystemExit("HISTORICAL_MARKER_INVENTORY")
+          print("ACTUAL_HISTORY_PARSER=PASS;MARKERS=6;RECEIPTS=5;ECHO_NOT_PROOF=YES")
           PY

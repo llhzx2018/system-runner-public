@@ -2036,7 +2036,10 @@ def dev03_history_lines(raw, run, control):
     records.sort(key=lambda v:v[0])
     rows, receipts, echo_count = [], [], 0
     for _, body in records:
-        if body == b"echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS":
+        # The log CLI can render ESC as literal caret notation. Accept only
+        # the exact observed setup echo, never as a successful cleanup record.
+        if body in (b"echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS",
+                    b"^[[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS^[[0m"):
             echo_count += 1
             need(echo_count==1 and rows==expected[:-1] and len(receipts)==5, "DEV03_HISTORY_ORDER")
             continue

@@ -544,6 +544,16 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
         self.assertEqual(p.dev03_history_lines(b"\n".join(reversed(raw.splitlines())),70,control),lines)
         decorated=raw.replace(b"Z SHARED_",b"Z \x1b[32mSHARED_").replace(b"PASS\n",b"PASS\x1b[0m\n")
         self.assertEqual(p.dev03_history_lines(decorated,70,control),lines)
+        caret=raw.replace(b"\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",
+                          b"^[[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS^[[0m")
+        self.assertNotEqual(caret,raw)
+        self.assertEqual(p.dev03_history_lines(caret,70,control),lines)
+        for bad_caret in (b"\n".join(caret.splitlines()[:-1]),
+                          caret.replace(b"^[[36;1mecho ",b"^[[36;1mprintf "),
+                          caret.replace(b"PASS^[[0m",b"PASS^[[1m"),
+                          caret+b"\n"+caret.splitlines()[-2]):
+            with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
+                p.dev03_history_lines(bad_caret,70,control)
         for bad in (b"",raw+b"\n"+raw,raw.replace(b"publish\t",b"other\t"),
                     raw.replace(b"STOP=",b"STOP=wrong"),raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
                     raw.replace(b"SHARED_PUBLISHER_STOP=",b"echo SHARED_PUBLISHER_STOP="),
