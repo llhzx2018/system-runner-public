@@ -275,13 +275,16 @@ def validate(body, *, private=False):
                  v.get("step") == "Read-only verify approved Private originals and owning identity"
                  for v in q["proofs"]), "RESUME_VERIFICATION")
     elif set(q) == resume_fields:
-        # DEV02 may finish only the exact existing Owner draft; a fresh issue
-        # remains unable to replace any existing tag or release.
+        # DEV02 and subsequent exact-main APP08 maintenance releases may
+        # finish only a named existing Owner draft; never replace a release.
         dev02_resume = q.get("project") == "DEV02" and pos(q.get("resume_release_id"))
+        app08_resume = (q.get("project") == "APP08" and pos(q.get("resume_release_id"))
+                        and match(r"0\.1\.[1-9][0-9]*", q.get("version"))
+                        and int(q["version"].split(".")[-1]) >= 6)
         app07_resume = (q.get("project") == "APP07" and q.get("version") == "0.1.5"
                         and type(q.get("resume_release_id")) is int
                         and q["resume_release_id"] == 480987570)
-        need(q.get("action") == "resume" and (dev02_resume or app07_resume), "RESUME_SCOPE")
+        need(q.get("action") == "resume" and (dev02_resume or app07_resume or app08_resume), "RESUME_SCOPE")
     else:
         need(q["action"] != "resume", "RESUME_ID_REQUIRED")
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
@@ -316,7 +319,7 @@ def validate(body, *, private=False):
         key = (p["repo"], p["run"], p["job"])
         need(key not in seen, "DUPLICATE_PROOF")
         seen.add(key)
-    if q["project"] == "DEV02" and q["action"] == "resume":
+    if q["project"] in ("DEV02", "APP08") and q["action"] == "resume":
         need(any(x["repo"] == "SYS03" and x["attempt"] == 1 and
                  x["step"] == "Read-only verify approved Private originals and owning identity"
                  for x in q["proofs"]), "RESUME_VERIFICATION")
@@ -1897,7 +1900,8 @@ def checked_release_inventory(api, repo, q, rel, reason):
 def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None):
     direct = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     release_identity(direct, tag, source, True, rid)
-    if request is not None and private_draft_profile(request):
+    if request is not None and (private_draft_profile(request) or
+            (request["project"] == "APP08" and request["action"] == "resume")):
         need(not allow_unlisted, "DRAFT_UNIQUENESS")
         checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS")
         return
@@ -1990,7 +1994,7 @@ def resume_marker(api, q, root, *, write=False):
     draft = rel.get("draft")
     need(type(draft) is bool, "RESUME_RELEASE_STATE")
     release_identity(rel, tag, q["source"], draft, rid)
-    if private_draft_profile(q) or q["project"] in ("APP03", "DEV02", "DEV03"):
+    if private_draft_profile(q) or q["project"] in ("APP03", "DEV02", "DEV03", "APP08"):
         checked_release_inventory(api, repo, q, rel, "RESUME_RELEASE_UNIQUENESS")
     else:
         # Preserve the separately approved legacy APP07 compatibility case.
@@ -2018,6 +2022,10 @@ def resume_marker(api, q, root, *, write=False):
         need(raw == local_file(root, name), "RESUME_EXISTING_ASSET_BYTES")
         ids[name] = aid
     tag_ref = publisher_operation("DRAFT_TAG", get, api, repo, "/git/ref/tags/" + tag, missing=True)
+    if q["project"] == "APP08":
+        # Resume only after independently observing the already-created tag.
+        # A missing/invisible tag is a terminal stop, not creation authority.
+        need(tag_ref is not None, "APP08_RESUME_EXISTING_TAG")
     if tag_ref is not None:
         publisher_operation("DRAFT_TAG", tag_identity, api, repo, tag, q["source"])
     if draft:
@@ -2043,6 +2051,7 @@ def resume_publish(api, q, root):
         return
     tag_ref = get(api, repo, "/git/ref/tags/" + tag, missing=True)
     if tag_ref is None:
+        need(q["project"] != "APP08", "APP08_RESUME_EXISTING_TAG")
         created = publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST",
                       data={"ref": "refs/tags/" + tag, "sha": q["source"]})
         need(created.get("object", {}).get("type") == "commit" and

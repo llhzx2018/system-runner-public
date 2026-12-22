@@ -172,6 +172,14 @@ product or version is admitted by this exception. All ancestry, complete
 tree inventory, live main, original asset, VERSION/Authority, evidence,
 permission and independent issuance authorization checks remain mandatory.
 
+Subsequent APP08 0.1 maintenance releases (patch >= 6) may use the existing
+strict Owner Draft Resume path only with exact-main identity, successful
+prior Publisher verification, an explicit existing Release ID and an already
+visible exact immutable Tag. The same credentials, complete retained originals,
+unique listed Owner Draft, release notes, asset bytes and final readback remain
+mandatory. Missing or mismatched Tag/Draft stops the operation; no new draft,
+replacement Tag, alternate credential, denied-request replay or channel write.
+
 Identity is exact-main by default: original Source/Tree must equal current
 main HEAD/Tree. The separately approved integrated-original mode binds
 Original Source/Tree and Integrated Main Source/Tree independently. Original
