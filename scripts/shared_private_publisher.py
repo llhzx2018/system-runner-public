@@ -484,8 +484,14 @@ def api_denial_receipt(method, path, code, stderr, headers, body=b""):
 class API:
     def call(self, path, method="GET", data=None, missing=False, binary=False):
         args = ["gh", "api", "--hostname", "github.com", path, "-X", method, "--include"]
+        # Job-log downloads return text via a redirect; their API media
+        # type is JSON, unlike release-asset downloads. Keep the byte
+        # response independent of the negotiated REST representation.
+        job_log = (binary and method == "GET" and data is None and
+                   re.fullmatch(r"repos/llhzx2018/[^/]+/actions/jobs/[1-9][0-9]*/logs", path) is not None)
         if binary:
-            args += ["-H", "Accept: application/octet-stream"]
+            args += ["-H", "Accept: application/vnd.github+json" if job_log else
+                     "Accept: application/octet-stream"]
         if data is not None:
             args += ["--input", "-"]
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "GH_TOKEN") if k in os.environ}
@@ -501,6 +507,10 @@ class API:
             if missing and method == "GET" and code == "404":
                 return None
             api_denial_receipt(method, path, code, p.stderr, headers, body)
+            if code == "415" and job_log:
+                # A fixed category is safe even in private-ticket output.
+                # Do not retry, switch transport, or expose raw response data.
+                raise ValueError("API_HTTP_415_JOB_LOG_MEDIA")
             raise ValueError("API_HTTP_" + code)
         return body if binary else load(body)
 
@@ -3166,6 +3176,7 @@ def cli(phase):
         safe |= {"DEV03_RESUME_READ_"+stage+"_"+category
                  for stage in ("OWNING","PROOFS","PRIOR_ISSUE","HISTORY_LOG","HISTORY_PARSE","PRIOR_VERIFY","ORIGINAL","DRAFT")
                  for category in ("API_FRAME","SCHEMA","TIMEOUT","ASSERTION","UNKNOWN") }
+        safe |= {"API_HTTP_415_JOB_LOG_MEDIA"}
         safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED",
                  "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER", "DEV03_HISTORY_RECEIPT",
                  "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
