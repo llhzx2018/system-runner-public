@@ -454,7 +454,7 @@ jobs:
         run: python3 -B -m scripts.p01-reviewed-upgrade-proof read-inputs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         id: candidate
-        if: steps.admit.outputs.remote != 'app02-issued-channel' && steps.admit.outputs.remote != 'app01-v520-channel' && steps.admit.outputs.remote != 'app01-v521-channel' && steps.admit.outputs.remote != 'app08-v015-channel' && steps.admit.outputs.remote != 'app03-v2814-channel' && steps.admit.outputs.remote != 'app03-v2814-live-http'
+        if: steps.admit.outputs.remote != 'app02-issued-channel' && steps.admit.outputs.remote != 'app01-v520-channel' && steps.admit.outputs.remote != 'app01-v521-channel' && steps.admit.outputs.remote != 'app08-v015-channel' && steps.admit.outputs.remote != 'app08-v016-channel' && steps.admit.outputs.remote != 'app08-v016-live' && steps.admit.outputs.remote != 'app03-v2814-channel' && steps.admit.outputs.remote != 'app03-v2814-live-http'
         with:
           repository: llhzx2018/app-start
           ref: ${{ steps.admit.outputs.source }}
@@ -481,7 +481,7 @@ jobs:
           set -Eeuo pipefail
           sudo apt-get install -y -qq php-fpm nginx >/dev/null
       - name: Real historical FULL, exact reviewed updater build and transaction recovery
-        if: steps.admit.outputs.remote != 'app02-issued-channel' && steps.admit.outputs.remote != 'app01-v520-channel' && steps.admit.outputs.remote != 'app01-v521-channel' && steps.admit.outputs.remote != 'app08-v015-channel' && steps.admit.outputs.remote != 'app03-v2814-channel' && steps.admit.outputs.remote != 'app03-v2814-live-http'
+        if: steps.admit.outputs.remote != 'app02-issued-channel' && steps.admit.outputs.remote != 'app01-v520-channel' && steps.admit.outputs.remote != 'app01-v521-channel' && steps.admit.outputs.remote != 'app08-v015-channel' && steps.admit.outputs.remote != 'app08-v016-channel' && steps.admit.outputs.remote != 'app08-v016-live' && steps.admit.outputs.remote != 'app03-v2814-channel' && steps.admit.outputs.remote != 'app03-v2814-live-http'
         id: prove
         run: python3 -B -m scripts.p01-reviewed-upgrade-proof prove
       - name: Encrypt only the exact successfully tested originals
