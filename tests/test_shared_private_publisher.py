@@ -484,17 +484,16 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
         ticket=dict(project="DEV03",action="issue",control=old["control"],private_ticket="8"*32)
         row=dict(id=99,user=owner,author_association="OWNER",created_at="2026-01-01T00:00:00Z",
                  updated_at="2026-01-01T00:00:00Z",body=p.PREFIX+json.dumps(ticket))
-        lines=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
-        lines+=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v for v in ("admit","verify","authority-recheck","recheck")]
-        logs=("\n".join("2026-01-01T00:00:00Z "+v for v in lines)).encode()
+        lines=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v for v in ("admit","verify","authority-recheck","recheck")]
+        lines+=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
+        logs=("\n".join("publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "+v for v in lines)).encode()
         def read(api,repo,path="",**kw):
             if path=="/actions/runs/70": return run
             if path=="/issues/comments/99": return row
             if path.startswith("/compare/"): return dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=old["control"]))
-            if path.endswith("/jobs?per_page=100"): return dict(total_count=1,jobs=[dict(id=71,run_id=70,conclusion="failure",steps=steps)])
-            if path=="/actions/jobs/71/logs": return logs
+            if path.endswith("/jobs?per_page=100"): return dict(total_count=1,jobs=[dict(id=71,run_id=70,name="publish",conclusion="failure",steps=steps)])
             raise AssertionError(path)
-        with patch.object(p,"get",side_effect=read),patch.object(p,"private_request",return_value={"request":old}),patch.object(p,"dev01_prior_verify") as verify:
+        with patch.object(p,"get",side_effect=read),patch.object(p,"dev03_history_log",side_effect=lambda *args:logs),patch.object(p,"private_request",return_value={"request":old}),patch.object(p,"dev01_prior_verify") as verify:
             p.dev03_resume_prior_issue(object(),q)
             verify.assert_called_once_with(unittest.mock.ANY,old,project="DEV03")
             with patch.dict(run,conclusion="success"),self.assertRaisesRegex(ValueError,"DEV03_RESUME_RUN"):
@@ -507,6 +506,34 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
                 p.dev03_resume_prior_issue(object(),q)
 
+
+    def test_exact_history_cli_and_denial(self):
+        with patch.dict(p.os.environ,{"GH_TOKEN":"synthetic","GH_DEBUG":"secret","GH_FORCE_TTY":"yes"},clear=True),patch.object(p.subprocess,"run") as run:
+            run.return_value=p.subprocess.CompletedProcess([],0,b"log",b"")
+            self.assertEqual(p.dev03_history_log(70,71),b"log")
+            self.assertEqual(run.call_args.args[0],["gh","run","view","70","--repo",p.REPO,"--attempt","1","--job","71","--log"])
+            self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"],"synthetic")
+            self.assertNotIn("GH_DEBUG",run.call_args.kwargs["env"])
+            self.assertNotIn("GH_FORCE_TTY",run.call_args.kwargs["env"])
+            for stderr,reason in ((b"HTTP 403: private response", "API_HTTP_403"),(b"unknown failure","DEV03_HISTORY_LOG_UNCLASSIFIED")):
+                run.reset_mock()
+                run.return_value=p.subprocess.CompletedProcess([],1,b"",stderr)
+                with self.assertRaisesRegex(ValueError,"^"+reason+"$"):
+                    p.dev03_history_log(70,71)
+                self.assertEqual(run.call_count,1)
+
+    def test_history_exact_markers_and_order(self):
+        lines=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v for v in ("admit","verify","authority-recheck","recheck")]
+        lines+=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
+        raw=("\n".join("publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "+v for v in lines)).encode()
+        self.assertEqual(p.dev03_history_lines(raw),lines)
+        for bad in (b"",raw+b"\n"+raw,raw.replace(b"publish\t",b"other\t"),
+                    raw.replace(b"UNKNOWN STEP",b"Wrong step"),raw.replace(b"STOP=",b"STOP=wrong"),
+                    raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
+                    raw.replace(b"SHARED_PUBLISHER_STOP=",b"echo SHARED_PUBLISHER_STOP="),
+                    b"\n".join(reversed(raw.splitlines()))):
+            with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
+                p.dev03_history_lines(bad)
 
     def test_resume_readonly_preflight_and_safe_diagnostics(self):
         old=self.request("issue")

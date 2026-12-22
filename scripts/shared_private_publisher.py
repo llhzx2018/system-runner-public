@@ -1958,8 +1958,9 @@ def dev03_resume_read(label, operation, *args, **kwargs):
         reason = str(exc) if isinstance(exc, ValueError) else ""
         if (reason.startswith("DEV03_") and reason in DEV03_RESUME_REASONS
                 or re.fullmatch(r"DEV03_RESUME_READ_(?:OWNING|PROOFS|PRIOR_ISSUE|HISTORY_LOG|HISTORY_PARSE|PRIOR_VERIFY|ORIGINAL|DRAFT)_(?:API_FRAME|SCHEMA|TIMEOUT|ASSERTION|UNKNOWN)",reason)
-                or reason in {"API_HTTP_401", "API_HTTP_403", "API_HTTP_404", "API_HTTP_429",
-                              "API_HTTP_502", "API_HTTP_503", "API_HTTP_504", "API_HTTP_UNKNOWN"}):
+                or reason in {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT",
+                              "DEV03_HISTORY_LOG_UNCLASSIFIED"}
+                or re.fullmatch(r"API_HTTP_(?:[1-5][0-9]{2}|UNKNOWN)",reason)):
             raise ValueError(reason) from None
         category = ("API_FRAME" if reason in ("API_HEADER_FRAME","API_STATUS_LINE") else
                     "SCHEMA" if isinstance(exc,(KeyError,TypeError,AttributeError,IndexError)) else
@@ -1975,6 +1976,57 @@ DEV03_RESUME_REASONS = {
     "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION", "DEV03_CONTROL_ANCESTRY",
     "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB", "DEV03_HOLD_PARENT", "DEV03_HOLD_REF",
     "DEV03_MACHINE_PROOF", "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS"}
+
+
+def dev03_history_log(run, job):
+    # Use the already reviewed SYS03 exact-attempt job-log reader (Pages
+    # independent readback). Select it before the request, not as fallback
+    # after an access denial. Keep the same read credential.
+    need(pos(run) and pos(job), "DEV03_RESUME_JOB")
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "GH_TOKEN") if k in os.environ}
+    env.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", NO_COLOR="1")
+    need(bool(env.get("GH_TOKEN")), "CREDENTIAL_MISSING")
+    result = subprocess.run(["gh", "run", "view", str(run), "--repo", REPO,
+                             "--attempt", "1", "--job", str(job), "--log"],
+                            env=env, capture_output=True, timeout=180)
+    if result.returncode:
+        status, kind = pages.command_failure(result.stderr)
+        if status != "UNKNOWN":
+            raise ValueError("API_HTTP_" + status)
+        raise ValueError("DEV03_HISTORY_LOG_" + kind)
+    return result.stdout
+
+
+def dev03_history_lines(raw):
+    # CLI log view prefixes records with job and step (sometimes UNKNOWN STEP).
+    # No raw log output. Reject marker echoes and malformed proof records.
+    need(type(raw) is bytes and 0 < len(raw) <= 64*1024*1024, "DEV03_RESUME_FAILURE")
+    rows = []
+    prefixes = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
+                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS")
+    for line in raw.splitlines():
+        match_row = re.fullmatch(rb"publish\t([^\t]+)\t"
+                                 rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)", line)
+        if match_row is None:
+            need(not any(marker in line for marker in prefixes), "DEV03_RESUME_FAILURE")
+            continue
+        label, _, body = match_row.groups()
+        if any(marker in body for marker in prefixes):
+            need(any(body.startswith(marker) for marker in prefixes), "DEV03_RESUME_FAILURE")
+            labels = {
+                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=admit": b"Bind fresh exact Owner request and reviewed protected main",
+                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=verify": b"Read-only verify approved Private originals and owning identity",
+                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=authority-recheck": b"Recheck live GOV and owning identity before issuance",
+                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=recheck": b"Recheck live Owner GO and trusted main immediately before write",
+                b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS": b"Existing isolated Publisher for exact approved original bytes",
+                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS": b"Always clean exact run-owned private staging"}
+            need(body in labels and label in (labels[body], b"UNKNOWN STEP"), "DEV03_RESUME_FAILURE")
+            rows.append(body.decode("ascii"))
+    need(rows == ["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase
+                  for phase in ("admit","verify","authority-recheck","recheck")]+
+                 ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"],
+         "DEV03_RESUME_FAILURE")
+    return rows
 
 
 def dev03_resume_prior_issue(api, q):
@@ -2008,7 +2060,8 @@ def dev03_resume_prior_issue(api, q):
     jobs = get(api, REPO, "/actions/runs/" + str(r["run"]) + "/attempts/1/jobs?per_page=100")
     need(jobs.get("total_count") == len(jobs.get("jobs", [])) <= 100, "DEV03_RESUME_JOB")
     found = [j for j in jobs["jobs"] if j.get("id") == r["job"] and j.get("run_id") == r["run"]]
-    need(len(found) == 1 and found[0].get("conclusion") == "failure", "DEV03_RESUME_JOB")
+    need(len(found) == 1 and found[0].get("conclusion") == "failure"
+         and found[0].get("name") == "publish", "DEV03_RESUME_JOB")
     steps = {t["name"]:t.get("conclusion") for t in found[0]["steps"]}
     need(all(steps.get(n) == "success" for n in (
          "Bind fresh exact Owner request and reviewed protected main",
@@ -2019,8 +2072,8 @@ def dev03_resume_prior_issue(api, q):
          and steps.get("Existing isolated Publisher for exact approved original bytes") == "failure"
          and steps.get("Independently re-download all official remote assets read-only") == "skipped",
          "DEV03_RESUME_JOB")
-    raw = dev03_resume_read("HISTORY_LOG", get, api, REPO, "/actions/jobs/" + str(r["job"]) + "/logs", binary=True)
-    lines = dev03_resume_read("HISTORY_PARSE", app06_job_lines, raw)
+    raw = dev03_resume_read("HISTORY_LOG", dev03_history_log, r["run"], r["job"])
+    lines = dev03_resume_read("HISTORY_PARSE", dev03_history_lines, raw)
     need([v for v in lines if v.startswith("SHARED_PUBLISHER_STOP=")] ==
          ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
          and all(lines.count("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase) == 1
@@ -2996,7 +3049,8 @@ def cli(phase):
         safe |= {"DEV03_RESUME_READ_"+stage+"_"+category
                  for stage in ("OWNING","PROOFS","PRIOR_ISSUE","HISTORY_LOG","HISTORY_PARSE","PRIOR_VERIFY","ORIGINAL","DRAFT")
                  for category in ("API_FRAME","SCHEMA","TIMEOUT","ASSERTION","UNKNOWN") }
-        raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
+        safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED"}
+        raise ValueError(reason if reason in safe or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
 
