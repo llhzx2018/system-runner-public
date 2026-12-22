@@ -467,7 +467,7 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
                           reason="DRAFT_UNIQUENESS" if issue else "COMPLETED",run=str(run))).encode())
         lines.extend([b"\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",
                       b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"])
-        return b"\n".join(prefix+b"2026-01-01T00:00:00Z "+v for v in lines)
+        return b"\n".join(prefix+b"2026-01-01T00:00:00."+("%07d"%i).encode()+b"Z "+v for i,v in enumerate(lines))
 
     def test_resume_private_schema_and_prior_issue_binding(self):
         old=self.request("issue")
@@ -541,10 +541,13 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
         lines+=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
         for prefix in (b"",b"publish\tUNKNOWN STEP\t",b"publish\tRead-only verify approved Private originals and owning identity\t"):
             self.assertEqual(p.dev03_history_lines(self.history_fixture(70,control,prefix),70,control),lines)
+        self.assertEqual(p.dev03_history_lines(b"\n".join(reversed(raw.splitlines())),70,control),lines)
+        decorated=raw.replace(b"Z SHARED_",b"Z \x1b[32mSHARED_").replace(b"PASS\n",b"PASS\x1b[0m\n")
+        self.assertEqual(p.dev03_history_lines(decorated,70,control),lines)
         for bad in (b"",raw+b"\n"+raw,raw.replace(b"publish\t",b"other\t"),
                     raw.replace(b"STOP=",b"STOP=wrong"),raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
                     raw.replace(b"SHARED_PUBLISHER_STOP=",b"echo SHARED_PUBLISHER_STOP="),
-                    b"\n".join(reversed(raw.splitlines())),b"\n".join(raw.splitlines()[:-1]),
+                    b"\n".join(raw.splitlines()[:-1]),
                     raw.replace(b'"run": "70"',b'"run": "71"'),
                     raw.replace(control.encode(),b"b"*40),raw.replace(b'"outcome": "FAIL"',b'"outcome": "PASS"')):
             with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
