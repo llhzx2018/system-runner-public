@@ -455,6 +455,20 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             p.validate(p.PREFIX+json.dumps(q),private=True)
 
 
+    def history_fixture(self, run, control, prefix=b"publish\tUNKNOWN STEP\t"):
+        phases=("admit","verify","authority-recheck","recheck","issue")
+        lines=[]
+        for phase in phases:
+            issue=phase=="issue"
+            lines.append(b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS" if issue else
+                         ("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase).encode())
+            lines.append(b"VF_PHASE_RECEIPT="+json.dumps(dict(control=control,identity={},lane="shared-publisher",
+                          outcome="FAIL" if issue else "PASS",phase=phase,
+                          reason="DRAFT_UNIQUENESS" if issue else "COMPLETED",run=str(run))).encode())
+        lines.extend([b"\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",
+                      b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"])
+        return b"\n".join(prefix+b"2026-01-01T00:00:00Z "+v for v in lines)
+
     def test_resume_private_schema_and_prior_issue_binding(self):
         old=self.request("issue")
         q=dict(old,action="resume",control="0"*40,resume_release_id=51,
@@ -484,9 +498,7 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
         ticket=dict(project="DEV03",action="issue",control=old["control"],private_ticket="8"*32)
         row=dict(id=99,user=owner,author_association="OWNER",created_at="2026-01-01T00:00:00Z",
                  updated_at="2026-01-01T00:00:00Z",body=p.PREFIX+json.dumps(ticket))
-        lines=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v for v in ("admit","verify","authority-recheck","recheck")]
-        lines+=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
-        logs=("\n".join("publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "+v for v in lines)).encode()
+        logs=self.history_fixture(70,old["control"])
         def read(api,repo,path="",**kw):
             if path=="/actions/runs/70": return run
             if path=="/issues/comments/99": return row
@@ -503,7 +515,7 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             with patch.dict(steps[-2],conclusion="success"),self.assertRaisesRegex(ValueError,"DEV03_RESUME_JOB"):
                 p.dev03_resume_prior_issue(object(),q)
             logs=logs.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403")
-            with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
+            with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_MARKER"):
                 p.dev03_resume_prior_issue(object(),q)
 
 
@@ -523,24 +535,20 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
                 self.assertEqual(run.call_count,1)
 
     def test_history_exact_markers_and_order(self):
+        control="a"*40
+        raw=self.history_fixture(70,control)
         lines=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v for v in ("admit","verify","authority-recheck","recheck")]
         lines+=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
-        raw=("\n".join("publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "+v for v in lines)).encode()
-        self.assertEqual(p.dev03_history_lines(raw),lines)
-        prefix=b"publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "
-        setup=b"\n".join(prefix+v for v in (b"##[group]Run set -Eeuo pipefail",
-              b"\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",b"##[endgroup]"))
-        with_setup=b"\n".join(raw.splitlines()[:-1]+[setup,raw.splitlines()[-1]])
-        self.assertEqual(p.dev03_history_lines(with_setup),lines)
-        with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
-            p.dev03_history_lines(b"\n".join(with_setup.splitlines()[:-1]))
+        for prefix in (b"",b"publish\tUNKNOWN STEP\t",b"publish\tRead-only verify approved Private originals and owning identity\t"):
+            self.assertEqual(p.dev03_history_lines(self.history_fixture(70,control,prefix),70,control),lines)
         for bad in (b"",raw+b"\n"+raw,raw.replace(b"publish\t",b"other\t"),
-                    raw.replace(b"UNKNOWN STEP",b"Wrong step"),raw.replace(b"STOP=",b"STOP=wrong"),
-                    raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
+                    raw.replace(b"STOP=",b"STOP=wrong"),raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
                     raw.replace(b"SHARED_PUBLISHER_STOP=",b"echo SHARED_PUBLISHER_STOP="),
-                    b"\n".join(reversed(raw.splitlines()))):
-            with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
-                p.dev03_history_lines(bad)
+                    b"\n".join(reversed(raw.splitlines())),b"\n".join(raw.splitlines()[:-1]),
+                    raw.replace(b'"run": "70"',b'"run": "71"'),
+                    raw.replace(control.encode(),b"b"*40),raw.replace(b'"outcome": "FAIL"',b'"outcome": "PASS"')):
+            with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
+                p.dev03_history_lines(bad,70,control)
 
     def test_resume_readonly_preflight_and_safe_diagnostics(self):
         old=self.request("issue")

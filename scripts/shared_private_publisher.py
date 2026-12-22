@@ -1972,7 +1972,9 @@ def dev03_resume_read(label, operation, *args, **kwargs):
 DEV03_RESUME_REASONS = {
     "DEV03_RESUME_FIELDS", "DEV03_RESUME_RUN", "DEV03_RESUME_OWNER",
     "DEV03_RESUME_IDENTITY", "DEV03_RESUME_CONTROL", "DEV03_RESUME_JOB",
-    "DEV03_RESUME_FAILURE", "DEV03_OWNING_PROOFS", "DEV03_VERIFICATION",
+    "DEV03_RESUME_FAILURE", "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER",
+    "DEV03_HISTORY_RECEIPT", "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE",
+    "DEV03_OWNING_PROOFS", "DEV03_VERIFICATION",
     "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION", "DEV03_CONTROL_ANCESTRY",
     "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB", "DEV03_HOLD_PARENT", "DEV03_HOLD_REF",
     "DEV03_MACHINE_PROOF", "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS"}
@@ -1997,48 +1999,58 @@ def dev03_history_log(run, job):
     return result.stdout
 
 
-def dev03_history_lines(raw):
-    # CLI log view prefixes records with job and step (sometimes UNKNOWN STEP).
-    # No raw log output. Reject marker echoes and malformed proof records.
-    need(type(raw) is bytes and 0 < len(raw) <= 64*1024*1024, "DEV03_RESUME_FAILURE")
-    rows = []
-    cleanup_setup = False
-    prefixes = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
-                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS")
+def dev03_history_lines(raw, run, control):
+    # Bind actual timestamped output to the exact selected job and its
+    # machine receipts. CLI presentation labels can be wrong (see the
+    # existing independent Pages readback); they are not proof of a step.
+    need(type(raw) is bytes and 0 < len(raw) <= 64*1024*1024, "DEV03_HISTORY_FORMAT")
+    phases = ("admit", "verify", "authority-recheck", "recheck", "issue")
+    expected = [("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase).encode()
+                for phase in phases[:-1]]
+    expected += [b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS", b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
+    markers = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
+               b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS", b"VF_PHASE_RECEIPT=")
+    rows, receipts, stamps = [], [], []
+    layout = None
     for line in raw.splitlines():
-        match_row = re.fullmatch(rb"publish\t([^\t]+)\t"
+        if not any(marker in line for marker in markers):
+            continue
+        match_row = re.fullmatch(rb"(?:(publish)\t[^\t]+\t)?"
                                  rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)", line)
-        if match_row is None:
-            need(not any(marker in line for marker in prefixes), "DEV03_RESUME_FAILURE")
+        need(match_row is not None, "DEV03_HISTORY_FORMAT")
+        prefix, stamp, body = match_row.groups()
+        kind = bool(prefix)
+        need(layout is None or layout == kind, "DEV03_HISTORY_FORMAT")
+        layout = kind
+        # Observed workflow setup echo: never count it as cleanup proof.
+        if re.fullmatch(rb"(?:\x1b\[[0-9;]+m)*echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS(?:\x1b\[[0-9;]+m)*", body):
+            need(rows == expected[:-1] and len(receipts) == 5, "DEV03_HISTORY_ORDER")
             continue
-        label, _, body = match_row.groups()
-        if body.startswith(b"##[group]"):
-            cleanup_setup = (body == b"##[group]Run set -Eeuo pipefail" and
-                             rows[-1:] == ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"] and
-                             label in (b"Always clean exact run-owned private staging", b"UNKNOWN STEP"))
-        elif body == b"##[endgroup]":
-            cleanup_setup = False
-        # The actual workflow's cleanup script prints this command in the
-        # setup group. It is never a proof; require the separate stdout marker.
-        if cleanup_setup and re.fullmatch(rb"(?:\x1b\[36;1m)?echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS(?:\x1b\[0m)?", body):
-            continue
-        if any(marker in body for marker in prefixes):
-            need(not cleanup_setup, "DEV03_RESUME_FAILURE")
-            need(any(body.startswith(marker) for marker in prefixes), "DEV03_RESUME_FAILURE")
-            labels = {
-                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=admit": b"Bind fresh exact Owner request and reviewed protected main",
-                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=verify": b"Read-only verify approved Private originals and owning identity",
-                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=authority-recheck": b"Recheck live GOV and owning identity before issuance",
-                b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=recheck": b"Recheck live Owner GO and trusted main immediately before write",
-                b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS": b"Existing isolated Publisher for exact approved original bytes",
-                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS": b"Always clean exact run-owned private staging"}
-            need(body in labels and label in (labels[body], b"UNKNOWN STEP"), "DEV03_RESUME_FAILURE")
-            rows.append(body.decode("ascii"))
-    need(rows == ["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase
-                  for phase in ("admit","verify","authority-recheck","recheck")]+
-                 ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"],
-         "DEV03_RESUME_FAILURE")
-    return rows
+        try:
+            ts = dt.datetime.fromisoformat(stamp.decode("ascii").replace("Z","+00:00"))
+        except (ValueError, UnicodeError):
+            raise ValueError("DEV03_HISTORY_FORMAT") from None
+        need(not stamps or stamps[-1] <= ts, "DEV03_HISTORY_ORDER")
+        stamps.append(ts)
+        if body.startswith(b"VF_PHASE_RECEIPT="):
+            need(len(receipts) < len(phases) and len(rows) == len(receipts)+1,
+                 "DEV03_HISTORY_ORDER")
+            phase = phases[len(receipts)]
+            try:
+                receipt = load(body[len(b"VF_PHASE_RECEIPT="):])
+            except (ValueError, UnicodeError, TypeError):
+                raise ValueError("DEV03_HISTORY_RECEIPT") from None
+            need(receipt == {"control":control, "identity":{}, "lane":"shared-publisher",
+                             "outcome":"FAIL" if phase=="issue" else "PASS", "phase":phase,
+                             "reason":"DRAFT_UNIQUENESS" if phase=="issue" else "COMPLETED",
+                             "run":str(run)}, "DEV03_HISTORY_RECEIPT")
+            receipts.append(phase)
+        else:
+            need(len(rows) < len(expected) and body == expected[len(rows)]
+                 and len(rows) == len(receipts), "DEV03_HISTORY_MARKER")
+            rows.append(body)
+    need(rows == expected and receipts == list(phases), "DEV03_HISTORY_INCOMPLETE")
+    return [v.decode("ascii") for v in rows]
 
 
 def dev03_resume_prior_issue(api, q):
@@ -2085,7 +2097,7 @@ def dev03_resume_prior_issue(api, q):
          and steps.get("Independently re-download all official remote assets read-only") == "skipped",
          "DEV03_RESUME_JOB")
     raw = dev03_resume_read("HISTORY_LOG", dev03_history_log, r["run"], r["job"])
-    lines = dev03_resume_read("HISTORY_PARSE", dev03_history_lines, raw)
+    lines = dev03_resume_read("HISTORY_PARSE", dev03_history_lines, raw, r["run"], r["head"])
     need([v for v in lines if v.startswith("SHARED_PUBLISHER_STOP=")] ==
          ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
          and all(lines.count("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase) == 1
@@ -3061,7 +3073,9 @@ def cli(phase):
         safe |= {"DEV03_RESUME_READ_"+stage+"_"+category
                  for stage in ("OWNING","PROOFS","PRIOR_ISSUE","HISTORY_LOG","HISTORY_PARSE","PRIOR_VERIFY","ORIGINAL","DRAFT")
                  for category in ("API_FRAME","SCHEMA","TIMEOUT","ASSERTION","UNKNOWN") }
-        safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED"}
+        safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED",
+                 "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER", "DEV03_HISTORY_RECEIPT",
+                 "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE"}
         raise ValueError(reason if reason in safe or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
