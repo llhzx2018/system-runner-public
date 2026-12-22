@@ -420,6 +420,101 @@ class IntegrationAPI:
         raise AssertionError(path)
 
 
+
+
+class Dev03PrivateIntegrationTests(unittest.TestCase):
+    def request(self, action="verify"):
+        q = req("DEV03","1.2.3")
+        q.update(action=action, integrated_source="2"*40, integrated_tree="3"*40)
+        q["proofs"] = [
+            dict(repo="OWNING",run=10,job=11,attempt=1,head="7"*40,step=p.DEV03_PRODUCT_STEP),
+            dict(repo="OWNING",run=20,job=21,attempt=1,head="8"*40,step=p.DEV03_RETAIN_STEP)]
+        if action=="issue":
+            q["proofs"].append(dict(repo="SYS03",run=30,job=31,attempt=1,head=q["control"],
+                step="Read-only verify approved Private originals and owning identity"))
+        return q
+
+    def test_ticket_and_proofs_fail_closed(self):
+        for action in ("verify","issue"):
+            q=self.request(action)
+            body=p.PREFIX+json.dumps(q)
+            self.assertEqual(p.validate(body,private=True),q)
+            with self.assertRaisesRegex(ValueError,"DEV03_PRIVATE_REQUIRED"):
+                p.public_input(body)
+            ticket=dict(project="DEV03",action=action,control=q["control"],private_ticket="9"*32)
+            self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
+            for bad in (dict(action="resume"),dict(source=q["source"]),dict(private_ticket="x")):
+                with self.assertRaises(ValueError):
+                    p.public_input(p.PREFIX+json.dumps({**ticket,**bad}))
+            for bad in (dict(run=10),dict(attempt=2),dict(step="other"),dict(job=11)):
+                with patch.dict(q["proofs"][1],bad),self.assertRaises(ValueError):
+                    p.validate(p.PREFIX+json.dumps(q),private=True)
+        q=self.request("issue")
+        q["proofs"].pop()
+        with self.assertRaisesRegex(ValueError,"DEV03_VERIFICATION"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+
+    def test_product_parent_and_only_reviewed_parent_workflow(self):
+        q=self.request()
+        repo=p.profile("DEV03")[0]
+        parent="8"*40
+        prior_tree="9"*40
+        class API(IntegrationAPI):
+            def __init__(self,q):
+                super().__init__(q)
+                self.before.append(dict(path=p.DEV03_WORKFLOW,sha="6"*40,type="blob",mode="100644",size=100))
+                self.after=copy.deepcopy(self.before)
+                self.after[-1]["sha"]="7"*40
+                self.parent_rows=copy.deepcopy(self.after)
+                self.parents=[dict(sha=parent),dict(sha=q["source"])]
+            def call(self,path,**kw):
+                if path.endswith("/git/commits/"+parent):
+                    return dict(sha=parent,tree=dict(sha=prior_tree))
+                if path.endswith("/compare/"+"7"*40+"..."+parent):
+                    return dict(status="ahead",behind_by=0,merge_base_commit=dict(sha="7"*40))
+                if path.endswith("/git/trees/"+prior_tree+"?recursive=1"):
+                    return dict(sha=prior_tree,truncated=False,tree=self.parent_rows)
+                row=super().call(path,**kw)
+                if path.endswith("/git/commits/"+q["integrated_source"]):
+                    row["parents"]=self.parents
+                return row
+        with patch.object(p,"text_at",return_value=("1.2.2",H)):
+            p.main_identity(API(q),repo,q)
+            for field,value in (("status","diverged"),("truncated",True),("main","0"*40),
+                                ("parents",[dict(sha="1"*40),dict(sha=q["source"])])):
+                api=API(q)
+                setattr(api,field,value)
+                with self.subTest(field=field),self.assertRaises(ValueError):
+                    p.main_identity(api,repo,q)
+            for index in (0,2,3):
+                api=API(q)
+                api.after[index]["sha"]="0"*40
+                with self.assertRaisesRegex(ValueError,"DEV03_CONTROL_DIFF"):
+                    p.main_identity(api,repo,q)
+            api=API(q);api.parent_rows[-1]["sha"]="0"*40
+            with self.assertRaisesRegex(ValueError,"DEV03_CONTROL_BLOB"):
+                p.main_identity(api,repo,q)
+            api=API(q);api.after[-1]["mode"]="100755"
+            with self.assertRaisesRegex(ValueError,"DEV03_CONTROL_BLOB"):
+                p.main_identity(api,repo,q)
+        with patch.object(p,"text_at",return_value=(q["version"],H)),self.assertRaisesRegex(ValueError,"DEV03_PREVIOUS_VERSION"):
+            p.main_identity(API(q),repo,q)
+
+    def test_original_provenance_and_sums(self):
+        q=self.request()
+        specs=p.assets(q)
+        receipt=dict(source_sha=q["source"],tree_sha=q["tree"],version=q["version"],
+                     assets=[dict(filename=n,bytes=a["bytes"],sha256=a["sha256"])
+                             for n,a in specs.items() if n.endswith(".zip")])
+        sums=("\n".join(a["sha256"]+"  "+n for n,a in specs.items() if n!="SHA256SUMS")+"\n").encode()
+        p.dev03_originals(q,receipt,sums)
+        for field in ("source_sha","tree_sha","version","assets"):
+            with patch.dict(receipt,{field:None}),self.assertRaises(ValueError):
+                p.dev03_originals(q,receipt,sums)
+        with self.assertRaises(ValueError):
+            p.dev03_originals(q,receipt,sums+b"extra\n")
+
+
 class IntegratedIdentityTests(unittest.TestCase):
     def dual(self):
         q = req("APP01")
