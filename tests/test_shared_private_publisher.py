@@ -443,7 +443,7 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
                 p.public_input(body)
             ticket=dict(project="DEV03",action=action,control=q["control"],private_ticket="9"*32)
             self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
-            for bad in (dict(action="resume"),dict(source=q["source"]),dict(private_ticket="x")):
+            for bad in (dict(action="delete"),dict(source=q["source"]),dict(private_ticket="x")):
                 with self.assertRaises(ValueError):
                     p.public_input(p.PREFIX+json.dumps({**ticket,**bad}))
             for bad in (dict(run=10),dict(attempt=2),dict(step="other"),dict(job=11)):
@@ -453,6 +453,76 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
         q["proofs"].pop()
         with self.assertRaisesRegex(ValueError,"DEV03_VERIFICATION"):
             p.validate(p.PREFIX+json.dumps(q),private=True)
+
+
+    def test_resume_private_schema_and_prior_issue_binding(self):
+        old=self.request("issue")
+        q=dict(old,action="resume",control="0"*40,resume_release_id=51,
+               resume_issue=dict(run=70,job=71,head=old["control"]))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with self.assertRaises(ValueError):
+            p.public_input(p.PREFIX+json.dumps(q))
+        ticket=dict(project="DEV03",action="resume",control=q["control"],private_ticket="9"*32)
+        self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
+        for change in (dict(resume_release_id=0),dict(resume_issue={"run":70}),
+                       dict(resume_issue=dict(run=70,job=71,head=q["control"]))):
+            with self.assertRaises(ValueError):
+                p.validate(p.PREFIX+json.dumps({**q,**change}),private=True)
+        owner=dict(id=p.OID,login=p.OWNER)
+        steps=[dict(name=n,conclusion="success") for n in (
+            "Bind fresh exact Owner request and reviewed protected main",
+            "Read-only verify approved Private originals and owning identity",
+            "Recheck live GOV and owning identity before issuance",
+            "Recheck live Owner GO and trusted main immediately before write",
+            "Always clean exact run-owned private staging")]
+        steps.extend([dict(name="Existing isolated Publisher for exact approved original bytes",conclusion="failure"),
+                      dict(name="Independently re-download all official remote assets read-only",conclusion="skipped")])
+        run=dict(id=70,repository=dict(id=p.RID),head_sha=old["control"],head_branch="main",
+                 path=".github/workflows/"+p.WORKFLOW,event="issue_comment",run_attempt=1,
+                 status="completed",conclusion="failure",actor=owner,triggering_actor=owner,
+                 display_title="VF Shared Publisher comment-99")
+        ticket=dict(project="DEV03",action="issue",control=old["control"],private_ticket="8"*32)
+        row=dict(id=99,user=owner,author_association="OWNER",created_at="2026-01-01T00:00:00Z",
+                 updated_at="2026-01-01T00:00:00Z",body=p.PREFIX+json.dumps(ticket))
+        lines=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
+        lines+=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+v for v in ("admit","verify","authority-recheck","recheck")]
+        logs=("\n".join("2026-01-01T00:00:00Z "+v for v in lines)).encode()
+        def read(api,repo,path="",**kw):
+            if path=="/actions/runs/70": return run
+            if path=="/issues/comments/99": return row
+            if path.startswith("/compare/"): return dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=old["control"]))
+            if path.endswith("/jobs?per_page=100"): return dict(total_count=1,jobs=[dict(id=71,run_id=70,conclusion="failure",steps=steps)])
+            if path=="/actions/jobs/71/logs": return logs
+            raise AssertionError(path)
+        with patch.object(p,"get",side_effect=read),patch.object(p,"private_request",return_value={"request":old}),patch.object(p,"dev01_prior_verify") as verify:
+            p.dev03_resume_prior_issue(object(),q)
+            verify.assert_called_once_with(unittest.mock.ANY,old,project="DEV03")
+            with patch.dict(run,conclusion="success"),self.assertRaisesRegex(ValueError,"DEV03_RESUME_RUN"):
+                p.dev03_resume_prior_issue(object(),q)
+            with patch.dict(old,hold="0"*40),self.assertRaisesRegex(ValueError,"DEV03_RESUME_IDENTITY"):
+                p.dev03_resume_prior_issue(object(),q)
+            with patch.dict(steps[-2],conclusion="success"),self.assertRaisesRegex(ValueError,"DEV03_RESUME_JOB"):
+                p.dev03_resume_prior_issue(object(),q)
+            logs=logs.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403")
+            with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
+                p.dev03_resume_prior_issue(object(),q)
+
+    def test_resume_requires_visible_unique_owner_draft(self):
+        q=self.request("issue")
+        q.update(action="resume",resume_release_id=51)
+        draft=dict(id=51,tag_name="v"+q["version"],target_commitish=q["source"],draft=True,
+                   prerelease=False,author=dict(id=p.OID,login=p.OWNER),name="DEV03 v"+q["version"],
+                   body=p.release_notes(q),assets=[])
+        def read(api,repo,path="",**kw):
+            if path.startswith("/releases/"): return draft
+            if path.startswith("/git/ref/tags/"): return None
+            raise AssertionError(path)
+        with patch.object(p,"staged"),patch.object(p,"scope",return_value=p.profile("DEV03")[0]),patch.object(p,"main_identity"),patch.object(p,"commit_tree"),patch.object(p,"get",side_effect=read),patch.object(p,"release_inventory",return_value=[copy.deepcopy(draft)]) as inv:
+            self.assertTrue(p.resume_marker(object(),q,Path("."))["draft"])
+            for bad in ([],[draft,draft],[dict(draft,id=52)],[dict(draft,author={})],[dict(draft,body="wrong")]):
+                inv.return_value=bad
+                with self.assertRaises(ValueError):
+                    p.resume_marker(object(),q,Path("."))
 
     def test_product_parent_and_only_reviewed_parent_workflow(self):
         q=self.request()
