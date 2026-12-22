@@ -1905,6 +1905,77 @@ class Dev01ReviewedControlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.main_identity(api, p.profile("DEV01")[0], q)
 
+    def test_shared_dev01_draft_history_and_schema(self):
+        q, _, _, _ = self.separate_retention_fixture()
+        old_control = q["control"]
+        q["action"] = "issue"
+        q["proofs"].append(dict(repo="SYS03", run=70, job=71, head=old_control, attempt=1,
+            step="Read-only verify approved Private originals and owning identity"))
+        old = copy.deepcopy(q)
+        q.update(action="resume", control="0"*40, resume_release_id=812,
+                 resume_issue=dict(run=80, job=81, head=old_control))
+        self.assertEqual(p.validate(p.PREFIX + json.dumps(q), private=True), q)
+        with self.assertRaises(ValueError):
+            p.public_input(p.PREFIX + json.dumps(q))
+        ticket = dict(project="DEV01", action="resume", control=q["control"], private_ticket="9"*32)
+        self.assertEqual(p.public_input(p.PREFIX + json.dumps(ticket)), ticket)
+        for bad in (dict(resume_release_id=0), dict(resume_issue=dict(run=80, job=81, head=q["control"]))):
+            with self.assertRaises(ValueError):
+                p.validate(p.PREFIX + json.dumps({**q, **bad}), private=True)
+        with patch.dict(q["proofs"][-1], head=q["control"]), self.assertRaises(ValueError):
+            p.validate(p.PREFIX + json.dumps(q), private=True)
+        owner = dict(id=p.OID, login=p.OWNER)
+        steps = [dict(name=n, conclusion="success") for n in (
+            "Bind fresh exact Owner request and reviewed protected main",
+            "Read-only verify approved Private originals and owning identity",
+            "Recheck live GOV and owning identity before issuance",
+            "Recheck live Owner GO and trusted main immediately before write",
+            "Always clean exact run-owned private staging")]
+        steps.extend([dict(name="Existing isolated Publisher for exact approved original bytes", conclusion="failure"),
+                      dict(name="Independently re-download all official remote assets read-only", conclusion="skipped")])
+        run = dict(id=80, repository=dict(id=p.RID), head_sha=old_control, head_branch="main",
+                   path=".github/workflows/"+p.WORKFLOW, event="issue_comment", run_attempt=1,
+                   status="completed", conclusion="failure", actor=owner, triggering_actor=owner,
+                   display_title="VF Shared Publisher comment-99")
+        row = dict(id=99, user=owner, author_association="OWNER", created_at="2026-01-01T00:00:00Z",
+                   updated_at="2026-01-01T00:00:00Z", body=p.PREFIX+json.dumps(
+                       dict(ticket, action="issue", control=old_control)))
+        logs = Dev03PrivateIntegrationTests.history_fixture(self, 80, old_control)
+        def read(api, repo, path="", **kw):
+            if path == "/actions/runs/80": return run
+            if path == "/issues/comments/99": return row
+            if path.startswith("/compare/"): return dict(status="ahead", behind_by=0, merge_base_commit=dict(sha=old_control))
+            if path.endswith("/jobs?per_page=100"): return dict(total_count=1, jobs=[
+                dict(id=81, run_id=80, name="publish", conclusion="failure", steps=steps)])
+            raise AssertionError(path)
+        with patch.object(p,"get",side_effect=read), patch.object(p,"dev03_history_log",side_effect=lambda *args:logs), \
+             patch.object(p,"private_request",return_value={"request":old}), patch.object(p,"dev01_prior_verify") as verify:
+            p.private_resume_prior_issue(object(), q)
+            verify.assert_called_once_with(unittest.mock.ANY, old, project="DEV01")
+            with patch.dict(old, hold="f"*40), self.assertRaisesRegex(ValueError,"DEV03_RESUME_IDENTITY"):
+                p.private_resume_prior_issue(object(),q)
+            logs = logs.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403")
+            with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
+                p.private_resume_prior_issue(object(),q)
+
+    def test_shared_strict_draft_inventory_for_both_profiles(self):
+        q, _, _, _ = self.separate_retention_fixture()
+        other = Dev03PrivateIntegrationTests.request(self, "issue")
+        for request in (q, other):
+            tag = "v" + request["version"]
+            repo = p.profile(request["project"])[0]
+            draft = dict(id=812, tag_name=tag, target_commitish=request["source"], draft=True, prerelease=False,
+                         author=dict(id=p.OID,login=p.OWNER), name=request["project"]+" "+tag,
+                         body=p.release_notes(request), assets=[])
+            with patch.object(p,"get",return_value=draft), patch.object(p,"release_inventory",return_value=[copy.deepcopy(draft)]) as inv:
+                p.sole_draft(object(),repo,tag,812,request["source"],request=request)
+                for rows in ([], [draft,draft], [dict(draft,id=813)], [dict(draft,author={})], [dict(draft,body="wrong")]):
+                    inv.return_value = rows
+                    with self.assertRaises(ValueError):
+                        p.sole_draft(object(),repo,tag,812,request["source"],request=request)
+                with self.assertRaises(ValueError):
+                    p.sole_draft(object(),repo,tag,812,request["source"],allow_unlisted=True,request=request)
+
     def test_separate_dev01_retention_rejects_unproved_recovery(self):
         for case in ("duplicate_run", "duplicate_job", "wrong_history", "package_run_success", "failed_retain_success",
                      "package_skipped", "readback_failed", "readback_package_ran", "missing_failed_push", "dry_run_missing",

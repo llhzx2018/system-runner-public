@@ -199,6 +199,16 @@ DEV03_PRODUCT_STEP = "Exact source, package, isolated WordPress install and brow
 DEV03_RETAIN_STEP = "Retain exact DEV03 originals and separate private visual evidence"
 
 
+def private_draft_profile(q):
+    # Reuse existing admitted release profiles, not a per-version Draft ID.
+    # Other profiles retain their existing independently reviewed routes.
+    return dev01_split_recovery(q) or dev03_dual(q)
+
+
+def private_draft_recovery(q):
+    return private_draft_profile(q) and "resume_issue" in q
+
+
 def dev03_proofs(q):
     owning = [v for v in q["proofs"] if v["repo"] == "OWNING"]
     need(len(owning) == 2 and {v["step"] for v in owning} ==
@@ -249,16 +259,18 @@ def validate(body, *, private=False):
                       (set(q) == dual_fields | {"resume_release_id"} and app03_adjacent_merge(q)))
                       and q.get("project") == "APP03" and q.get("action") == "resume"
                       and pos(q.get("resume_release_id")))
-    dev03_resume = (private and set(q) == dual_fields | {"resume_release_id", "resume_issue"}
-                    and q.get("project") == "DEV03" and q.get("action") in ("verify", "resume")
-                    and pos(q.get("resume_release_id")))
-    if dev03_resume:
+    history_fields = (reviewed_fields if dev01_split_recovery(q) else dual_fields)
+    history_resume = (private and private_draft_profile(q)
+                      and set(q) == history_fields | {"resume_release_id", "resume_issue"}
+                      and q.get("action") in ("verify", "resume")
+                      and pos(q.get("resume_release_id")))
+    if history_resume:
         r = q["resume_issue"]
         need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
              and pos(r["run"]) and pos(r["job"]) and match(HEX, r["head"])
              and r["head"] != q["control"], "DEV03_RESUME_FIELDS")
-    need(private_resume or dev03_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
-    if private_resume or dev03_resume:
+    need(private_resume or history_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
+    if private_resume or history_resume:
         need(any(isinstance(v, dict) and v.get("repo") == "SYS03" and v.get("attempt") == 1 and
                  v.get("step") == "Read-only verify approved Private originals and owning identity"
                  for v in q["proofs"]), "RESUME_VERIFICATION")
@@ -273,7 +285,7 @@ def validate(body, *, private=False):
     else:
         need(q["action"] != "resume", "RESUME_ID_REQUIRED")
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
-    if private_resume or dev03_resume or set(q) in (dual_fields, reviewed_fields):
+    if private_resume or history_resume or set(q) in (dual_fields, reviewed_fields):
         need(all(match(HEX, q[k]) for k in ("integrated_source", "integrated_tree")) and
              (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]),
              "INTEGRATED_IDENTITY")
@@ -314,7 +326,9 @@ def validate(body, *, private=False):
             need(private, "DEV01_RECOVERY_PRIVATE_REQUIRED")
             refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
                   p["step"]=="Read-only verify approved Private originals and owning identity"]
-            need((q["action"]=="verify" and not refs) or (q["action"]=="issue" and len(refs)==1),
+            need((q["action"]=="verify" and not history_resume and not refs)
+                 or ((q["action"]=="issue" or history_resume) and len(refs)==1
+                     and refs[0]["head"]==(q["resume_issue"]["head"] if history_resume else q["control"])),
                  "DEV01_RECOVERY_VERIFY_REQUIRED")
     if dev03_dual(q):
         need(private, "DEV03_PRIVATE_REQUIRED")
@@ -359,7 +373,8 @@ def dev01_reviewed_control_request(q):
     fields = {"pr", "source", "tree", "merge", "run", "job"}
     if dev01_split_recovery(q): fields.add("original")
     if dev01_separate_retention(q): fields.add("retention_recovery")
-    need(q.get("project") == "DEV01" and q.get("action") in ("verify", "issue")
+    need(q.get("project") == "DEV01" and (q.get("action") in ("verify", "issue")
+         or (q.get("action") == "resume" and private_draft_recovery(q)))
          and q.get("source") == DEV01_V085_SOURCE and q.get("tree") == DEV01_V085_TREE
          and q.get("version") == "0.8.5"
          and isinstance(r, dict) and set(r) == fields
@@ -1708,8 +1723,8 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ((ticket["project"] in ("APP03", "DEV03") and ticket["action"] in ("verify", "issue", "resume")) or
-          (ticket["project"] == "DEV01" and ticket["action"] in ("verify", "issue"))) and
+         ticket["project"] in ("APP03", "DEV01", "DEV03")
+         and ticket["action"] in ("verify", "issue", "resume") and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -1832,9 +1847,32 @@ def absent(api, repo, tag):
     need(not release_inventory(api, repo, tag), "EXISTING_RELEASE_OR_DRAFT")
 
 
-def sole_draft(api, repo, tag, rid, source, allow_unlisted=False):
+def checked_release_inventory(api, repo, q, rel, reason):
+    # A direct ID alone cannot prove unique ownership. Keep the complete
+    # paginated inventory gate, exact author, body, source and draft state.
+    tag = "v" + q["version"]
+    rid = rel["id"]
+    need(owner(rel.get("author", {})), reason)
+    need(rel.get("name") == q["project"] + " " + tag and
+         rel.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
+    matches = release_inventory(api, repo, tag)
+    if not matches:
+        matches = release_inventory(api, repo, tag)
+    need(len(matches) == 1 and matches[0].get("id") == rid, reason)
+    release_identity(matches[0], tag, q["source"], rel["draft"], rid)
+    need(owner(matches[0].get("author", {})) and
+         matches[0].get("name") == rel["name"] and matches[0].get("body") == rel["body"],
+         "RESUME_RELEASE_CONTENT")
+    return matches[0]
+
+
+def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None):
     direct = get(api, repo, "/releases/" + str(rid))
     release_identity(direct, tag, source, True, rid)
+    if request is not None and private_draft_profile(request):
+        need(not allow_unlisted, "DRAFT_UNIQUENESS")
+        checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS")
+        return
     matches = release_inventory(api, repo, tag)
     if not matches:
         # A just-created draft may not be exposed by the authenticated list view.
@@ -1925,22 +1963,19 @@ def resume_marker(api, q, root):
     draft = rel.get("draft")
     need(type(draft) is bool, "RESUME_RELEASE_STATE")
     release_identity(rel, tag, q["source"], draft, rid)
-    matches = release_inventory(api, repo, tag)
-    if not matches:
-        matches = release_inventory(api, repo, tag)
-    if q["project"] in ("APP03", "DEV02", "DEV03"):
-        need(len(matches) == 1 and owner(rel.get("author", {})), "RESUME_RELEASE_UNIQUENESS")
-        release_identity(matches[0], tag, q["source"], draft, rid)
-        if q["project"] in ("DEV02", "DEV03"):
-            need(owner(matches[0].get("author", {})) and
-                 matches[0].get("name") == rel.get("name") and
-                 matches[0].get("body") == rel.get("body"), "RESUME_RELEASE_CONTENT")
-    if matches:
-        need(len(matches) == 1 and matches[0].get("id") == rid,
-             "RESUME_RELEASE_UNIQUENESS")
+    if private_draft_profile(q) or q["project"] in ("APP03", "DEV02", "DEV03"):
+        checked_release_inventory(api, repo, q, rel, "RESUME_RELEASE_UNIQUENESS")
     else:
-        print("SHARED_PUBLISHER_RESUME_INVENTORY=NOT_VISIBLE;EXACT_RELEASE_ID=" +
-              str(rid), flush=True)
+        # Preserve the separately approved legacy APP07 compatibility case.
+        matches = release_inventory(api, repo, tag)
+        if not matches:
+            matches = release_inventory(api, repo, tag)
+        if matches:
+            need(len(matches) == 1 and matches[0].get("id") == rid,
+                 "RESUME_RELEASE_UNIQUENESS")
+        else:
+            print("SHARED_PUBLISHER_RESUME_INVENTORY=NOT_VISIBLE;EXACT_RELEASE_ID=" +
+                  str(rid), flush=True)
     need(rel.get("name") == q["project"] + " " + tag and
          rel.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
     specs = assets(q)
@@ -2006,7 +2041,7 @@ def resume_publish(api, q, root):
     tag_identity(api, repo, tag, q["source"])
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
-                allow_unlisted=q["project"] == "APP07")
+                allow_unlisted=q["project"] == "APP07", request=q)
     final = get(api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)
@@ -2193,8 +2228,9 @@ def dev03_history_lines(raw, run, control):
     return [v.decode("ascii") for v in rows]
 
 
-def dev03_resume_prior_issue(api, q):
-    """Resume only a failed exact private issuance, never a fresh draft."""
+def private_resume_prior_issue(api, q):
+    """Shared proof of failed exact private issuance, never a fresh draft."""
+    need(private_draft_recovery(q), "DEV03_RESUME_FIELDS")
     r = q["resume_issue"]
     run = get(api, REPO, "/actions/runs/" + str(r["run"]))
     need(run.get("id") == r["run"] and run.get("repository", {}).get("id") == RID
@@ -2211,7 +2247,7 @@ def dev03_resume_prior_issue(api, q):
          and comment.get("created_at") == comment.get("updated_at")
          and isinstance(comment.get("created_at"), str), "DEV03_RESUME_OWNER")
     ticket = public_input(comment.get("body"))
-    need(ticket.get("project") == "DEV03" and ticket.get("action") == "issue"
+    need(ticket.get("project") == q["project"] and ticket.get("action") == "issue"
          and ticket.get("control") == r["head"] and "private_ticket" in ticket, "DEV03_RESUME_OWNER")
     previous = private_request(api, ticket, comment, historical=True)["request"]
     expected = {k:v for k,v in q.items() if k not in ("resume_issue", "resume_release_id")}
@@ -2243,11 +2279,15 @@ def dev03_resume_prior_issue(api, q):
          and all(lines.count("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase) == 1
                  for phase in ("admit", "verify", "authority-recheck", "recheck"))
          and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS") == 1, "DEV03_RESUME_FAILURE")
-    dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project="DEV03")
+    dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project=q["project"])
+
+
+# Retain the existing test/caller name; both profiles use the same algorithm.
+dev03_resume_prior_issue = private_resume_prior_issue
 
 
 def stage(api, q, root):
-    recovery = dev03_dual(q) and "resume_issue" in q
+    recovery = private_draft_recovery(q)
     repo = dev03_resume_read("OWNING", gov_owning, api, q) if recovery else gov_owning(api, q)
     if q["proofs"]:
         if recovery:
@@ -2259,7 +2299,7 @@ def stage(api, q, root):
     if dev03_dual(q) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="DEV03")
     if recovery:
-        dev03_resume_read("PRIOR_ISSUE", dev03_resume_prior_issue, api, q)
+        dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q)
     if q["action"] != "resume" and not recovery:
         absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
@@ -2330,7 +2370,7 @@ def publish(api, q, root):
     rid = rel["id"]
     print("SHARED_PUBLISHER_DRAFT=" + str(rid), flush=True)
     sole_draft(api, repo, tag, rid, q["source"],
-                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"))
+                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
     if get(api, repo, "/git/ref/tags/" + tag, missing=True) is None:
         get(api, repo, "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": q["source"]})
     tag_identity(api, repo, tag, q["source"])
@@ -2346,7 +2386,7 @@ def publish(api, q, root):
     tag_identity(api, repo, tag, q["source"])
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
-                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"))
+                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
     final = get(api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)
