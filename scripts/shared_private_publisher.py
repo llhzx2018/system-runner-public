@@ -191,7 +191,7 @@ def app03_owning_parent(q):
 def dev03_dual(q):
     return (q.get("project") == "DEV03" and "integrated_source" in q
             and "reviewed_control" not in q and
-            q.get("action") in ("verify", "issue"))
+            q.get("action") in ("verify", "issue", "resume"))
 
 
 DEV03_WORKFLOW = ".github/workflows/asset-checks.yml"
@@ -207,10 +207,10 @@ def dev03_proofs(q):
          len({v["run"] for v in owning}) == len({v["job"] for v in owning}) == 2,
          "DEV03_OWNING_PROOFS")
     verify = [v for v in q["proofs"] if v["repo"] == "SYS03" and v["attempt"] == 1
-              and v["head"] == q["control"] and
+              and v["head"] == (q["resume_issue"]["head"] if q["action"] == "resume" else q["control"]) and
               v["step"] == "Read-only verify approved Private originals and owning identity"]
     need((q["action"] == "verify" and len(q["proofs"]) == 2) or
-         (q["action"] == "issue" and len(q["proofs"]) == 3 and len(verify) == 1),
+         (q["action"] in ("issue", "resume") and len(q["proofs"]) == 3 and len(verify) == 1),
          "DEV03_VERIFICATION")
     return tuple(next(v for v in owning if v["step"] == step)
                  for step in (DEV03_PRODUCT_STEP, DEV03_RETAIN_STEP))
@@ -249,8 +249,16 @@ def validate(body, *, private=False):
                       (set(q) == dual_fields | {"resume_release_id"} and app03_adjacent_merge(q)))
                       and q.get("project") == "APP03" and q.get("action") == "resume"
                       and pos(q.get("resume_release_id")))
-    need(private_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
-    if private_resume:
+    dev03_resume = (private and set(q) == dual_fields | {"resume_release_id", "resume_issue"}
+                    and q.get("project") == "DEV03" and q.get("action") == "resume"
+                    and pos(q.get("resume_release_id")))
+    if dev03_resume:
+        r = q["resume_issue"]
+        need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
+             and pos(r["run"]) and pos(r["job"]) and match(HEX, r["head"])
+             and r["head"] != q["control"], "DEV03_RESUME_FIELDS")
+    need(private_resume or dev03_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
+    if private_resume or dev03_resume:
         need(any(isinstance(v, dict) and v.get("repo") == "SYS03" and v.get("attempt") == 1 and
                  v.get("step") == "Read-only verify approved Private originals and owning identity"
                  for v in q["proofs"]), "RESUME_VERIFICATION")
@@ -265,7 +273,7 @@ def validate(body, *, private=False):
     else:
         need(q["action"] != "resume", "RESUME_ID_REQUIRED")
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
-    if private_resume or set(q) in (dual_fields, reviewed_fields):
+    if private_resume or dev03_resume or set(q) in (dual_fields, reviewed_fields):
         need(all(match(HEX, q[k]) for k in ("integrated_source", "integrated_tree")) and
              (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]),
              "INTEGRATED_IDENTITY")
@@ -1582,8 +1590,8 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ((ticket["project"] == "APP03" and ticket["action"] in ("verify", "issue", "resume")) or
-          (ticket["project"] in ("DEV01", "DEV03") and ticket["action"] in ("verify", "issue"))) and
+         ((ticket["project"] in ("APP03", "DEV03") and ticket["action"] in ("verify", "issue", "resume")) or
+          (ticket["project"] == "DEV01" and ticket["action"] in ("verify", "issue"))) and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -1802,10 +1810,10 @@ def resume_marker(api, q, root):
     matches = release_inventory(api, repo, tag)
     if not matches:
         matches = release_inventory(api, repo, tag)
-    if q["project"] in ("APP03", "DEV02"):
+    if q["project"] in ("APP03", "DEV02", "DEV03"):
         need(len(matches) == 1 and owner(rel.get("author", {})), "RESUME_RELEASE_UNIQUENESS")
         release_identity(matches[0], tag, q["source"], draft, rid)
-        if q["project"] == "DEV02":
+        if q["project"] in ("DEV02", "DEV03"):
             need(owner(matches[0].get("author", {})) and
                  matches[0].get("name") == rel.get("name") and
                  matches[0].get("body") == rel.get("body"), "RESUME_RELEASE_CONTENT")
@@ -1942,6 +1950,57 @@ def dev01_recovered_browser_report(q, report):
     need(seen==expected,"DEV01_RECOVERY_BROWSER_REPORT")
 
 
+def dev03_resume_prior_issue(api, q):
+    """Resume only a failed exact private issuance, never a fresh draft."""
+    r = q["resume_issue"]
+    run = get(api, REPO, "/actions/runs/" + str(r["run"]))
+    need(run.get("id") == r["run"] and run.get("repository", {}).get("id") == RID
+         and run.get("head_sha") == r["head"] and run.get("head_branch") == "main"
+         and run.get("path", "").split("@")[0] == ".github/workflows/" + WORKFLOW
+         and run.get("event") == "issue_comment" and run.get("run_attempt") == 1
+         and run.get("status") == "completed" and run.get("conclusion") == "failure"
+         and owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})), "DEV03_RESUME_RUN")
+    title = re.fullmatch(r"VF Shared Publisher comment-([1-9][0-9]*)", str(run.get("display_title", "")))
+    need(title is not None, "DEV03_RESUME_RUN")
+    comment = get(api, REPO, "/issues/comments/" + title[1])
+    need(str(comment.get("id")) == title[1] and owner(comment.get("user", {}))
+         and comment.get("author_association") == "OWNER"
+         and comment.get("created_at") == comment.get("updated_at")
+         and isinstance(comment.get("created_at"), str), "DEV03_RESUME_OWNER")
+    ticket = public_input(comment.get("body"))
+    need(ticket.get("project") == "DEV03" and ticket.get("action") == "issue"
+         and ticket.get("control") == r["head"] and "private_ticket" in ticket, "DEV03_RESUME_OWNER")
+    previous = private_request(api, ticket, comment, historical=True)["request"]
+    expected = {k:v for k,v in q.items() if k not in ("resume_issue", "resume_release_id")}
+    expected.update(action="issue", control=r["head"])
+    need(previous == expected, "DEV03_RESUME_IDENTITY")
+    relation = get(api, REPO, "/compare/" + r["head"] + "..." + q["control"])
+    need(relation.get("too_large") is not True and relation.get("status") == "ahead"
+         and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == r["head"],
+         "DEV03_RESUME_CONTROL")
+    jobs = get(api, REPO, "/actions/runs/" + str(r["run"]) + "/attempts/1/jobs?per_page=100")
+    need(jobs.get("total_count") == len(jobs.get("jobs", [])) <= 100, "DEV03_RESUME_JOB")
+    found = [j for j in jobs["jobs"] if j.get("id") == r["job"] and j.get("run_id") == r["run"]]
+    need(len(found) == 1 and found[0].get("conclusion") == "failure", "DEV03_RESUME_JOB")
+    steps = {t["name"]:t.get("conclusion") for t in found[0]["steps"]}
+    need(all(steps.get(n) == "success" for n in (
+         "Bind fresh exact Owner request and reviewed protected main",
+         "Read-only verify approved Private originals and owning identity",
+         "Recheck live GOV and owning identity before issuance",
+         "Recheck live Owner GO and trusted main immediately before write",
+         "Always clean exact run-owned private staging"))
+         and steps.get("Existing isolated Publisher for exact approved original bytes") == "failure"
+         and steps.get("Independently re-download all official remote assets read-only") == "skipped",
+         "DEV03_RESUME_JOB")
+    lines = app06_job_lines(get(api, REPO, "/actions/jobs/" + str(r["job"]) + "/logs", binary=True))
+    need([v for v in lines if v.startswith("SHARED_PUBLISHER_STOP=")] ==
+         ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
+         and all(lines.count("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase) == 1
+                 for phase in ("admit", "verify", "authority-recheck", "recheck"))
+         and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS") == 1, "DEV03_RESUME_FAILURE")
+    dev01_prior_verify(api, previous, project="DEV03")
+
+
 def stage(api, q, root):
     repo = gov_owning(api, q)
     if q["proofs"]:
@@ -1950,6 +2009,8 @@ def stage(api, q, root):
         dev01_prior_verify(api,q)
     if dev03_dual(q) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="DEV03")
+    if dev03_dual(q) and q["action"]=="resume":
+        dev03_resume_prior_issue(api, q)
     if q["action"] != "resume":
         absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
@@ -1965,6 +2026,8 @@ def stage(api, q, root):
     main_is(api, GOV, q["gov"])
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
+    if dev03_dual(q) and q["action"] == "resume":
+        resume_marker(api, q, root)
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
 
 
@@ -2894,7 +2957,9 @@ def cli(phase):
                 "DEV03_VERIFICATION", "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION",
                 "DEV03_CONTROL_ANCESTRY", "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB",
                 "DEV03_HOLD_PARENT", "DEV03_HOLD_REF", "DEV03_MACHINE_PROOF",
-                "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS", "PRIVATE_VERIFY_PROJECT"}
+                "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS", "PRIVATE_VERIFY_PROJECT",
+                "DEV03_RESUME_FIELDS", "DEV03_RESUME_RUN", "DEV03_RESUME_OWNER",
+                "DEV03_RESUME_IDENTITY", "DEV03_RESUME_CONTROL", "DEV03_RESUME_JOB", "DEV03_RESUME_FAILURE"}
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
