@@ -517,6 +517,24 @@ class App08IssuedChannelScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"APP08_EXACT_READ_PROFILE"):
                 proof.app08_request(bad)
 
+    def test_adjacent_issued_v016_staged_and_live_profiles(self):
+        for mode in ("app08-v016-channel","app08-v016-live"):
+            q={"control":"a"*40,"gov":"b"*40,"owning":"c"*40,"candidate_pr":226,
+               "remote":mode,"review":copy.deepcopy(proof.APP08_V016_CHANNEL)}
+            self.assertEqual(proof.app08_request(q),proof.APP08_V016_CHANNEL)
+            profile=proof.app08_profile(q)
+            self.assertEqual((profile["old"],profile["new"]),("0.1.5","0.1.6"))
+            self.assertEqual(profile["live"],mode.endswith("-live"))
+            self.assertEqual(profile["full"]["id"],883823617)
+            self.assertEqual(profile["atomic"]["id"],922869630)
+            for key in q["review"]:
+                bad=copy.deepcopy(q);bad["review"][key]="0"*40
+                with self.assertRaisesRegex(ValueError,"APP08_EXACT_READ_PROFILE"):
+                    proof.app08_request(bad)
+            for bad in (dict(q,candidate_pr=208),dict(q,remote="app08-v015-channel"),dict(q,recipient_der="bad")):
+                with self.assertRaisesRegex(ValueError,"APP08_EXACT_READ_PROFILE"):
+                    proof.app08_request(bad)
+
     def test_only_pinned_issued_transport_and_no_bootstrap(self):
         self.assertEqual(set(proof.APP08_V014_TRANSPORT),{
             "app/Update/OfficialUpdateClient.php","app/Update/OfficialUpdateIdentity.php",
