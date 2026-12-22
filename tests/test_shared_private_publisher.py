@@ -1658,10 +1658,10 @@ class Dev01ReviewedControlTests(unittest.TestCase):
         api.call=call
         return q,api,extra,history
 
-    def recovery_fixture(self):
-        q,api,extra,history=self.fixture(3)
+    def recovery_fixture(self, count=3, old_offset=2):
+        q,api,extra,history=self.fixture(count)
         r=q["reviewed_control"]
-        old_head,old_tree=history[-2][2:4]
+        old_head,old_tree=history[-old_offset][2:4]
         r.update(job=14,original=dict(run=31,head=old_head,preflight_job=32,package_job=33))
         q["action"]="verify"
         q["proofs"]=q["proofs"][1:]
@@ -1746,6 +1746,101 @@ class Dev01ReviewedControlTests(unittest.TestCase):
             elif case=="truncated": old_jobs["total_count"]=101
             with self.subTest(case=case),self.assertRaises(ValueError):
                 p.main_identity(api,p.profile("DEV01")[0],q)
+
+    def separate_retention_fixture(self):
+        q, api, extra, history = self.recovery_fixture(count=4, old_offset=4)
+        r = q["reviewed_control"]
+        package_head, package_tree = history[-3][2:4]
+        readback_head, readback_tree = history[-2][2:4]
+        r.update(job=15, retention_recovery=dict(package_run=41, package_job=42, package_head=package_head,
+                                                failed_retain_job=43, readback_run=51, readback_job=52,
+                                                readback_head=readback_head))
+        q["proofs"] = [dict(repo="OWNING", run=51, job=52, head=readback_head, attempt=1, step="DEV01 bounded retain"),
+                       dict(repo="OWNING", run=12, job=15, head=r["merge"], attempt=1, step="DEV01 bounded retain")]
+        current = extra["/actions/runs/12/attempts/1/jobs?per_page=100"]
+        package = copy.deepcopy(current)
+        for job in package["jobs"]:
+            job["run_id"] = 41
+        package["jobs"][1].update(id=42)
+        package["jobs"][2].update(id=43, conclusion="failure")
+        package["jobs"][2]["steps"][0]["conclusion"] = "failure"
+        extra["/actions/runs/41"] = dict(extra["/actions/runs/12"], id=41, head_sha=package_head, conclusion="failure")
+        extra["/actions/runs/41/attempts/1/jobs?per_page=100"] = package
+        current["jobs"][1].update(conclusion="skipped", runner_name=None, steps=[])
+        readback = copy.deepcopy(current)
+        for job in readback["jobs"]:
+            job["run_id"] = 51
+        readback["jobs"][2].update(id=52)
+        extra["/actions/runs/51"] = dict(extra["/actions/runs/12"], id=51, head_sha=readback_head)
+        extra["/actions/runs/51/attempts/1/jobs?per_page=100"] = readback
+        ident = lambda head, tree: "DEV01_RELEASE_SOURCE=" + q["source"] + ";TREE=" + q["tree"] + ";CONTROL=" + head + ";CONTROL_TREE=" + tree
+        def log(*lines):
+            return "".join("2026-12-19T00:00:00.000Z " + line + "\n" for line in lines).encode()
+        cleanup = "DEV01_V085_CONTROL_CLEANUP=PASS"
+        full = {n: {k: a[k] for k in ("bytes", "sha256", "blob")} for n, a in p.assets(q).items()}
+        before = dict(run="41", original_run="31", source=q["source"], tree=q["tree"], control=package_head,
+                      control_tree=package_tree, assets={n: v for n, v in full.items() if n != "STATIC_BROWSER_PROOF.json"})
+        ledger = "DEV01_HOLD_READBACK_ORIGINAL_LEDGER=" + json.dumps(dict(run="41", source=q["source"], tree=q["tree"], assets=full))
+        extra["/actions/jobs/42/logs"] = log(ident(package_head, package_tree), cleanup,
+            "DEV01_RECOVERY_ORIGINALS=PASS;ASSETS=7;NO_REBUILD", "DEV01_RELEASE_EXTRACT=PASS", "DEV01_RELEASE_EXACT_PACKAGE_BROWSER=PASS",
+            "DEV01_V085_ORIGINAL_SPOOL=PASS;ASSETS=8;NO_REBUILD", "DEV01_V085_SOURCE_CLEANUP=PASS", "DEV01_V085_RECOVER=PASS",
+            "DEV01_RECOVERY_ORIGINAL_LEDGER=" + json.dumps(before))
+        extra["/actions/jobs/43/logs"] = log(ident(package_head, package_tree), cleanup, "DEV01_V085_BLOCKED=HOLD_GIT_PUSH;CLASS=ValueError")
+        extra["/actions/jobs/52/logs"] = log(ident(readback_head, readback_tree), cleanup, ledger,
+            "DEV01_HOLD_ROUTE_QUALIFICATION=PASS;DRY_RUN_ONLY;PRIOR_PUSH_CAUSE=NOT_PROVEN;NO_WRITE;ORIGINAL_SPOOL_PRESERVED",
+            "DEV01_V085_HOLD_READBACK=PASS")
+        repo, rid, _, _ = p.profile("DEV01")
+        retained = dict(repository=repo, repository_id=rid, ref="refs/heads/private-hold/dev01-v0.8.5", source=q["source"], tree=q["tree"],
+                        hold=q["hold"], hold_tree=q["hold_tree"], assets=sorted(q["assets"], key=lambda a: a["path"]))
+        extra["/actions/jobs/15/logs"] = log(ident(r["merge"], r["tree"]), cleanup, ledger,
+            "DEV01_HOLD_PROXY_INHERITANCE=PASS;APPROVED_PUBLIC_MODULE;NO_CONFIG_CHANGE", "DEV01_V085_HOLD_WRITE=PASS;ORIGINAL_SPOOL_PRESERVED",
+            "DEV01_V085_HOLD_READBACK=PASS", "DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS;" + json.dumps(retained))
+        return q, api, extra, history
+
+    def test_separate_dev01_retention_preserves_all_actual_phases(self):
+        q, api, _, _ = self.separate_retention_fixture()
+        with self.assertRaisesRegex(ValueError, "DEV01_RECOVERY_PRIVATE_REQUIRED"):
+            parse(q)
+        self.assertEqual(p.validate(p.PREFIX + json.dumps(q), private=True), q)
+        with patch.object(api, "call", wraps=api.call) as calls:
+            p.main_identity(api, p.profile("DEV01")[0], q)
+            p.proof_refs(api, q, p.profile("DEV01")[0])
+            p.main_identity(api, p.profile("DEV01")[0], q)
+            self.assertEqual(len([c for c in calls.call_args_list if "/logs" in c.args[0]]), 6)
+        q["action"] = "issue"
+        with self.assertRaisesRegex(ValueError, "DEV01_RECOVERY_VERIFY_REQUIRED"):
+            p.validate(p.PREFIX + json.dumps(q), private=True)
+
+    def test_separate_dev01_retention_rejects_unproved_recovery(self):
+        for case in ("duplicate_run", "duplicate_job", "wrong_history", "package_run_success", "failed_retain_success",
+                     "package_skipped", "readback_failed", "readback_package_ran", "missing_failed_push", "dry_run_missing",
+                     "dry_run_mutated", "readback_ledger_drift", "write_ledger_drift", "missing_proxy", "missing_write", "new_build",
+                     "missing_remote_receipt", "wrong_hold", "proof_drift", "extra_owning_proof"):
+            q, api, extra, history = self.separate_retention_fixture()
+            z = q["reviewed_control"]["retention_recovery"]
+            if case == "duplicate_run": z["readback_run"] = z["package_run"]
+            elif case == "duplicate_job": z["readback_job"] = z["failed_retain_job"]
+            elif case == "wrong_history": z["readback_head"], z["package_head"] = z["package_head"], z["readback_head"]
+            elif case == "package_run_success": extra["/actions/runs/41"]["conclusion"] = "success"
+            elif case == "failed_retain_success": extra["/actions/runs/41/attempts/1/jobs?per_page=100"]["jobs"][2]["conclusion"] = "success"
+            elif case == "package_skipped": extra["/actions/runs/41/attempts/1/jobs?per_page=100"]["jobs"][1]["conclusion"] = "skipped"
+            elif case == "readback_failed": extra["/actions/runs/51"]["conclusion"] = "failure"
+            elif case == "readback_package_ran": extra["/actions/runs/51/attempts/1/jobs?per_page=100"]["jobs"][1]["conclusion"] = "success"
+            elif case == "missing_failed_push": extra["/actions/jobs/43/logs"] = extra["/actions/jobs/43/logs"].replace(b"HOLD_GIT_PUSH", b"OTHER")
+            elif case == "dry_run_missing": extra["/actions/jobs/52/logs"] = extra["/actions/jobs/52/logs"].replace(b"DRY_RUN_ONLY", b"OTHER")
+            elif case == "dry_run_mutated": extra["/actions/jobs/52/logs"] += b"2026-12-19T00:00:00Z DEV01_V085_HOLD_WRITE=PASS\n"
+            elif case == "readback_ledger_drift": extra["/actions/jobs/52/logs"] = extra["/actions/jobs/52/logs"].replace(b'"run": "41"', b'"run": "99"')
+            elif case == "write_ledger_drift": extra["/actions/jobs/15/logs"] = extra["/actions/jobs/15/logs"].replace(b'"run": "41"', b'"run": "99"')
+            elif case == "missing_proxy": extra["/actions/jobs/15/logs"] = extra["/actions/jobs/15/logs"].replace(b"DEV01_HOLD_PROXY_INHERITANCE=PASS", b"NOT_PROVEN")
+            elif case == "missing_write": extra["/actions/jobs/15/logs"] = extra["/actions/jobs/15/logs"].replace(b"DEV01_V085_HOLD_WRITE=PASS", b"NOT_PROVEN")
+            elif case == "new_build": extra["/actions/jobs/15/logs"] += b"2026-12-19T00:00:00Z DEV01_RELEASE_BUILD=PASS\n"
+            elif case == "missing_remote_receipt": extra["/actions/jobs/15/logs"] = extra["/actions/jobs/15/logs"].replace(b"DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS;", b"NOT_PROVEN;")
+            elif case == "wrong_hold": extra["/actions/jobs/15/logs"] = extra["/actions/jobs/15/logs"].replace(q["hold"].encode(), b"9"*40)
+            elif case == "proof_drift": q["proofs"][0]["job"] = 99
+            elif case == "extra_owning_proof": q["proofs"].append(dict(q["proofs"][0], job=99))
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                p.validate(p.PREFIX + json.dumps(q), private=True)
+                p.main_identity(api, p.profile("DEV01")[0], q)
 
     def test_recovered_dev01_private_verify_is_exact_before_issue(self):
         q,api,extra,_=self.recovery_fixture()
