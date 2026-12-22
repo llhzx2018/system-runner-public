@@ -1119,8 +1119,9 @@ def main_identity(api, repo, q):
     integrated_source = q.get("integrated_source", q["source"])
     integrated_tree = q.get("integrated_tree", q["tree"])
     main_is(api, repo, integrated_source)
-    commit_tree(api, repo, q["source"], q["tree"])
-    integrated_commit = commit_tree(api, repo, integrated_source, integrated_tree)
+    source_commit = commit_tree(api, repo, q["source"], q["tree"])
+    integrated_commit = (source_commit if integrated_source == q["source"] and integrated_tree == q["tree"]
+                         else commit_tree(api, repo, integrated_source, integrated_tree))
     if integrated_source == q["source"]:
         need("reviewed_control" not in q and integrated_tree == q["tree"], "INTEGRATED_TREE_MISMATCH")
         return
@@ -1588,14 +1589,12 @@ def gov_owning(api, q):
     registry_scope(gov_registry(api, q["gov"]), q["project"])
     repo = scope(api, q["project"])
     main_identity(api, repo, q)
-    commit_tree(api, repo, q["source"], q["tree"])
     need(text_at(api, repo, q["tree"], "VERSION")[0].strip() == q["version"], "OWNING_VERSION")
     need(text_at(api, repo, q["tree"], "docs/authority/CURRENT.md")[1] == q["owning"], "OWNING_CURRENT")
-    commit_tree(api, repo, q["hold"], q["hold_tree"])
+    hold = commit_tree(api, repo, q["hold"], q["hold_tree"])
     cmp = get(api, repo, "/compare/" + q["source"] + "..." + q["hold"])
     need(cmp.get("status") == "ahead" and cmp.get("merge_base_commit", {}).get("sha") == q["source"], "HOLD_SOURCE_ANCESTRY")
     if dev03_dual(q):
-        hold = commit_tree(api, repo, q["hold"], q["hold_tree"])
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "DEV03_HOLD_PARENT")
         ref = get(api, repo, "/git/ref/heads/private-hold/dev03-v" + q["version"])
         need(ref.get("object", {}).get("sha") == q["hold"], "DEV03_HOLD_REF")
@@ -1951,12 +1950,11 @@ def release_notes(q):
             "\n\nReviewed originals. Distribution and Production remain separate.")
 
 
-def resume_marker(api, q, root):
+def resume_marker(api, q, root, *, write=False):
     """Validate the exact Owner-authorized pre-existing release."""
     staged(q, root)
-    repo = scope(api, q["project"])
+    repo = scope(api, q["project"], write=write)
     main_identity(api, repo, q)
-    commit_tree(api, repo, q["source"], q["tree"])
     tag = "v" + q["version"]
     rid = q["resume_release_id"]
     rel = get(api, repo, "/releases/" + str(rid))
@@ -2002,10 +2000,10 @@ def resume_marker(api, q, root):
 
 
 def resume_publish(api, q, root):
-    staged(q, root)
-    repo = scope(api, q["project"], write=True)
-    main_identity(api, repo, q)
-    current = resume_marker(api, q, root)
+    # One full live admission in this phase, including push scope.
+    # The separate read-only verification and pre-publish checks stay intact.
+    current = resume_marker(api, q, root, write=True)
+    repo = profile(q["project"])[0]
     tag = "v" + q["version"]
     rid = q["resume_release_id"]
     specs = assets(q)
@@ -2359,7 +2357,6 @@ def publish(api, q, root):
     staged(q, root)
     repo = scope(api, q["project"], write=True)
     main_identity(api, repo, q)
-    commit_tree(api, repo, q["source"], q["tree"])
     tag = "v" + q["version"]
     absent(api, repo, tag)
     specs = assets(q)
