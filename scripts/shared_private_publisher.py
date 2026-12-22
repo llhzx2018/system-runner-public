@@ -482,7 +482,15 @@ def api_denial_receipt(method, path, code, stderr, headers, body=b""):
 
 
 class API:
-    def call(self, path, method="GET", data=None, missing=False, binary=False):
+    def call(self, path, method="GET", data=None, missing=False, binary=False, history_run=None):
+        if history_run is not None:
+            # Choose the existing exact-attempt CLI reader before any request.
+            # The caller has checked live Run/Job/attempt ownership and outcome.
+            repo = profile("DEV01")[0]
+            match_job = re.fullmatch(re.escape("repos/" + repo) + r"/actions/jobs/([1-9][0-9]*)/logs", path)
+            need(method == "GET" and data is None and binary and not missing and
+                 pos(history_run) and match_job is not None, "DEV01_HISTORY_SCOPE")
+            return exact_history_log(repo, history_run, int(match_job[1]))
         args = ["gh", "api", "--hostname", "github.com", path, "-X", method, "--include"]
         # Job-log downloads return text via a redirect; their API media
         # type is JSON, unlike release-asset downloads. Keep the byte
@@ -507,6 +515,10 @@ class API:
             if missing and method == "GET" and code == "404":
                 return None
             api_denial_receipt(method, path, code, p.stderr, headers, body)
+            if re.fullmatch(r"2[0-9]{2}", code):
+                raise ValueError("API_CLI_HTTP_2XX_NONZERO")
+            if re.fullmatch(r"3[0-9]{2}", code):
+                raise ValueError("API_CLI_HTTP_REDIRECT_NONZERO")
             if code == "415" and job_log:
                 # A fixed category is safe even in private-ticket output.
                 # Do not retry, switch transport, or expose raw response data.
@@ -863,7 +875,16 @@ def dev01_recovery_job(jobs, run_id, name, job_id, conclusion, checks):
 def dev01_recovery_markers(raw, identity, required, forbidden=()):
     # Reuse the existing bounded timestamped job-log parser. Raw private log
     # lines never leave this read/verification function or the private ticket.
-    lines=app06_job_lines(raw)
+    need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "DEV01_HISTORY_LOG_SIZE")
+    # gh run view may prefix the original timestamped lines with presentation
+    # job/step names. The selected exact job is verified separately by API.
+    # Strip only the supported display prefix; do not turn shell echoes into proofs.
+    lines = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        m = re.fullmatch(r"(?:(?:v085-hold-preflight|v085-package|v085-retain|UNKNOWN JOB)\t[^\t]+\t)?"
+                         r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
+        if m:
+            lines.append(re.sub(r"\x1b\[[0-9;]+m", "", m[1]))
     identities=[x for x in lines if x.startswith("DEV01_RELEASE_SOURCE=")]
     need(bool(identities) and all(x==identity for x in identities)
          and set(required)<=set(lines)
@@ -985,10 +1006,17 @@ def dev01_recovered_control(api,repo,q,r,history):
     if log_cache is None:
         log_cache={}
         api._dev01_exact_job_logs=log_cache
+    job_runs = {old["preflight_job"]: old["run"], old["package_job"]: old["run"],
+                package["job"]: package["run"], keep["id"]: r["run"]}
+    if separate:
+        job_runs.update({failed["id"]: package["run"], readback["job"]: readback["run"]})
+    need(len(job_runs) == (6 if separate else 4), "DEV01_RECOVERY_PROOFS")
     def logs(job):
-        key=(repo,job)
+        need(job in job_runs, "DEV01_RECOVERY_JOB")
+        run = job_runs[job]
+        key=(repo,run,job)
         if key not in log_cache:
-            log_cache[key]=get(api,repo,"/actions/jobs/"+str(job)+"/logs",binary=True)
+            log_cache[key]=get(api,repo,"/actions/jobs/"+str(job)+"/logs",binary=True,history_run=run)
         return log_cache[key]
     common=("DEV01_V085_CONTROL_CLEANUP=PASS",)
     dev01_recovery_markers(logs(old["preflight_job"]),identity(old["head"],old_tree),
@@ -2071,24 +2099,33 @@ DEV03_RESUME_REASONS = {
     "DEV03_MACHINE_PROOF", "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS"}
 
 
-def dev03_history_log(run, job):
-    # Use the already reviewed SYS03 exact-attempt job-log reader (Pages
-    # independent readback). Select it before the request, not as fallback
-    # after an access denial. Keep the same read credential.
-    need(pos(run) and pos(job), "DEV03_RESUME_JOB")
+def exact_history_log(repo, run, job):
+    # Reuse the reviewed exact-attempt job-log reader. No direct REST log
+    # fallback, no credential switch, no second request on any error.
+    need(repo in (REPO, profile("DEV01")[0]) and pos(run) and pos(job), "DEV01_HISTORY_SCOPE")
+    prefix = "DEV03" if repo == REPO else "DEV01"
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "GH_TOKEN") if k in os.environ}
     env.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", NO_COLOR="1")
     need(bool(env.get("GH_TOKEN")), "CREDENTIAL_MISSING")
-    result = subprocess.run(["gh", "run", "view", str(run), "--repo", REPO,
+    result = subprocess.run(["gh", "run", "view", str(run), "--repo", repo,
                              "--attempt", "1", "--job", str(job), "--log"],
                             env=env, capture_output=True, timeout=180)
     if result.returncode:
         status, kind = pages.command_failure(result.stderr)
+        if re.fullmatch(r"2[0-9]{2}", status):
+            raise ValueError("API_CLI_HTTP_2XX_NONZERO")
+        if re.fullmatch(r"3[0-9]{2}", status):
+            raise ValueError("API_CLI_HTTP_REDIRECT_NONZERO")
         if status != "UNKNOWN":
             raise ValueError("API_HTTP_" + status)
-        raise ValueError("DEV03_HISTORY_LOG_" + kind)
+        raise ValueError(prefix + "_HISTORY_LOG_" + kind)
+    need(type(result.stdout) is bytes and 0 < len(result.stdout) <= 64 * 1024 * 1024,
+         prefix + "_HISTORY_LOG_SIZE")
     return result.stdout
 
+
+def dev03_history_log(run, job):
+    return exact_history_log(REPO, run, job)
 
 def dev03_history_lines(raw, run, control):
     # Bind actual timestamped output to the exact selected job and its
@@ -3176,7 +3213,9 @@ def cli(phase):
         safe |= {"DEV03_RESUME_READ_"+stage+"_"+category
                  for stage in ("OWNING","PROOFS","PRIOR_ISSUE","HISTORY_LOG","HISTORY_PARSE","PRIOR_VERIFY","ORIGINAL","DRAFT")
                  for category in ("API_FRAME","SCHEMA","TIMEOUT","ASSERTION","UNKNOWN") }
-        safe |= {"API_HTTP_415_JOB_LOG_MEDIA"}
+        safe |= {"API_HTTP_415_JOB_LOG_MEDIA", "API_CLI_HTTP_2XX_NONZERO", "API_CLI_HTTP_REDIRECT_NONZERO",
+                 "DEV01_HISTORY_SCOPE", "DEV01_HISTORY_LOG_SIZE", "DEV01_HISTORY_LOG_TRANSPORT",
+                 "DEV01_HISTORY_LOG_CLI_ARGUMENT", "DEV01_HISTORY_LOG_UNCLASSIFIED"}
         safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED",
                  "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER", "DEV03_HISTORY_RECEIPT",
                  "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
