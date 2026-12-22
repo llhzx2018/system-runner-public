@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from p04_control_review import metadata as control_metadata, need, GOV
+from p04_control_review import metadata as control_metadata, need, GOV, OID, OWNER
 
 # These two reviewed control candidates are the only initial admitted scopes.
 PROFILES = {
@@ -19,13 +19,42 @@ PROFILES = {
         "e42c6ec4aae17b9eb61871adef5bf9f43d897944"),
 }
 
+def reviewed_blob(api, meta, path):
+    """Bind a normal source-review record to the live private PR delta.
+
+    A COMMENT is source review evidence, never a GitHub approval or machine PASS.
+    No candidate file can attest to itself; use the authenticated PR review API.
+    """
+    root="/repos/llhzx2018/site-web/pulls/"+str(meta["pr"])
+    files=api("GET",root+"/files?per_page=100")
+    need(isinstance(files,list) and len(files)==1 and files[0].get("filename")==path
+         and files[0].get("status")=="modified","CONTROL_DIFF")
+    blob=files[0].get("sha","")
+    need(isinstance(blob,str) and re.fullmatch(r"[0-9a-f]{40}",blob),"CONTROL_REGULAR_BLOB")
+    marker=("VF-NATIVE-CONTROL-SOURCE-REVIEW-V1 BASE="+meta["base"]+
+            " SOURCE="+meta["head"]+" TREE="+meta["tree"]+" BLOB="+blob)
+    reviews=api("GET",root+"/reviews?per_page=100")
+    need(isinstance(reviews,list) and len(reviews)<100,"CONTROL_REVIEW_INVENTORY")
+    matches=[r for r in reviews if r.get("state")=="COMMENTED"
+             and r.get("commit_id")==meta["head"]
+             and r.get("user",{}).get("id")==OID and r.get("user",{}).get("login")==OWNER
+             and r.get("author_association")=="OWNER" and r.get("submitted_at")
+             and isinstance(r.get("body"),str) and r["body"].splitlines()[:1]==[marker]]
+    need(len(matches)==1,"CONTROL_SOURCE_REVIEW")
+    return blob
+
+
 def metadata(api, repo, source, tree):
     need(repo in PROFILES, "CONTROL_PROFILE")
     rid, path, _, _, _, pr, frozen, exact_tree, _ = PROFILES[repo]
-    need((source, tree) == (frozen, exact_tree), "CONTROL_FROZEN_IDENTITY")
-    meta = control_metadata(api, source, tree, profile=("llhzx2018/"+repo, rid, {path}))
-    need(meta["paths"] == [path] and meta["pr"] == pr, "CONTROL_DIFF")
-    return dict(meta, repo=repo)
+    historical=(source,tree)==(frozen,exact_tree)
+    # Preserve DEV03 and historical WEB01; a successor binds reviewed bytes.
+    need(historical or repo=="site-web","CONTROL_FROZEN_IDENTITY")
+    meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,{path}))
+    need(meta["paths"]==[path] and (not historical or meta["pr"]==pr),"CONTROL_DIFF")
+    if not historical:
+        meta=dict(meta,reviewed_blob=reviewed_blob(api,meta,path))
+    return dict(meta,repo=repo)
 
 def review_file():
     return Path(os.environ["RUNNER_TEMP"])/"vf-native-control-review.json"
@@ -87,19 +116,58 @@ def check_phases(steps, repo):
     need(steps[4].get("working-directory")==prefix and steps[4].get("env")==runtime,
          "CONTROL_RUNTIME_INPUTS")
 
-def check_workflow(old, new, repo, root, env):
+def check_successor_surface(old,new,name):
+    """Only the existing read-only DEV job's reviewed build body and design
+    pin may change. Other triggers, credential inputs, cleanup and writer jobs
+    remain exact trusted-main values. Never execute candidate commands here.
+    """
+    import copy
+    need(isinstance(old,dict) and isinstance(new,dict) and name in old["jobs"] and name in new["jobs"],
+         "CONTROL_JOB_SCOPE")
+    baseline=copy.deepcopy(old)
+    candidate=copy.deepcopy(new)
+    prior=baseline["jobs"][name]["steps"]
+    after=candidate["jobs"][name]["steps"]
+    need(len(prior)==len(after)==6,"CONTROL_PHASES")
+    old_pin=prior[2]["with"]["ref"]
+    pin=after[2]["with"]["ref"]
+    exact=r"[0-9a-f]{40}"
+    conditional=r"\$\{\{ steps\.admit\.outputs\.formal == 'yes' && '([0-9a-f]{40})' \|\| '([0-9a-f]{40})' \}\}"
+    old_cond=re.fullmatch(conditional,old_pin) if isinstance(old_pin,str) else None
+    next_cond=re.fullmatch(conditional,pin) if isinstance(pin,str) else None
+    need(isinstance(pin,str) and (pin==old_pin or
+         (old_cond is None and re.fullmatch(exact,pin)) or
+         (next_cond is not None and next_cond[1]==(old_cond[1] if old_cond else old_pin))),
+         "CONTROL_CHECKOUT_ACTIONS")
+    need(prior[2]["with"].get("repository")=="llhzx2018/dev-ui" and
+         prior[2]["with"].get("persist-credentials") is False,"CONTROL_CHECKOUT_ACTIONS")
+    after[2]["with"]["ref"]=old_pin
+    need(isinstance(after[4].get("run"),str),"CONTROL_PHASES")
+    after[4]["run"]=prior[4]["run"]
+    need(baseline==candidate,"CONTROL_PRESERVE_EXISTING")
+    job=new["jobs"][name]
+    need(not job.get("permissions") and not job.get("environment") and
+         all("uses" not in job["steps"][n] and job["steps"][n].get("shell")=="bash" for n in (0,4,5)) and
+         job["steps"][-1].get("if")=="always() && steps.admit.outputs.admitted == 'yes'" and
+         "CLEANUP=PASS" in job["steps"][-1]["run"],"CONTROL_PHASES")
+
+
+def check_workflow(old, new, repo, root, env, *, reviewed=None):
     import yaml
     rid, path, name, runner, test, _, _, _, blob = PROFILES[repo]
     # The already source-reviewed exact blob is mandatory. String checks
     # below are supplementary; they cannot admit a different program.
-    need(hashlib.sha1(b"blob "+str(len(new)).encode()+b"\0"+new).hexdigest()==blob,
+    need(hashlib.sha1(b"blob "+str(len(new)).encode()+b"\0"+new).hexdigest()==(reviewed if reviewed is not None else blob),
          "CONTROL_FROZEN_BLOB")
     try:
         old, new = yaml.safe_load(old), yaml.safe_load(new)
         need(new["permissions"] == {"contents":"read","pull-requests":"read"}, "CONTROL_READ_ONLY")
         need(new.get(True,new.get("on")) == {"issue_comment":{"types":["created"]}}, "CONTROL_TRIGGER")
         jobs = new["jobs"]
-        if repo == "site-web":
+        if reviewed is not None:
+            need(repo=="site-web","CONTROL_PROFILE")
+            check_successor_surface(old,new,name)
+        elif repo == "site-web":
             need(set(jobs) == {"exact-control", name} and jobs["exact-control"] == old["jobs"]["exact-control"],
                  "CONTROL_PRESERVE_EXISTING")
         else:
@@ -115,7 +183,8 @@ def check_workflow(old, new, repo, root, env):
                      "github.run_attempt == 1", "VFTEST-NATIVE-HEAVY-V1 SOURCE=", " TEST="+test):
             need(term in job["if"], "CONTROL_OWNER_GATE")
         steps = job["steps"]
-        check_phases(steps,repo)
+        if reviewed is None:
+            check_phases(steps,repo)
         print("NATIVE_CONTROL_WORKFLOW_CONTRACT=PASS",flush=True)
         trees = syntax_blocks(job,root,env)
         need(len(trees) == 2, "CONTROL_PYTHON_COVERAGE")
@@ -146,7 +215,10 @@ def review():
                                            stderr=subprocess.DEVNULL,timeout=30)
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
-        need((meta["head"],meta["tree"])==PROFILES[repo][6:8],"CONTROL_FROZEN_IDENTITY")
+        reviewed=meta.get("reviewed_blob")
+        need((meta["head"],meta["tree"])==PROFILES[repo][6:8] or
+             (repo=="site-web" and isinstance(reviewed,str) and re.fullmatch(r"[0-9a-f]{40}",reviewed)),
+             "CONTROL_FROZEN_IDENTITY")
         need(git(root,"rev-parse","HEAD")==meta["head"] and
              git(root,"rev-parse","HEAD^{tree}")==meta["tree"],"CONTROL_CHECKOUT_SOURCE")
         need(git(root,"rev-parse","refs/remotes/origin/main")==meta["base"] and
@@ -161,7 +233,7 @@ def review():
         need(git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])=="M\t"+path,
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        check_workflow(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),repo,root,env)
+        check_workflow(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),repo,root,env,reviewed=reviewed)
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_WORKFLOW_AND_INLINE_SYNTAX=PASS")
         print("NATIVE_CONTROL_EXACT_SOURCE="+meta["head"]+";TREE="+meta["tree"]+";BASE="+meta["base"])
@@ -172,6 +244,7 @@ def failure_code(exc):
     # subprocess stderr, candidate text, private path or credential.
     allowed = frozenset({
         "CONTROL_PROFILE","CONTROL_FROZEN_IDENTITY","CONTROL_DIFF","CONTROL_FROZEN_BLOB",
+        "CONTROL_REVIEW_INVENTORY","CONTROL_SOURCE_REVIEW",
         "CONTROL_READ_ONLY","CONTROL_TRIGGER","CONTROL_PRESERVE_EXISTING","CONTROL_JOB_SCOPE",
         "CONTROL_RUNNER","CONTROL_OWNER_GATE","CONTROL_PHASES","CONTROL_NO_EXTERNAL_ACTION",
         "CONTROL_CHECKOUT_ACTIONS","CONTROL_RUNTIME_INPUTS",

@@ -77,6 +77,54 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with self.assertRaises(SyntaxError):
                 syntax_blocks({"steps":[{"run":bad}]},Path(d),env)
 
+    def test_web01_native_successor_review_binding(self):
+        from native_control_review import PROFILES, metadata
+        from unittest.mock import Mock, patch
+        rid,path,*_=PROFILES["site-web"]
+        base,source,tree,blob=("a"*40,"b"*40,"c"*40,"d"*40)
+        meta={"base":base,"head":source,"tree":tree,"paths":[path],"pr":88}
+        marker=f"VF-NATIVE-CONTROL-SOURCE-REVIEW-V1 BASE={base} SOURCE={source} TREE={tree} BLOB={blob}"
+        review={"state":"COMMENTED","commit_id":source,"user":{"id":211045687,"login":"llhzx2018"},
+                "author_association":"OWNER","submitted_at":"fixture","body":marker+"\nsource reviewed"}
+        files=[{"filename":path,"status":"modified","sha":blob}]
+        def run(rows, file_rows=files):
+            api=Mock(side_effect=[file_rows,rows])
+            with patch("native_control_review.control_metadata",return_value=meta):
+                return metadata(api,"site-web",source,tree)
+        self.assertEqual(run([review])["reviewed_blob"],blob)
+        for bad in ([],[review,review],[dict(review,commit_id="e"*40)],
+                    [dict(review,state="APPROVED")],[dict(review,author_association="MEMBER")],
+                    [dict(review,body=marker.replace(blob,"e"*40))],
+                    [dict(review,user={"id":1,"login":"llhzx2018"})]):
+            with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                run(bad)
+        with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+            run([review],[dict(files[0],status="added")])
+
+    def test_web01_native_successor_preserves_trusted_surface(self):
+        from native_control_review import check_successor_surface
+        name="dev-ui-native"
+        steps=[{"shell":"bash","run":"admit"},{"uses":"checkout"},
+               {"with":{"ref":"a"*40,"repository":"llhzx2018/dev-ui","persist-credentials":False}},
+               {"uses":"public"},{"shell":"bash","run":"old build","env":{"TOKEN":"existing"}},
+               {"shell":"bash","run":"echo CLEANUP=PASS","if":"always() && steps.admit.outputs.admitted == 'yes'"}]
+        old={"permissions":{"contents":"read"},"jobs":{name:{"steps":steps},"historical":{"permissions":{"contents":"write"}}}}
+        good=copy.deepcopy(old)
+        good["jobs"][name]["steps"][2]["with"]["ref"]="b"*40
+        good["jobs"][name]["steps"][4]["run"]="new source-reviewed build"
+        check_successor_surface(old,good,name)
+        for mutate in (
+            lambda x:x["jobs"]["historical"].update(permissions={"contents":"read"}),
+            lambda x:x["jobs"][name].update(environment="production"),
+            lambda x:x["jobs"][name]["steps"][4]["env"].update(TOKEN="another"),
+            lambda x:x["jobs"][name]["steps"][0].update(run="new admission"),
+            lambda x:x["jobs"][name]["steps"][5].update(run="new cleanup"),
+            lambda x:x["jobs"][name]["steps"][2]["with"].update(ref="main"),
+            lambda x:x["jobs"][name]["steps"][2]["with"].update(repository="another"),
+            lambda x:x.update(permissions={"contents":"write"})):
+            bad=copy.deepcopy(good);mutate(bad)
+            with self.assertRaises(ValueError):check_successor_surface(old,bad,name)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch
@@ -101,8 +149,9 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with patch("native_control_review.control_metadata",return_value={"paths":[path],"pr":pr}) as get:
                 self.assertEqual(metadata(api,repo,source,tree)["repo"],repo)
                 get.assert_called_once_with(api,source,tree,profile=("llhzx2018/"+repo,rid,{path}))
-                with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
-                    metadata(api,repo,"a"*40,tree)
+                if repo=="dev-wordpress":
+                    with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
+                        metadata(api,repo,"a"*40,tree)
                 get.return_value={"paths":[path,"VERSION"],"pr":pr}
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
                     metadata(api,repo,source,tree)
