@@ -507,6 +507,27 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
                 p.dev03_resume_prior_issue(object(),q)
 
+
+    def test_resume_readonly_preflight_and_safe_diagnostics(self):
+        old=self.request("issue")
+        q=dict(old,action="verify",control="0"*40,resume_release_id=51,
+               resume_issue=dict(run=70,job=71,head=old["control"]))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with self.assertRaises(ValueError):
+            p.public_input(p.PREFIX+json.dumps(q))
+        def fail():
+            raise KeyError("PRIVATE_PATH_MUST_NOT_APPEAR")
+        with self.assertRaisesRegex(ValueError,"^DEV03_RESUME_READ_HISTORY_LOG_SCHEMA$"):
+            p.dev03_resume_read("HISTORY_LOG",fail)
+        def deny():
+            raise ValueError("API_HTTP_403")
+        with self.assertRaisesRegex(ValueError,"^API_HTTP_403$"):
+            p.dev03_resume_read("DRAFT",deny)
+        def nested():
+            return p.dev03_resume_read("HISTORY_LOG",fail)
+        with self.assertRaisesRegex(ValueError,"^DEV03_RESUME_READ_HISTORY_LOG_SCHEMA$"):
+            p.dev03_resume_read("PRIOR_ISSUE",nested)
+
     def test_resume_requires_visible_unique_owner_draft(self):
         q=self.request("issue")
         q.update(action="resume",resume_release_id=51)
