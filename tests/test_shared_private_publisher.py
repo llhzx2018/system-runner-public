@@ -2277,6 +2277,50 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.validate(p.PREFIX+json.dumps(bad))
 
+    def test_app08_exact_main_resume_requires_prior_verification(self):
+        q=dict(req("APP08","0.1.6"),action="resume",resume_release_id=812)
+        with self.assertRaisesRegex(ValueError,"RESUME_VERIFICATION"):
+            parse(q)
+        q["proofs"].append(dict(repo="SYS03",run=3,job=4,head=H,attempt=1,
+            step="Read-only verify approved Private originals and owning identity"))
+        self.assertEqual(parse(q),q)
+        future=dict(q,version="0.1.7",assets=req("APP08","0.1.7")["assets"])
+        self.assertEqual(parse(future),future)
+        for bad in (dict(q,resume_release_id=0),dict(q,version="0.1.5"),
+                    dict(q,action="issue"),dict(q,integrated_source="9"*40,integrated_tree="8"*40)):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                parse(bad)
+
+    def test_app08_resume_requires_visible_owner_draft_and_existing_tag(self):
+        q=dict(req("APP08","0.1.6"),action="resume",resume_release_id=812)
+        q["proofs"].append(dict(repo="SYS03",run=3,job=4,head=H,attempt=1,
+            step="Read-only verify approved Private originals and owning identity"))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            with self.assertRaisesRegex(ValueError,"APP08_RESUME_EXISTING_TAG"):
+                p.resume_publish(api,q,root)
+            api.tag=dict(object=dict(type="commit",sha="0"*40))
+            with self.assertRaisesRegex(ValueError,"TAG_IDENTITY"):
+                p.resume_publish(api,q,root)
+            api.tag=dict(object=dict(type="commit",sha=q["source"]))
+            with patch.dict(api.rel,body="altered"),self.assertRaisesRegex(ValueError,"RESUME_RELEASE_CONTENT"):
+                p.resume_publish(api,q,root)
+            api.empty_release_inventory_reads=2
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.resume_publish(api,q,root)
+            self.assertNotIn(("POST","/releases"),api.mutations)
+            self.assertNotIn(("POST","/git/refs"),api.mutations)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),7)
+            self.assertEqual(api.rel["id"],812)
+            self.assertFalse(api.rel["draft"])
+            p.readback(api,q,root)
+
     def test_dev02_resume_requires_explicit_draft_and_verified_originals(self):
         q=dict(req("DEV02","0.1.2"),action="resume",resume_release_id=812)
         with self.assertRaisesRegex(ValueError,"RESUME_VERIFICATION"):
