@@ -1846,6 +1846,35 @@ def absent(api, repo, tag):
     need(not release_inventory(api, repo, tag), "EXISTING_RELEASE_OR_DRAFT")
 
 
+# Fixed public-safe operation categories. Never include endpoint paths,
+# response bodies, headers, credentials, release IDs or private request data.
+PUBLISHER_HTTP_STAGES = frozenset({
+    "PRIVATE_REQUEST", "VERIFY", "OWNING", "PROOFS", "PRIOR_ISSUE",
+    "HISTORY_LOG", "HISTORY_PARSE", "PRIOR_VERIFY", "ORIGINAL", "DRAFT",
+    "FINAL_GOV", "FINAL_MAIN", "DRAFT_SCOPE", "DRAFT_MAIN", "DRAFT_DIRECT",
+    "DRAFT_LIST", "DRAFT_ASSET", "DRAFT_TAG", "AUTHORITY_RECHECK",
+    "ISSUE", "RESUME", "READBACK", "DRAFT_CREATE", "TAG_CREATE",
+    "UPLOAD", "PUBLISH",
+})
+
+
+def publisher_http_reason(reason):
+    m = re.fullmatch(r"PUBLISHER_([A-Z_]+)_(?:API|UPLOAD)_HTTP_(?:[1-5][0-9]{2}|UNKNOWN)", reason)
+    return m is not None and m[1] in PUBLISHER_HTTP_STAGES
+
+
+def publisher_operation(label, operation, *args, **kwargs):
+    """Name an existing failed operation without retry or credential substitution."""
+    need(label in PUBLISHER_HTTP_STAGES, "PUBLISHER_HTTP_STAGE")
+    try:
+        return operation(*args, **kwargs)
+    except ValueError as exc:
+        reason = str(exc)
+        if re.fullmatch(r"(?:API|UPLOAD)_HTTP_(?:[1-5][0-9]{2}|UNKNOWN)", reason):
+            raise ValueError("PUBLISHER_" + label + "_" + reason) from None
+        raise
+
+
 def checked_release_inventory(api, repo, q, rel, reason):
     # A direct ID alone cannot prove unique ownership. Keep the complete
     # paginated inventory gate, exact author, body, source and draft state.
@@ -1854,9 +1883,9 @@ def checked_release_inventory(api, repo, q, rel, reason):
     need(owner(rel.get("author", {})), reason)
     need(rel.get("name") == q["project"] + " " + tag and
          rel.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
-    matches = release_inventory(api, repo, tag)
+    matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     if not matches:
-        matches = release_inventory(api, repo, tag)
+        matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     need(len(matches) == 1 and matches[0].get("id") == rid, reason)
     release_identity(matches[0], tag, q["source"], rel["draft"], rid)
     need(owner(matches[0].get("author", {})) and
@@ -1866,20 +1895,20 @@ def checked_release_inventory(api, repo, q, rel, reason):
 
 
 def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None):
-    direct = get(api, repo, "/releases/" + str(rid))
+    direct = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     release_identity(direct, tag, source, True, rid)
     if request is not None and private_draft_profile(request):
         need(not allow_unlisted, "DRAFT_UNIQUENESS")
         checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS")
         return
-    matches = release_inventory(api, repo, tag)
+    matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     if not matches:
         # A just-created draft may not be exposed by the authenticated list view.
-        matches = release_inventory(api, repo, tag)
+        matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     if not matches and repo == profile("APP03")[0]:
         for delay in (5, 10, 20):
             time.sleep(delay)
-            matches = release_inventory(api, repo, tag)
+            matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
             if matches:
                 break
     if matches:
@@ -1953,11 +1982,11 @@ def release_notes(q):
 def resume_marker(api, q, root, *, write=False):
     """Validate the exact Owner-authorized pre-existing release."""
     staged(q, root)
-    repo = scope(api, q["project"], write=write)
-    main_identity(api, repo, q)
+    repo = publisher_operation("DRAFT_SCOPE", scope, api, q["project"], write=write)
+    publisher_operation("DRAFT_MAIN", main_identity, api, repo, q)
     tag = "v" + q["version"]
     rid = q["resume_release_id"]
-    rel = get(api, repo, "/releases/" + str(rid))
+    rel = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     draft = rel.get("draft")
     need(type(draft) is bool, "RESUME_RELEASE_STATE")
     release_identity(rel, tag, q["source"], draft, rid)
@@ -1965,9 +1994,9 @@ def resume_marker(api, q, root, *, write=False):
         checked_release_inventory(api, repo, q, rel, "RESUME_RELEASE_UNIQUENESS")
     else:
         # Preserve the separately approved legacy APP07 compatibility case.
-        matches = release_inventory(api, repo, tag)
+        matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
         if not matches:
-            matches = release_inventory(api, repo, tag)
+            matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
         if matches:
             need(len(matches) == 1 and matches[0].get("id") == rid,
                  "RESUME_RELEASE_UNIQUENESS")
@@ -1985,12 +2014,12 @@ def resume_marker(api, q, root, *, write=False):
         need(name in specs and name not in ids, "RESUME_ASSET_INVENTORY")
         aid = asset_receipt(row, name, specs[name])
         need(aid not in ids.values(), "RESUME_ASSET_ID")
-        raw = remote_bytes(api, repo, aid, specs[name])
+        raw = publisher_operation("DRAFT_ASSET", remote_bytes, api, repo, aid, specs[name])
         need(raw == local_file(root, name), "RESUME_EXISTING_ASSET_BYTES")
         ids[name] = aid
-    tag_ref = get(api, repo, "/git/ref/tags/" + tag, missing=True)
+    tag_ref = publisher_operation("DRAFT_TAG", get, api, repo, "/git/ref/tags/" + tag, missing=True)
     if tag_ref is not None:
-        tag_identity(api, repo, tag, q["source"])
+        publisher_operation("DRAFT_TAG", tag_identity, api, repo, tag, q["source"])
     if draft:
         need(tag_ref is not None or not ids, "RESUME_TAG_REQUIRED_FOR_ASSETS")
     else:
@@ -2014,7 +2043,7 @@ def resume_publish(api, q, root):
         return
     tag_ref = get(api, repo, "/git/ref/tags/" + tag, missing=True)
     if tag_ref is None:
-        created = get(api, repo, "/git/refs", method="POST",
+        created = publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST",
                       data={"ref": "refs/tags/" + tag, "sha": q["source"]})
         need(created.get("object", {}).get("type") == "commit" and
              created.get("object", {}).get("sha") == q["source"], "RESUME_TAG_CREATE")
@@ -2029,7 +2058,7 @@ def resume_publish(api, q, root):
             continue
         raw = local_file(root, name)
         check_bytes(raw, spec)
-        ids[name] = asset_receipt(api.upload(repo, rid, name, raw), name, spec)
+        ids[name] = asset_receipt(publisher_operation("UPLOAD", api.upload, repo, rid, name, raw), name, spec)
         print("SHARED_PUBLISHER_UPLOADED_ASSET_ID=" + str(ids[name]), flush=True)
     draft = get(api, repo, "/releases/" + str(rid))
     release_identity(draft, tag, q["source"], True, rid)
@@ -2040,7 +2069,7 @@ def resume_publish(api, q, root):
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
                 allow_unlisted=q["project"] == "APP07", request=q)
-    final = get(api, repo, "/releases/" + str(rid), method="PATCH",
+    final = publisher_operation("PUBLISH", get, api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)
     exact_assets(final, specs, ids)
@@ -2104,14 +2133,14 @@ def dev01_recovered_browser_report(q, report):
 def dev03_resume_read(label, operation, *args, **kwargs):
     # Fixed diagnostic categories only, without printing private data or exception text.
     try:
-        return operation(*args, **kwargs)
+        return publisher_operation(label, operation, *args, **kwargs)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, ValueError) else ""
         if (reason.startswith("DEV03_") and reason in DEV03_RESUME_REASONS
                 or re.fullmatch(r"DEV03_RESUME_READ_(?:OWNING|PROOFS|PRIOR_ISSUE|HISTORY_LOG|HISTORY_PARSE|PRIOR_VERIFY|ORIGINAL|DRAFT)_(?:API_FRAME|SCHEMA|TIMEOUT|ASSERTION|UNKNOWN)",reason)
                 or reason in {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT",
                               "DEV03_HISTORY_LOG_UNCLASSIFIED"}
-                or re.fullmatch(r"API_HTTP_(?:[1-5][0-9]{2}|UNKNOWN)",reason)):
+                or publisher_http_reason(reason)):
             raise ValueError(reason) from None
         category = ("API_FRAME" if reason in ("API_HEADER_FRAME","API_STATUS_LINE") else
                     "SCHEMA" if isinstance(exc,(KeyError,TypeError,AttributeError,IndexError)) else
@@ -2284,6 +2313,24 @@ def private_resume_prior_issue(api, q):
 dev03_resume_prior_issue = private_resume_prior_issue
 
 
+def stage_originals(api, q, root, repo, recovery):
+    """Stage retained bytes only; never read a Draft or receive another credential."""
+    for name, a in assets(q).items():
+        raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True)
+               if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
+        write_private(root / name, raw)
+    if dev03_dual(q):
+        dev03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")),
+                        local_file(root, "SHA256SUMS"))
+    if app03_adjacent_merge(q):
+        app03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")))
+    if dev01_split_recovery(q):
+        dev01_recovered_browser_report(q,load(local_file(root,"STATIC_BROWSER_PROOF.json")))
+    publisher_operation("FINAL_GOV", main_is, api, GOV, q["gov"])
+    publisher_operation("FINAL_MAIN", main_identity, api, repo, q)
+    write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
+
+
 def stage(api, q, root):
     recovery = private_draft_recovery(q)
     repo = dev03_resume_read("OWNING", gov_owning, api, q) if recovery else gov_owning(api, q)
@@ -2300,20 +2347,9 @@ def stage(api, q, root):
         dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q)
     if q["action"] != "resume" and not recovery:
         absent(api, repo, "v" + q["version"])
-    for name, a in assets(q).items():
-        raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True)
-               if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
-        write_private(root / name, raw)
-    if dev03_dual(q):
-        dev03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")),
-                        local_file(root, "SHA256SUMS"))
-    if app03_adjacent_merge(q):
-        app03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")))
-    if dev01_split_recovery(q):
-        dev01_recovered_browser_report(q,load(local_file(root,"STATIC_BROWSER_PROOF.json")))
-    main_is(api, GOV, q["gov"])
-    main_identity(api, repo, q)
-    write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
+    stage_originals(api, q, root, repo, recovery)
+    # Preserve the mandatory read-side Draft check and its original API binding.
+    # A staged marker alone is not a successful verify phase or write admission.
     if recovery:
         dev03_resume_read("DRAFT", resume_marker, api, q, root)
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
@@ -2361,7 +2397,7 @@ def publish(api, q, root):
     absent(api, repo, tag)
     specs = assets(q)
     notes = release_notes(q)
-    rel = get(api, repo, "/releases", method="POST", data={"tag_name": tag, "target_commitish": q["source"],
+    rel = publisher_operation("DRAFT_CREATE", get, api, repo, "/releases", method="POST", data={"tag_name": tag, "target_commitish": q["source"],
           "name": q["project"] + " " + tag, "body": notes, "draft": True, "prerelease": False, "make_latest": "true"})
     release_identity(rel, tag, q["source"], True)
     rid = rel["id"]
@@ -2369,13 +2405,13 @@ def publish(api, q, root):
     sole_draft(api, repo, tag, rid, q["source"],
                 allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
     if get(api, repo, "/git/ref/tags/" + tag, missing=True) is None:
-        get(api, repo, "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": q["source"]})
+        publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": q["source"]})
     tag_identity(api, repo, tag, q["source"])
     ids = {}
     for name, a in sorted(specs.items()):
         raw = local_file(root, name)
         check_bytes(raw, a)
-        ids[name] = asset_receipt(api.upload(repo, rid, name, raw), name, a)
+        ids[name] = asset_receipt(publisher_operation("UPLOAD", api.upload, repo, rid, name, raw), name, a)
         print("SHARED_PUBLISHER_UPLOADED_ASSET_ID=" + str(ids[name]), flush=True)
     draft = get(api, repo, "/releases/" + str(rid))
     release_identity(draft, tag, q["source"], True, rid)
@@ -2384,7 +2420,7 @@ def publish(api, q, root):
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
                 allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
-    final = get(api, repo, "/releases/" + str(rid), method="PATCH",
+    final = publisher_operation("PUBLISH", get, api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)
     exact_assets(final, specs, ids)
@@ -3257,7 +3293,7 @@ def cli(phase):
                  "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER", "DEV03_HISTORY_RECEIPT",
                  "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
                  "DEV03_HISTORY_MARKER_SEQUENCE", "DEV03_HISTORY_MARKER_RECEIPT_ORDER"}
-        raise ValueError(reason if reason in safe or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
+        raise ValueError(reason if reason in safe or publisher_http_reason(reason) or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
 
@@ -3280,12 +3316,12 @@ def execute_phase(phase, q, c, number):
             need(phase == "verify" or (ticket["action"] in ("issue", "resume") and
                  phase in ("authority-recheck", "recheck", ticket["action"], "readback")), "PRIVATE_PHASE")
             if phase == "verify":
-                resolved = private_request(ReadOnly(), ticket, c)
+                resolved = publisher_operation("PRIVATE_REQUEST", private_request, ReadOnly(), ticket, c)
                 write_private(root / "private-request.json", json.dumps(resolved).encode())
             else:
                 resolved = load(local_file(root, "private-request.json"))
                 if phase == "authority-recheck":
-                    need(resolved == private_request(ReadOnly(), ticket, c), "PRIVATE_DRIFT")
+                    need(resolved == publisher_operation("PRIVATE_REQUEST", private_request, ReadOnly(), ticket, c), "PRIVATE_DRIFT")
             q = resolved["request"]
             need(all(ticket[k] == q[k] for k in ("action", "project", "control")), "PRIVATE_BINDING")
             mark = {**mark, "private": resolved}
@@ -3357,11 +3393,11 @@ def execute_phase(phase, q, c, number):
             if phase in ("issue", "resume"):
                 api = App03MergeEvidence(api, load(raw), project=q["project"])
         if phase == "verify":
-            stage(api, q, root)
+            publisher_operation("VERIFY", stage, api, q, root)
         elif phase == "authority-recheck":
             if split_review:
                 api = App03MergeEvidence(ReadOnly(), project=q["project"])
-            gov_owning(api, q)
+            publisher_operation("AUTHORITY_RECHECK", gov_owning, api, q)
             staged(q, root)
             if split_review:
                 need(api.records, "PRIVATE_REVIEW_RECORD")
@@ -3377,13 +3413,13 @@ def execute_phase(phase, q, c, number):
         elif phase == "issue":
             need(load(local_file(root, "authority.json")) == mark and
                  load(local_file(root, "authorized.json")) == mark, "FINAL_ADMISSION")
-            publish(api, q, root)
+            publisher_operation("ISSUE", publish, api, q, root)
         elif phase == "resume":
             need(load(local_file(root, "authority.json")) == mark and
                  load(local_file(root, "authorized.json")) == mark, "FINAL_ADMISSION")
-            resume_publish(api, q, root)
+            publisher_operation("RESUME", resume_publish, api, q, root)
         elif phase == "readback":
-            readback(api, q, root)
+            publisher_operation("READBACK", readback, api, q, root)
         else:
             raise ValueError("PHASE")
     print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
