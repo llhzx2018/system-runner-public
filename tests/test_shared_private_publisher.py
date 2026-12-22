@@ -2329,6 +2329,40 @@ class PublishTests(unittest.TestCase):
                     p.resume_publish(api,q,root)
             self.assertEqual(api.mutations,[])
 
+    def test_resume_reuses_same_phase_identity_without_skipping_push_or_final_gate(self):
+        q = self.resume_request()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.setup_stage(root, q)
+            api = Fake(q)
+            self.setup_resume_draft(api, q)
+            with patch.object(p, "scope", wraps=p.scope) as scope, \
+                 patch.object(p, "main_identity", wraps=p.main_identity) as identity, \
+                 patch.object(p, "commit_tree", wraps=p.commit_tree) as commits, \
+                 patch.object(p, "staged", wraps=p.staged) as stage:
+                p.resume_publish(api, q, root)
+                scope.assert_called_once_with(api, q["project"], write=True)
+                self.assertEqual(identity.call_count, 2)
+                self.assertEqual(commits.call_count, 2)
+                self.assertEqual(stage.call_count, 1)
+            self.assertFalse(api.rel["draft"])
+            p.readback(api, q, root)
+
+    def test_resume_refused_push_scope_never_reads_draft_or_mutates(self):
+        q = self.resume_request()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.setup_stage(root, q)
+            api = Fake(q)
+            self.setup_resume_draft(api, q)
+            with patch.object(p, "scope", side_effect=ValueError("PUBLISHER_SCOPE")) as scope, \
+                 patch.object(p, "release_inventory") as inventory, \
+                 self.assertRaisesRegex(ValueError, "PUBLISHER_SCOPE"):
+                p.resume_publish(api, q, root)
+            scope.assert_called_once_with(api, q["project"], write=True)
+            inventory.assert_not_called()
+            self.assertEqual(api.mutations, [])
+
     def test_resume_existing_empty_draft_without_creating_second_release(self):
         q=self.resume_request()
         with tempfile.TemporaryDirectory() as d:
