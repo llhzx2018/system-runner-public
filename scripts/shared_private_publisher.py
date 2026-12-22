@@ -2002,6 +2002,7 @@ def dev03_history_lines(raw):
     # No raw log output. Reject marker echoes and malformed proof records.
     need(type(raw) is bytes and 0 < len(raw) <= 64*1024*1024, "DEV03_RESUME_FAILURE")
     rows = []
+    cleanup_setup = False
     prefixes = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
                 b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS")
     for line in raw.splitlines():
@@ -2011,7 +2012,18 @@ def dev03_history_lines(raw):
             need(not any(marker in line for marker in prefixes), "DEV03_RESUME_FAILURE")
             continue
         label, _, body = match_row.groups()
+        if body.startswith(b"##[group]"):
+            cleanup_setup = (body == b"##[group]Run set -Eeuo pipefail" and
+                             rows[-1:] == ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"] and
+                             label in (b"Always clean exact run-owned private staging", b"UNKNOWN STEP"))
+        elif body == b"##[endgroup]":
+            cleanup_setup = False
+        # The actual workflow's cleanup script prints this command in the
+        # setup group. It is never a proof; require the separate stdout marker.
+        if cleanup_setup and re.fullmatch(rb"(?:\x1b\[36;1m)?echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS(?:\x1b\[0m)?", body):
+            continue
         if any(marker in body for marker in prefixes):
+            need(not cleanup_setup, "DEV03_RESUME_FAILURE")
             need(any(body.startswith(marker) for marker in prefixes), "DEV03_RESUME_FAILURE")
             labels = {
                 b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=admit": b"Bind fresh exact Owner request and reviewed protected main",

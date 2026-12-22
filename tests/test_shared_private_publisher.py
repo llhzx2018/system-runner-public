@@ -527,6 +527,13 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
         lines+=["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
         raw=("\n".join("publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "+v for v in lines)).encode()
         self.assertEqual(p.dev03_history_lines(raw),lines)
+        prefix=b"publish\tUNKNOWN STEP\t2026-01-01T00:00:00Z "
+        setup=b"\n".join(prefix+v for v in (b"##[group]Run set -Eeuo pipefail",
+              b"\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",b"##[endgroup]"))
+        with_setup=b"\n".join(raw.splitlines()[:-1]+[setup,raw.splitlines()[-1]])
+        self.assertEqual(p.dev03_history_lines(with_setup),lines)
+        with self.assertRaisesRegex(ValueError,"DEV03_RESUME_FAILURE"):
+            p.dev03_history_lines(b"\n".join(with_setup.splitlines()[:-1]))
         for bad in (b"",raw+b"\n"+raw,raw.replace(b"publish\t",b"other\t"),
                     raw.replace(b"UNKNOWN STEP",b"Wrong step"),raw.replace(b"STOP=",b"STOP=wrong"),
                     raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
