@@ -207,10 +207,10 @@ def dev03_proofs(q):
          len({v["run"] for v in owning}) == len({v["job"] for v in owning}) == 2,
          "DEV03_OWNING_PROOFS")
     verify = [v for v in q["proofs"] if v["repo"] == "SYS03" and v["attempt"] == 1
-              and v["head"] == (q["resume_issue"]["head"] if q["action"] == "resume" else q["control"]) and
+              and v["head"] == (q["resume_issue"]["head"] if "resume_issue" in q else q["control"]) and
               v["step"] == "Read-only verify approved Private originals and owning identity"]
-    need((q["action"] == "verify" and len(q["proofs"]) == 2) or
-         (q["action"] in ("issue", "resume") and len(q["proofs"]) == 3 and len(verify) == 1),
+    need((q["action"] == "verify" and "resume_issue" not in q and len(q["proofs"]) == 2) or
+         ((q["action"] in ("issue", "resume") or "resume_issue" in q) and len(q["proofs"]) == 3 and len(verify) == 1),
          "DEV03_VERIFICATION")
     return tuple(next(v for v in owning if v["step"] == step)
                  for step in (DEV03_PRODUCT_STEP, DEV03_RETAIN_STEP))
@@ -250,7 +250,7 @@ def validate(body, *, private=False):
                       and q.get("project") == "APP03" and q.get("action") == "resume"
                       and pos(q.get("resume_release_id")))
     dev03_resume = (private and set(q) == dual_fields | {"resume_release_id", "resume_issue"}
-                    and q.get("project") == "DEV03" and q.get("action") == "resume"
+                    and q.get("project") == "DEV03" and q.get("action") in ("verify", "resume")
                     and pos(q.get("resume_release_id")))
     if dev03_resume:
         r = q["resume_issue"]
@@ -1950,6 +1950,33 @@ def dev01_recovered_browser_report(q, report):
     need(seen==expected,"DEV01_RECOVERY_BROWSER_REPORT")
 
 
+def dev03_resume_read(label, operation, *args, **kwargs):
+    # Fixed diagnostic categories only, without printing private data or exception text.
+    try:
+        return operation(*args, **kwargs)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else ""
+        if (reason.startswith("DEV03_") and reason in DEV03_RESUME_REASONS
+                or re.fullmatch(r"DEV03_RESUME_READ_(?:OWNING|PROOFS|PRIOR_ISSUE|HISTORY_LOG|HISTORY_PARSE|PRIOR_VERIFY|ORIGINAL|DRAFT)_(?:API_FRAME|SCHEMA|TIMEOUT|ASSERTION|UNKNOWN)",reason)
+                or reason in {"API_HTTP_401", "API_HTTP_403", "API_HTTP_404", "API_HTTP_429",
+                              "API_HTTP_502", "API_HTTP_503", "API_HTTP_504", "API_HTTP_UNKNOWN"}):
+            raise ValueError(reason) from None
+        category = ("API_FRAME" if reason in ("API_HEADER_FRAME","API_STATUS_LINE") else
+                    "SCHEMA" if isinstance(exc,(KeyError,TypeError,AttributeError,IndexError)) else
+                    "TIMEOUT" if isinstance(exc,subprocess.TimeoutExpired) else
+                    "ASSERTION" if isinstance(exc,ValueError) else "UNKNOWN")
+        raise ValueError("DEV03_RESUME_READ_"+label+"_"+category) from None
+
+
+DEV03_RESUME_REASONS = {
+    "DEV03_RESUME_FIELDS", "DEV03_RESUME_RUN", "DEV03_RESUME_OWNER",
+    "DEV03_RESUME_IDENTITY", "DEV03_RESUME_CONTROL", "DEV03_RESUME_JOB",
+    "DEV03_RESUME_FAILURE", "DEV03_OWNING_PROOFS", "DEV03_VERIFICATION",
+    "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION", "DEV03_CONTROL_ANCESTRY",
+    "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB", "DEV03_HOLD_PARENT", "DEV03_HOLD_REF",
+    "DEV03_MACHINE_PROOF", "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS"}
+
+
 def dev03_resume_prior_issue(api, q):
     """Resume only a failed exact private issuance, never a fresh draft."""
     r = q["resume_issue"]
@@ -1992,29 +2019,35 @@ def dev03_resume_prior_issue(api, q):
          and steps.get("Existing isolated Publisher for exact approved original bytes") == "failure"
          and steps.get("Independently re-download all official remote assets read-only") == "skipped",
          "DEV03_RESUME_JOB")
-    lines = app06_job_lines(get(api, REPO, "/actions/jobs/" + str(r["job"]) + "/logs", binary=True))
+    raw = dev03_resume_read("HISTORY_LOG", get, api, REPO, "/actions/jobs/" + str(r["job"]) + "/logs", binary=True)
+    lines = dev03_resume_read("HISTORY_PARSE", app06_job_lines, raw)
     need([v for v in lines if v.startswith("SHARED_PUBLISHER_STOP=")] ==
          ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
          and all(lines.count("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase) == 1
                  for phase in ("admit", "verify", "authority-recheck", "recheck"))
          and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS") == 1, "DEV03_RESUME_FAILURE")
-    dev01_prior_verify(api, previous, project="DEV03")
+    dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project="DEV03")
 
 
 def stage(api, q, root):
-    repo = gov_owning(api, q)
+    recovery = dev03_dual(q) and "resume_issue" in q
+    repo = dev03_resume_read("OWNING", gov_owning, api, q) if recovery else gov_owning(api, q)
     if q["proofs"]:
-        proof_refs(api, q, repo)
+        if recovery:
+            dev03_resume_read("PROOFS", proof_refs, api, q, repo)
+        else:
+            proof_refs(api, q, repo)
     if dev01_split_recovery(q) and q["action"]=="issue":
         dev01_prior_verify(api,q)
     if dev03_dual(q) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="DEV03")
-    if dev03_dual(q) and q["action"]=="resume":
-        dev03_resume_prior_issue(api, q)
-    if q["action"] != "resume":
+    if recovery:
+        dev03_resume_read("PRIOR_ISSUE", dev03_resume_prior_issue, api, q)
+    if q["action"] != "resume" and not recovery:
         absent(api, repo, "v" + q["version"])
     for name, a in assets(q).items():
-        raw = read_blob(api, repo, q["hold_tree"], a, q, emit=True)
+        raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True)
+               if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
         write_private(root / name, raw)
     if dev03_dual(q):
         dev03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")),
@@ -2026,8 +2059,8 @@ def stage(api, q, root):
     main_is(api, GOV, q["gov"])
     main_identity(api, repo, q)
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
-    if dev03_dual(q) and q["action"] == "resume":
-        resume_marker(api, q, root)
+    if recovery:
+        dev03_resume_read("DRAFT", resume_marker, api, q, root)
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
 
 
@@ -2960,6 +2993,9 @@ def cli(phase):
                 "DEV03_ORIGINAL_PROVENANCE", "DEV03_ORIGINAL_SUMS", "PRIVATE_VERIFY_PROJECT",
                 "DEV03_RESUME_FIELDS", "DEV03_RESUME_RUN", "DEV03_RESUME_OWNER",
                 "DEV03_RESUME_IDENTITY", "DEV03_RESUME_CONTROL", "DEV03_RESUME_JOB", "DEV03_RESUME_FAILURE"}
+        safe |= {"DEV03_RESUME_READ_"+stage+"_"+category
+                 for stage in ("OWNING","PROOFS","PRIOR_ISSUE","HISTORY_LOG","HISTORY_PARSE","PRIOR_VERIFY","ORIGINAL","DRAFT")
+                 for category in ("API_FRAME","SCHEMA","TIMEOUT","ASSERTION","UNKNOWN") }
         raise ValueError(reason if reason in safe else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
