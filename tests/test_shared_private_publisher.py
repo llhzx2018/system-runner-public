@@ -359,6 +359,47 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
                 p.ReadOnly().call("repos/llhzx2018/dev-ui/actions/jobs/123/logs", binary=True)
             self.assertEqual(invoke.call_count, 1)
 
+    def test_verified_job_history_uses_existing_exact_attempt_reader(self):
+        raw = b"v085-retain\tUNKNOWN STEP\t2026-12-22T00:00:00Z MACHINE=PASS\n"
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic", "GH_DEBUG": "secret"}, clear=True), \
+             patch.object(p.subprocess, "run") as invoke:
+            invoke.return_value = p.subprocess.CompletedProcess([], 0, raw, b"")
+            result = p.ReadOnly().call("repos/llhzx2018/dev-ui/actions/jobs/123/logs",
+                                       binary=True, history_run=456)
+            self.assertEqual(result, raw)
+            self.assertEqual(invoke.call_args.args[0], ["gh", "run", "view", "456", "--repo",
+                "llhzx2018/dev-ui", "--attempt", "1", "--job", "123", "--log"])
+            self.assertEqual(invoke.call_args.kwargs["env"]["GH_TOKEN"], "synthetic")
+            self.assertNotIn("GH_DEBUG", invoke.call_args.kwargs["env"])
+            self.assertEqual(invoke.call_count, 1)
+
+    def test_exact_history_nonzero_and_empty_never_accept_partial_output(self):
+        path = "repos/llhzx2018/dev-ui/actions/jobs/123/logs"
+        for rc, out, err, reason in (
+            (1, b"MACHINE=PASS", b"HTTP 200: invalid response", "API_CLI_HTTP_2XX_NONZERO"),
+            (1, b"MACHINE=PASS", b"HTTP 302: redirect failed", "API_CLI_HTTP_REDIRECT_NONZERO"),
+            (1, b"MACHINE=PASS", b"HTTP 403: forbidden", "API_HTTP_403"),
+            (1, b"MACHINE=PASS", b"unknown failure", "DEV01_HISTORY_LOG_UNCLASSIFIED"),
+            (0, b"", b"", "DEV01_HISTORY_LOG_SIZE")):
+            with self.subTest(reason=reason), patch.dict(p.os.environ, {"GH_TOKEN": "synthetic"}), \
+                 patch.object(p.subprocess, "run", return_value=p.subprocess.CompletedProcess([], rc, out, err)) as invoke, \
+                 self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                p.ReadOnly().call(path, binary=True, history_run=456)
+            self.assertEqual(invoke.call_count, 1)
+
+    def test_history_reader_scope_and_api_http_success_nonzero(self):
+        with patch.object(p.subprocess, "run") as invoke:
+            for path in ("repos/llhzx2018/dev-ui/releases/assets/123",
+                         "repos/llhzx2018/app-cloud/actions/jobs/123/logs"):
+                with self.assertRaisesRegex(ValueError, "DEV01_HISTORY_SCOPE"):
+                    p.ReadOnly().call(path, binary=True, history_run=456)
+            self.assertFalse(invoke.called)
+        for status, reason in ((200, "API_CLI_HTTP_2XX_NONZERO"),
+                               (302, "API_CLI_HTTP_REDIRECT_NONZERO")):
+            error, invoke, _ = self.run_api(1, ("HTTP/2 " + str(status) + " Response\r\n\r\n{}").encode())
+            self.assertEqual(str(error), reason)
+            self.assertEqual(invoke.call_count, 1)
+
     def test_not_found_missing_preserves_read_only_behavior(self):
         completed = p.subprocess.CompletedProcess(
             ["gh"], 1, b"HTTP/1.1 404 Not Found\r\n\r\n{}",
@@ -1842,6 +1883,27 @@ class Dev01ReviewedControlTests(unittest.TestCase):
         q["action"] = "issue"
         with self.assertRaisesRegex(ValueError, "DEV01_RECOVERY_VERIFY_REQUIRED"):
             p.validate(p.PREFIX + json.dumps(q), private=True)
+
+    def test_separate_dev01_cli_display_prefix_does_not_replace_proof(self):
+        q, api, extra, _ = self.separate_retention_fixture()
+        names = {"32": "v085-hold-preflight", "33": "v085-package", "42": "v085-package",
+                 "43": "v085-retain", "52": "v085-retain", "15": "v085-retain"}
+        for job, name in names.items():
+            key = "/actions/jobs/" + job + "/logs"
+            extra[key] = b"".join((name + "\tUNKNOWN STEP\t").encode() + line
+                                  for line in extra[key].splitlines(keepends=True))
+        with patch.object(api, "call", wraps=api.call) as calls:
+            p.main_identity(api, p.profile("DEV01")[0], q)
+            p.main_identity(api, p.profile("DEV01")[0], q)
+            actual = {int(c.args[0].split("/")[-2]): c.kwargs["history_run"]
+                      for c in calls.call_args_list if "/logs" in c.args[0]}
+            self.assertEqual(actual, {32: 31, 33: 31, 42: 41, 43: 41, 52: 51, 15: 12})
+        # A successful transport or shell echo is not a successful proof.
+        q, api, extra, _ = self.separate_retention_fixture()
+        key = "/actions/jobs/15/logs"
+        extra[key] = extra[key].replace(b"DEV01_V085_HOLD_WRITE=PASS", b"echo DEV01_V085_HOLD_WRITE=PASS")
+        with self.assertRaises(ValueError):
+            p.main_identity(api, p.profile("DEV01")[0], q)
 
     def test_separate_dev01_retention_rejects_unproved_recovery(self):
         for case in ("duplicate_run", "duplicate_job", "wrong_history", "package_run_success", "failed_retain_success",
