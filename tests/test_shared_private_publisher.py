@@ -327,6 +327,38 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
         data, _, _ = self.run_api(0, b"HTTP/2.0 200 OK\r\n\r\n\x00\xff", binary=True)
         self.assertEqual(data, b"\x00\xff")
 
+    def test_job_log_uses_documented_accept_without_changing_raw_bytes(self):
+        raw = b"2026-12-22T00:00:00Z MACHINE=PASS\n"
+        completed = p.subprocess.CompletedProcess(["gh"], 0, b"HTTP/2 200 OK\r\n\r\n" + raw, b"")
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \
+             patch.object(p.subprocess, "run", return_value=completed) as invoke:
+            self.assertEqual(p.ReadOnly().call("repos/llhzx2018/dev-ui/actions/jobs/123/logs", binary=True), raw)
+            self.assertEqual(invoke.call_count, 1)
+            args = invoke.call_args.args[0]
+            self.assertIn("Accept: application/vnd.github+json", args)
+            self.assertNotIn("Accept: application/octet-stream", args)
+            self.assertEqual(invoke.call_args.kwargs["env"]["GH_TOKEN"], "synthetic-secret")
+
+    def test_release_asset_still_uses_octet_stream(self):
+        raw = b"\x00\xff"
+        completed = p.subprocess.CompletedProcess(["gh"], 0, b"HTTP/2 200 OK\r\n\r\n" + raw, b"")
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \
+             patch.object(p.subprocess, "run", return_value=completed) as invoke:
+            self.assertEqual(p.ReadOnly().call("repos/llhzx2018/dev-ui/releases/assets/123", binary=True), raw)
+            self.assertIn("Accept: application/octet-stream", invoke.call_args.args[0])
+
+    def test_job_log_media_error_and_permission_denial_fail_closed(self):
+        for status, reason in ((415, "API_HTTP_415_JOB_LOG_MEDIA"), (403, "API_HTTP_403"),
+                               (401, "API_HTTP_401")):
+            completed = p.subprocess.CompletedProcess(["gh"], 1,
+                ("HTTP/2 " + str(status) + " Error\r\n\r\n").encode() + b'{"message":"private-response"}',
+                ("gh: HTTP " + str(status)).encode())
+            with self.subTest(status=status), patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \
+                 patch.object(p.subprocess, "run", return_value=completed) as invoke, patch("builtins.print"), \
+                 self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                p.ReadOnly().call("repos/llhzx2018/dev-ui/actions/jobs/123/logs", binary=True)
+            self.assertEqual(invoke.call_count, 1)
+
     def test_not_found_missing_preserves_read_only_behavior(self):
         completed = p.subprocess.CompletedProcess(
             ["gh"], 1, b"HTTP/1.1 404 Not Found\r\n\r\n{}",
