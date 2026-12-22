@@ -1973,7 +1973,8 @@ DEV03_RESUME_REASONS = {
     "DEV03_RESUME_FIELDS", "DEV03_RESUME_RUN", "DEV03_RESUME_OWNER",
     "DEV03_RESUME_IDENTITY", "DEV03_RESUME_CONTROL", "DEV03_RESUME_JOB",
     "DEV03_RESUME_FAILURE", "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER",
-    "DEV03_HISTORY_RECEIPT", "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE",
+    "DEV03_HISTORY_RECEIPT", "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
+                 "DEV03_HISTORY_MARKER_SEQUENCE", "DEV03_HISTORY_MARKER_RECEIPT_ORDER",
     "DEV03_OWNING_PROOFS", "DEV03_VERIFICATION",
     "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION", "DEV03_CONTROL_ANCESTRY",
     "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB", "DEV03_HOLD_PARENT", "DEV03_HOLD_REF",
@@ -2010,7 +2011,7 @@ def dev03_history_lines(raw, run, control):
     expected += [b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS", b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
     markers = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS", b"VF_PHASE_RECEIPT=")
-    rows, receipts, stamps = [], [], []
+    records = []
     layout = None
     for line in raw.splitlines():
         if not any(marker in line for marker in markers):
@@ -2022,16 +2023,23 @@ def dev03_history_lines(raw, run, control):
         kind = bool(prefix)
         need(layout is None or layout == kind, "DEV03_HISTORY_FORMAT")
         layout = kind
-        # Observed workflow setup echo: never count it as cleanup proof.
-        if re.fullmatch(rb"(?:\x1b\[[0-9;]+m)*echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS(?:\x1b\[[0-9;]+m)*", body):
-            need(rows == expected[:-1] and len(receipts) == 5, "DEV03_HISTORY_ORDER")
-            continue
+        # ANSI SGR and surrounding whitespace are display-only. Preserve
+        # exact marker and receipt content, and use original timestamp order.
+        body = re.sub(rb"\x1b\[[0-9;]+m", b"", body).strip(b" \t")
         try:
-            ts = dt.datetime.fromisoformat(stamp.decode("ascii").replace("Z","+00:00"))
+            dt.datetime.fromisoformat(stamp.decode("ascii").replace("Z","+00:00"))
         except (ValueError, UnicodeError):
             raise ValueError("DEV03_HISTORY_FORMAT") from None
-        need(not stamps or stamps[-1] <= ts, "DEV03_HISTORY_ORDER")
-        stamps.append(ts)
+        base, _, frac = stamp[:-1].partition(b".")
+        need(len(frac)<=9, "DEV03_HISTORY_FORMAT")
+        records.append((base+frac.ljust(9,b"0"), body))
+    records.sort(key=lambda v:v[0])
+    rows, receipts, echo_count = [], [], 0
+    for _, body in records:
+        if body == b"echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS":
+            echo_count += 1
+            need(echo_count==1 and rows==expected[:-1] and len(receipts)==5, "DEV03_HISTORY_ORDER")
+            continue
         if body.startswith(b"VF_PHASE_RECEIPT="):
             need(len(receipts) < len(phases) and len(rows) == len(receipts)+1,
                  "DEV03_HISTORY_ORDER")
@@ -2046,8 +2054,10 @@ def dev03_history_lines(raw, run, control):
                              "run":str(run)}, "DEV03_HISTORY_RECEIPT")
             receipts.append(phase)
         else:
-            need(len(rows) < len(expected) and body == expected[len(rows)]
-                 and len(rows) == len(receipts), "DEV03_HISTORY_MARKER")
+            need(body in expected, "DEV03_HISTORY_MARKER_BODY")
+            need(body not in rows, "DEV03_HISTORY_MARKER_DUPLICATE")
+            need(len(rows)<len(expected) and body==expected[len(rows)], "DEV03_HISTORY_MARKER_SEQUENCE")
+            need(len(rows)==len(receipts), "DEV03_HISTORY_MARKER_RECEIPT_ORDER")
             rows.append(body)
     need(rows == expected and receipts == list(phases), "DEV03_HISTORY_INCOMPLETE")
     return [v.decode("ascii") for v in rows]
@@ -3075,7 +3085,8 @@ def cli(phase):
                  for category in ("API_FRAME","SCHEMA","TIMEOUT","ASSERTION","UNKNOWN") }
         safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED",
                  "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER", "DEV03_HISTORY_RECEIPT",
-                 "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE"}
+                 "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
+                 "DEV03_HISTORY_MARKER_SEQUENCE", "DEV03_HISTORY_MARKER_RECEIPT_ORDER"}
         raise ValueError(reason if reason in safe or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
