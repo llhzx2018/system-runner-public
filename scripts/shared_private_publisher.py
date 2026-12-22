@@ -2603,7 +2603,7 @@ def app07_hold_write(api, q, root):
         hold = created.get("sha")
         need(match(HEX, hold), "APP07_HOLD_CREATED_COMMIT")
         main_is(api, repo, q["source"])
-        remote = publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST",
+        remote = get(api, repo, "/git/refs", method="POST",
                      data={"ref": "refs/heads/" + APP07_HOLD_REF, "sha": hold})
         need(remote.get("object", {}).get("sha") == hold, "APP07_HOLD_CREATED_REF")
     else:
@@ -3190,7 +3190,7 @@ def app06_hold_write(api, q, root):
     revalidate()
     existing = get(api, repo, ref, missing=True)
     if existing is None:
-        created = publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST",
+        created = get(api, repo, "/git/refs", method="POST",
                       data={"ref": "refs/heads/" + APP06_HOLD_REF, "sha": APP06_SOURCE})
         need(created.get("ref") == "refs/heads/" + APP06_HOLD_REF and
              created.get("object", {}).get("sha") == APP06_SOURCE, "APP06_COMMON_HOLD_RESERVATION")
