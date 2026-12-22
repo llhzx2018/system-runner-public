@@ -356,11 +356,13 @@ def dev01_split_recovery(q):
 def dev01_reviewed_control_request(q):
     """Post-product normal control merge using the existing reviewed-control request."""
     r = q.get("reviewed_control")
+    fields = {"pr", "source", "tree", "merge", "run", "job"}
+    if dev01_split_recovery(q): fields.add("original")
+    if dev01_separate_retention(q): fields.add("retention_recovery")
     need(q.get("project") == "DEV01" and q.get("action") in ("verify", "issue")
          and q.get("source") == DEV01_V085_SOURCE and q.get("tree") == DEV01_V085_TREE
          and q.get("version") == "0.8.5"
-         and isinstance(r, dict) and set(r) == ({"pr", "source", "tree", "merge", "run", "job", "original"}
-             if dev01_split_recovery(q) else {"pr", "source", "tree", "merge", "run", "job"})
+         and isinstance(r, dict) and set(r) == fields
          and all(pos(r[k]) for k in ("pr", "run", "job"))
          and all(match(HEX, r[k]) for k in ("source", "tree", "merge"))
          and r["merge"] == q.get("integrated_source") and r["tree"] == q.get("integrated_tree")
@@ -373,10 +375,13 @@ def dev01_reviewed_control_request(q):
              and match(HEX,old["head"]) and old["head"] not in (q["source"],r["merge"])
              and old["run"] != r["run"] and len({old["preflight_job"],old["package_job"],r["job"]})==3,
              "DEV01_RECOVERY_ORIGIN")
+        if dev01_separate_retention(q):
+            dev01_separate_retention_refs(q, r, old)
     proofs = [p for p in q.get("proofs", []) if p.get("repo") == "OWNING"
               and p.get("run") == r["run"] and p.get("job") == r["job"]
               and p.get("head") == r["merge"] and p.get("attempt") == 1
-              and p.get("step") == ("DEV01 bounded package" if dev01_split_recovery(q) else "DEV01 bounded preflight")]
+              and p.get("step") == ("DEV01 bounded retain" if dev01_separate_retention(q) else
+                                     "DEV01 bounded package" if dev01_split_recovery(q) else "DEV01 bounded preflight")]
     need(len(proofs) == 1, "REVIEWED_CONTROL_PROOF_REQUIRED")
     return r, proofs[0]
 
@@ -865,6 +870,73 @@ def dev01_recovery_json(lines,prefix):
     return result
 
 
+def dev01_separate_retention(q):
+    return dev01_split_recovery(q) and "retention_recovery" in q["reviewed_control"]
+
+
+def dev01_separate_retention_refs(q, r, old):
+    z = r["retention_recovery"]
+    need(isinstance(z, dict) and set(z) == {"package_run", "package_job", "package_head", "failed_retain_job",
+                                          "readback_run", "readback_job", "readback_head"}
+         and all(pos(z[k]) for k in ("package_run", "package_job", "failed_retain_job", "readback_run", "readback_job"))
+         and all(match(HEX, z[k]) for k in ("package_head", "readback_head"))
+         and len({q["source"], old["head"], z["package_head"], z["readback_head"], r["merge"]}) == 5
+         and len({old["run"], z["package_run"], z["readback_run"], r["run"]}) == 4
+         and len({old["preflight_job"], old["package_job"], z["package_job"], z["failed_retain_job"],
+                  z["readback_job"], r["job"]}) == 6, "DEV01_RECOVERY_ORIGIN")
+    return z
+
+
+def dev01_separate_retention_jobs(api, repo, q, r, history, cleanup, erase):
+    z = dev01_separate_retention_refs(q, r, r["original"])
+    heads = {x["merge"]: (i, x["tree"]) for i, x in enumerate(history)}
+    sequence = (r["merge"], z["readback_head"], z["package_head"], r["original"]["head"])
+    need(all(h in heads for h in sequence), "DEV01_RECOVERY_HISTORY")
+    order = [heads[h][0] for h in sequence]
+    need(order[0] == 0 and all(a < b for a, b in zip(order, order[1:])), "DEV01_RECOVERY_HISTORY")
+    package = dict(run=z["package_run"], job=z["package_job"], merge=z["package_head"], tree=heads[z["package_head"]][1])
+    readback = dict(run=z["readback_run"], job=z["readback_job"], merge=z["readback_head"], tree=heads[z["readback_head"]][1])
+    package_jobs = dev01_recovery_job_inventory(api, repo, package["run"], package["merge"], "failure")
+    dev01_recovery_job(package_jobs, package["run"], "v085-hold-preflight", None, "skipped", ())
+    dev01_recovery_job(package_jobs, package["run"], "v085-package", package["job"], "success",
+                       (("DEV01 bounded package", "success"), erase, cleanup))
+    failed = dev01_recovery_job(package_jobs, package["run"], "v085-retain", z["failed_retain_job"], "failure",
+                               (("DEV01 bounded retain", "failure"), cleanup))
+    for ref in (readback, r):
+        jobs = dev01_recovery_job_inventory(api, repo, ref["run"], ref["merge"], "success")
+        dev01_recovery_job(jobs, ref["run"], "v085-hold-preflight", None, "skipped", ())
+        dev01_recovery_job(jobs, ref["run"], "v085-package", None, "skipped", ())
+        keep = dev01_recovery_job(jobs, ref["run"], "v085-retain", ref["job"], "success",
+                                  (("DEV01 bounded retain", "success"), cleanup))
+    expected = {(ref["run"], ref["job"], ref["merge"], 1, "DEV01 bounded retain") for ref in (readback, r)}
+    actual = {(p["run"], p["job"], p["head"], p["attempt"], p["step"]) for p in q["proofs"] if p["repo"] == "OWNING"}
+    need(actual == expected, "DEV01_RECOVERY_PROOFS")
+    return package, readback, failed, keep
+
+
+def dev01_separate_retention_logs(q, r, package, readback, failed, keep, logs, identity, common):
+    no_product = ("DEV01_RELEASE_BUILD=", "DEV01_RELEASE_STAGE=", "DEV01_RELEASE_SERIALIZE=",
+                  "DEV01_RELEASE_EXACT_PACKAGE_BROWSER=", "DEV01_V085_BLOCKED=")
+    dev01_recovery_markers(logs(failed["id"]), identity(package["merge"], package["tree"]),
+        common + ("DEV01_V085_BLOCKED=HOLD_GIT_PUSH;CLASS=ValueError",),
+        ("DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS", "DEV01_V085_HOLD_WRITE=PASS"))
+    qualified = dev01_recovery_markers(logs(readback["job"]), identity(readback["merge"], readback["tree"]),
+        common + ("DEV01_HOLD_ROUTE_QUALIFICATION=PASS;DRY_RUN_ONLY;PRIOR_PUSH_CAUSE=NOT_PROVEN;NO_WRITE;ORIGINAL_SPOOL_PRESERVED",
+                  "DEV01_V085_HOLD_READBACK=PASS"),
+        no_product + ("DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS", "DEV01_V085_HOLD_WRITE="))
+    retained = dev01_recovery_markers(logs(keep["id"]), identity(r["merge"], r["tree"]),
+        common + ("DEV01_HOLD_PROXY_INHERITANCE=PASS;APPROVED_PUBLIC_MODULE;NO_CONFIG_CHANGE",
+                  "DEV01_V085_HOLD_WRITE=PASS;ORIGINAL_SPOOL_PRESERVED", "DEV01_V085_HOLD_READBACK=PASS"),
+        no_product + ("DEV01_HOLD_ROUTE_QUALIFICATION=",))
+    ledger = {n: {k: a[k] for k in ("bytes", "sha256", "blob")} for n, a in assets(q).items()}
+    expected = {"run": str(package["run"]), "source": q["source"], "tree": q["tree"], "assets": ledger}
+    for lines in (qualified, retained):
+        need(dev01_recovery_json(lines, "DEV01_HOLD_READBACK_ORIGINAL_LEDGER=") == expected,
+             "DEV01_RECOVERY_ORIGINAL_LEDGER")
+    return retained
+
+
+
 def dev01_recovered_control(api,repo,q,r,history):
     old=r["original"]
     earlier=[x for x in history if x["merge"]==old["head"]]
@@ -878,17 +950,22 @@ def dev01_recovered_control(api,repo,q,r,history):
     dev01_recovery_job(old_jobs,old["run"],"v085-package",old["package_job"],"failure",
                        (("DEV01 bounded package","failure"),erase,cleanup))
     dev01_recovery_job(old_jobs,old["run"],"v085-retain",None,"skipped",())
-    jobs=dev01_recovery_job_inventory(api,repo,r["run"],r["merge"],"success")
-    dev01_recovery_job(jobs,r["run"],"v085-hold-preflight",None,"skipped",())
-    dev01_recovery_job(jobs,r["run"],"v085-package",r["job"],"success",
-                       (("DEV01 bounded package","success"),erase,cleanup))
-    keep=dev01_recovery_job(jobs,r["run"],"v085-retain",None,"success",
-                            (("DEV01 bounded retain","success"),cleanup))
-    required_proofs={(r["job"],"DEV01 bounded package"),(keep["id"],"DEV01 bounded retain")}
-    actual_proofs={(x["job"],x["step"]) for x in q["proofs"] if x["repo"]=="OWNING"
-                   and x["run"]==r["run"] and x["head"]==r["merge"] and x["attempt"]==1}
-    need(required_proofs==actual_proofs and len({r["job"],keep["id"],old["package_job"],old["preflight_job"]})==4,
-         "DEV01_RECOVERY_PROOFS")
+    separate = dev01_separate_retention(q)
+    if separate:
+        package, readback, failed, keep = dev01_separate_retention_jobs(api, repo, q, r, history, cleanup, erase)
+    else:
+        package = r
+        jobs=dev01_recovery_job_inventory(api,repo,r["run"],r["merge"],"success")
+        dev01_recovery_job(jobs,r["run"],"v085-hold-preflight",None,"skipped",())
+        dev01_recovery_job(jobs,r["run"],"v085-package",r["job"],"success",
+                           (("DEV01 bounded package","success"),erase,cleanup))
+        keep=dev01_recovery_job(jobs,r["run"],"v085-retain",None,"success",
+                                (("DEV01 bounded retain","success"),cleanup))
+        required_proofs={(r["job"],"DEV01 bounded package"),(keep["id"],"DEV01 bounded retain")}
+        actual_proofs={(x["job"],x["step"]) for x in q["proofs"] if x["repo"]=="OWNING"
+                       and x["run"]==r["run"] and x["head"]==r["merge"] and x["attempt"]==1}
+        need(required_proofs==actual_proofs and len({r["job"],keep["id"],old["package_job"],old["preflight_job"]})==4,
+             "DEV01_RECOVERY_PROOFS")
     def identity(head,tree):
         return "DEV01_RELEASE_SOURCE="+q["source"]+";TREE="+q["tree"]+";CONTROL="+head+";CONTROL_TREE="+tree
     # Completed, exact-attempt job logs are immutable within this process.
@@ -911,7 +988,7 @@ def dev01_recovered_control(api,repo,q,r,history):
                      ("BUILD","STAGE","SERIALIZE","IDENTITY","EXTRACT","BROWSER_TOOLS"))+
         ("DEV01_V085_BLOCKED=PHASE_EXACT_PACKAGE_BROWSER;CLASS=Blocked",),
         ("DEV01_V085_ORIGINAL_SPOOL=PASS","DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS"))
-    recovered=dev01_recovery_markers(logs(r["job"]),identity(r["merge"],r["tree"]),
+    recovered=dev01_recovery_markers(logs(package["job"]),identity(package["merge"],package["tree"]),
         common+("DEV01_RECOVERY_ORIGINALS=PASS;ASSETS=7;NO_REBUILD",
                 "DEV01_RELEASE_EXTRACT=PASS","DEV01_RELEASE_EXACT_PACKAGE_BROWSER=PASS",
                 "DEV01_V085_ORIGINAL_SPOOL=PASS;ASSETS=8;NO_REBUILD",
@@ -922,10 +999,13 @@ def dev01_recovered_control(api,repo,q,r,history):
     ledger={n:{k:a[k] for k in ("bytes","sha256","blob")} for n,a in specs.items()
             if n!="STATIC_BROWSER_PROOF.json"}
     need(dev01_recovery_json(recovered,"DEV01_RECOVERY_ORIGINAL_LEDGER=")=={
-        "run":str(r["run"]),"original_run":str(old["run"]),"source":q["source"],"tree":q["tree"],
-        "control":r["merge"],"control_tree":r["tree"],"assets":ledger}, "DEV01_RECOVERY_ORIGINAL_LEDGER")
-    retained=dev01_recovery_markers(logs(keep["id"]),identity(r["merge"],r["tree"]),
-        common+("DEV01_V085_SPOOL_CLEANUP=PASS","DEV01_V085_RECOVER-RETAIN=PASS"))
+        "run":str(package["run"]),"original_run":str(old["run"]),"source":q["source"],"tree":q["tree"],
+        "control":package["merge"],"control_tree":package["tree"],"assets":ledger}, "DEV01_RECOVERY_ORIGINAL_LEDGER")
+    if separate:
+        retained = dev01_separate_retention_logs(q, r, package, readback, failed, keep, logs, identity, common)
+    else:
+        retained=dev01_recovery_markers(logs(keep["id"]),identity(r["merge"],r["tree"]),
+            common+("DEV01_V085_SPOOL_CLEANUP=PASS","DEV01_V085_RECOVER-RETAIN=PASS"))
     need(dev01_recovery_json(retained,"DEV01_V085_PRIVATE_HOLD_REMOTE_BYTES=PASS;")=={
         "repository":repo,"repository_id":profile("DEV01")[1],
         "ref":"refs/heads/private-hold/dev01-v0.8.5","source":q["source"],"tree":q["tree"],
