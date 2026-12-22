@@ -43,29 +43,3 @@ jobs:
           else
             echo 'WRITER_LIVE_COMPARE=NOT_APPLICABLE;UNCHANGED_CONTROL'
           fi
-
-      - name: Inspect exact historical public job marker structure (temporary read only)
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.id == 211045687 && github.event.pull_request.head.ref == 'fix/publisher-dev03-observed-log-format'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -Eeuo pipefail
-          set +x
-          python3 -B - <<'PY'
-          import re
-          from scripts import shared_private_publisher as p
-          raw=p.dev03_history_log(50963448594,157331257656)
-          known=b"^[[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS^[[0m"
-          count=0
-          for line in raw.splitlines():
-              m=re.fullmatch(rb"(?:(publish)\t[^\t]+\t)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)",line)
-              if m and re.sub(rb"\x1b\[[0-9;]+m",b"",m[3]).strip(b" \t")==known:
-                  count+=1
-          print("ACTUAL_EXACT_CARET_ECHO_COUNT="+str(count))
-          if count!=1:
-              raise SystemExit("OBSERVED_FORMAT_NOT_CONFIRMED")
-          rows=p.dev03_history_lines(raw,50963448594,"a6e8e49695ded49b37844eb4c6d01f93d97f18db")
-          if len(rows)!=6:
-              raise SystemExit("HISTORICAL_MARKER_INVENTORY")
-          print("ACTUAL_HISTORY_PARSER=PASS;MARKERS=6;RECEIPTS=5;ECHO_NOT_PROOF=YES")
-          PY
