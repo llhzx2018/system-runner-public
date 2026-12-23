@@ -2079,6 +2079,8 @@ def release_inventory(api, repo, tag):
 
 
 def absent(api, repo, tag):
+    # The read phase can reject visible conflicts, but cannot certify Draft
+    # absence. The writer repeats this complete inventory after push admission.
     need(get(api, repo, "/git/ref/tags/" + tag, missing=True) is None and
          get(api, repo, "/releases/tags/" + tag, missing=True) is None, "TAG_RELEASE_EXISTS")
     need(not release_inventory(api, repo, tag), "EXISTING_RELEASE_OR_DRAFT")
@@ -2440,6 +2442,12 @@ def exact_history_log(repo, run, job):
 def dev03_history_log(run, job):
     return exact_history_log(REPO, run, job)
 
+# Only a future original issue's own successful machine verify phase may
+# establish this contract. Neither a new request nor a new control SHA can
+# retroactively change the contract of an already stopped historical issue.
+DRAFT_WRITER_CONTRACT = b"SHARED_PUBLISHER_DRAFT_ROLE=WRITER_V1"
+
+
 def dev03_history_lines(raw, run, control):
     # Bind actual timestamped output to the exact selected job and its
     # machine receipts. CLI presentation labels can be wrong (see the
@@ -2450,7 +2458,8 @@ def dev03_history_lines(raw, run, control):
                 for phase in phases[:-1]]
     expected += [b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS", b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
     markers = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
-               b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS", b"VF_PHASE_RECEIPT=")
+               b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS", b"VF_PHASE_RECEIPT=",
+               b"SHARED_PUBLISHER_DRAFT_ROLE=")
     records = []
     layout = None
     for line in raw.splitlines():
@@ -2475,7 +2484,13 @@ def dev03_history_lines(raw, run, control):
         records.append((base+frac.ljust(9,b"0"), body))
     records.sort(key=lambda v:v[0])
     rows, receipts, echo_count = [], [], 0
+    writer_contract = False
     for _, body in records:
+        if body.startswith(b"SHARED_PUBLISHER_DRAFT_ROLE="):
+            need(body == DRAFT_WRITER_CONTRACT and not writer_contract and
+                 rows == expected[:1] and receipts == ["admit"], "DEV03_HISTORY_ORDER")
+            writer_contract = True
+            continue
         # The log CLI can render ESC as literal caret notation. Accept only
         # the exact observed setup echo, never as a successful cleanup record.
         if body in (b"echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS",
@@ -2503,7 +2518,7 @@ def dev03_history_lines(raw, run, control):
             need(len(rows)==len(receipts), "DEV03_HISTORY_MARKER_RECEIPT_ORDER")
             rows.append(body)
     need(rows == expected and receipts == list(phases), "DEV03_HISTORY_INCOMPLETE")
-    return [v.decode("ascii") for v in rows]
+    return [v.decode("ascii") for v in rows + ([DRAFT_WRITER_CONTRACT] if writer_contract else [])]
 
 
 def private_resume_prior_issue(api, q):
@@ -2558,6 +2573,7 @@ def private_resume_prior_issue(api, q):
                  for phase in ("admit", "verify", "authority-recheck", "recheck"))
          and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS") == 1, "DEV03_RESUME_FAILURE")
     dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project=q["project"])
+    return DRAFT_WRITER_CONTRACT.decode("ascii") in lines
 
 
 # Retain the existing test/caller name; both profiles use the same algorithm.
@@ -2642,19 +2658,22 @@ def stage(api, q, root):
         dev01_prior_verify(api,q,project="APP07")
     if sys02_module(q) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="SYS02")
+    writer_contract = False
     if recovery:
-        dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q)
+        writer_contract = dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q) is True
     if q["action"] != "resume" and not recovery:
         absent(api, repo, release_tag(q))
     stage_originals(api, q, root, repo, recovery)
-    # Original verification and Draft inspection are distinct responsibilities.
-    # Preserve the legacy mandatory Draft check and its original API binding;
-    # a failed historical read cannot be relocated to a writer by this change.
+    # Only the exact prior issue's machine-bound prospective contract may
+    # reserve Draft inspection for the already authorized writer. Legacy
+    # requests keep their mandatory read-side check and original API binding.
+    # No denied operation is retried or moved; no failure enables this branch.
     staged_original_bytes(q, root)
-    if recovery:
+    if recovery and not writer_contract:
         dev03_resume_read("DRAFT", inspect_existing_draft, api, q, root)
-    # Seal the existing admission marker only after ALL applicable checks pass.
-    # A failed Draft read must never leave a completed verification marker.
+    # Seal all applicable READ verification. For the prospective contract this
+    # is not a Draft qualification: resume_publish must still check scope,
+    # exact Draft, unique inventory, tag and every existing asset before writes.
     write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
 
@@ -3637,6 +3656,10 @@ def cli(phase):
                  "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
                  "DEV03_HISTORY_MARKER_SEQUENCE", "DEV03_HISTORY_MARKER_RECEIPT_ORDER"}
         raise ValueError(reason if reason in safe or publisher_http_reason(reason) or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
+    # Emit a public-safe capability witness only for a newly executed,
+    # successfully verified original issue. No old resume can acquire it.
+    if phase == "verify" and q["action"] == "issue":
+        print(DRAFT_WRITER_CONTRACT.decode("ascii"), flush=True)
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
 
