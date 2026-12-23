@@ -934,8 +934,21 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
             need(isinstance(rows, list) and len(rows) == len(changed)
                  and {x.get("filename") for x in rows} == changed, "REVIEWED_CONTROL_PR_FILES")
             for row in rows:
-                status = "added" if row["filename"] not in before else "modified"
-                need(row.get("status") == status and row.get("sha") == current[row["filename"]][2],
+                path = row["filename"]
+                status = "added" if path not in before else "modified"
+                # GitHub PR-files can report a null SHA for a pure mode change.
+                # Only the already-reviewed APP07 executable harness may use
+                # this representation. Both exact Git inventories must prove
+                # the same regular blob and size, with only executable mode
+                # changed. All other entries retain the exact PR SHA gate.
+                mode_only = (app07 and path == "scripts/verify_v014_atomic_qualification.py"
+                             and path in before and status == "modified"
+                             and before[path][0] == current[path][0] == "blob"
+                             and {before[path][1], current[path][1]} == {"100644", "100755"}
+                             and before[path][2:] == current[path][2:]
+                             and "sha" in row and row["sha"] is None)
+                need(row.get("status") == status and
+                     (row.get("sha") == current[path][2] or mode_only),
                      "REVIEWED_CONTROL_PR_BLOB")
         history.append(dict(pr=number, source=head, tree=current_tree, merge=cursor))
         cursor, current_tree, current, first = parent, parent_tree, before, False
@@ -3539,6 +3552,7 @@ def cli(phase):
                 "MAIN_SECURITY_REQUIRED", "MAIN_SECURITY_JOB", "CONTROL_CHECKOUT",
                 "REVIEWED_CONTROL_RUN", "REVIEWED_CONTROL_RUN_ANCESTRY", "REVIEWED_CONTROL_HISTORY",
                 "REVIEWED_CONTROL_BLOB", "REVIEWED_CONTROL_BASE_ANCESTRY", "REVIEWED_CONTROL_COMMENT",
+                "REVIEWED_CONTROL_PR_BLOB", "REVIEWED_CONTROL_PR_FILES",
                 "REVIEWED_CONTROL_NORMAL_MERGE", "REVIEWED_CONTROL_PR_INVENTORY",
                 "HOLD_SOURCE_ANCESTRY", "ORIGINAL_TREE_ENTRY", "ORIGINAL_SHA256",
                 "EXISTING_RELEASE_OR_DRAFT", "TAG_RELEASE_EXISTS", "DRAFT_UNIQUENESS",
