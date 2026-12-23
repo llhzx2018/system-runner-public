@@ -207,15 +207,20 @@ def app07_controlled(q):
 def app07_owning_proofs(q):
     refs = [x for x in q["proofs"] if x["repo"] == "OWNING"]
     need(len(refs) == 2 and {x["step"] for x in refs} == {APP07_PRODUCT_STEP, APP07_RETAIN_STEP}
-         and len({x["run"] for x in refs}) == 1 and len({x["job"] for x in refs}) == 2
-         and all(x["attempt"] == 1 and x["head"] == q["integrated_source"] for x in refs),
+         and len({x["job"] for x in refs}) == 2 and all(x["attempt"] == 1 for x in refs),
+         "APP07_OWNING_PROOFS")
+    product = next(x for x in refs if x["step"] == APP07_PRODUCT_STEP)
+    retain = next(x for x in refs if x["step"] == APP07_RETAIN_STEP)
+    need(retain["head"] == q["integrated_source"]
+         and (product["run"] == retain["run"]) == (product["head"] == retain["head"])
+         and (product["run"] == retain["run"] or product["run"] < retain["run"]),
          "APP07_OWNING_PROOFS")
     verify = [x for x in q["proofs"] if x["repo"] == "SYS03" and x["attempt"] == 1
               and x["head"] == q["control"] and x["step"] == "Read-only verify approved Private originals and owning identity"]
     need((q["action"] == "verify" and len(q["proofs"]) == 2)
          or (q["action"] == "issue" and len(q["proofs"]) == 3 and len(verify) == 1),
          "APP07_VERIFICATION")
-    return refs
+    return [product, retain]
 
 
 def dev03_dual(q):
@@ -1283,8 +1288,10 @@ def main_identity(api, repo, q):
         found = [x for x in rows if x.get("merge_commit_sha") == integrated_source
                  and x.get("state") == "closed" and x.get("merged_at")]
         need(len(found) == 1 and pos(found[0].get("number")), "REVIEWED_CONTROL_PR")
-        reviewed_control_history(api, repo, q["source"], q["tree"], integrated_source, integrated_tree,
-                                 found[0]["number"], original, integrated)
+        history = reviewed_control_history(api, repo, q["source"], q["tree"], integrated_source, integrated_tree,
+                                           found[0]["number"], original, integrated)
+        product, retain = app07_owning_proofs(q)
+        need(product["head"] in {row["merge"] for row in history}, "APP07_RECOVERY_ORIGIN_HISTORY")
         return
     if reviewed:
         if q["project"] == "DEV01":
@@ -1657,7 +1664,37 @@ def gov_owning(api, q):
     return repo
 
 
+def app07_recovery_witness(q, old_jobs, new_jobs, raw):
+    product, retain = app07_owning_proofs(q)
+    need(product["run"] != retain["run"], "APP07_RECOVERY_SCOPE")
+    old = [j for j in old_jobs if j.get("name") == "retained-stable-originals"
+           and j.get("status") == "completed" and j.get("conclusion") == "cancelled"
+           and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")
+           and set(j.get("labels", [])) == {"self-hosted", "Linux", "X64", "vf-p01"}]
+    skipped = [j for j in new_jobs if j.get("name") == "native-heavy"
+               and j.get("status") == "completed" and j.get("conclusion") == "skipped"
+               and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")]
+    need(len(old_jobs) == len(new_jobs) == 2 and len(old) == len(skipped) == 1
+         and pos(old[0].get("id")) and old[0]["id"] not in (product["job"], retain["job"]),
+         "APP07_RECOVERY_ZERO_STEP")
+    lines = app06_job_lines(raw)
+    origin = "VF_STABLE_HOLD_RECOVERY_ORIGIN=PASS;RUN=" + str(product["run"]) + ";JOB=" + str(product["job"]) + ";OLD_HOLD_JOB=" + str(old[0]["id"])
+    passed = "VF_STABLE_HOLD=PASS;ORIGIN_JOB=" + str(product["job"])
+    witnesses = [x.removeprefix("VF_STABLE_REMOTE_ORIGINALS=") for x in lines if x.startswith("VF_STABLE_REMOTE_ORIGINALS=")]
+    need(lines.count(origin) == lines.count(passed) == len(witnesses) == 1, "APP07_RECOVERY_LOG")
+    row = load(witnesses[0])
+    repo, rid, _, _ = profile("APP07")
+    need(isinstance(row, dict) and row.get("repository") == repo and row.get("repository_id") == rid
+         and row.get("ref") == "refs/heads/private-hold/app07-v" + q["version"]
+         and all(row.get(k) == q[k] for k in ("source", "tree", "hold", "hold_tree"))
+         and isinstance(row.get("assets"), list) and len(row["assets"]) == len(q["assets"])
+         and {file_name(a): a for a in row["assets"]} == assets(q), "APP07_RECOVERY_BYTES")
+
+
 def proof_refs(api, q, repo):
+    app07 = app07_owning_proofs(q) if app07_controlled(q) else None
+    split = app07 is not None and app07[0]["run"] != app07[1]["run"]
+    app07_jobs = {}
     # The exact Owner GO independently approves semantic applicability and
     # source/asset relation; generic transport checks the actual cited jobs,
     # never claims that arbitrary success replaces owning product acceptance.
@@ -1665,15 +1702,20 @@ def proof_refs(api, q, repo):
         rrepo, rid = (REPO, RID) if p["repo"] == "SYS03" else (repo, profile(q["project"])[1])
         r = get(api, rrepo, "/actions/runs/" + str(p["run"]))
         j = get(api, rrepo, "/actions/runs/" + str(p["run"]) + "/attempts/" + str(p["attempt"]) + "/jobs?per_page=100")
+        expected_outcome = "cancelled" if split and p == app07[0] else "success"
         need(r.get("id") == p["run"] and r.get("repository", {}).get("id") == rid and r.get("head_sha") == p["head"] and
-             r.get("run_attempt") == p["attempt"] and r.get("status") == "completed" and r.get("conclusion") == "success" and
+             r.get("run_attempt") == p["attempt"] and r.get("status") == "completed" and r.get("conclusion") == expected_outcome and
              j.get("total_count", 101) == len(j.get("jobs", [])) <= 100, "PROOF_RUN")
         found = [x for x in j["jobs"] if x.get("id") == p["job"]]
         need(len(found) == 1 and found[0].get("run_id") == p["run"] and found[0].get("conclusion") == "success" and
              any(x.get("name") == p["step"] and x.get("conclusion") == "success" for x in found[0].get("steps", [])), "PROOF_JOB")
-        if app07_controlled(q) and p["repo"] == "OWNING":
+        if app07 is not None and p["repo"] == "OWNING":
             retain = p["step"] == APP07_RETAIN_STEP
             job = found[0]
+            if split:
+                app07_jobs[p["step"]] = j["jobs"]
+                if retain:
+                    need(job.get("labels") == ["vf-p01"], "APP07_RECOVERY_ROUTING")
             checks = (("Reserve run-owned Hold workspace", "Read pinned shared Hold transport",
                        APP07_RETAIN_STEP, "Clean only run-owned shared checkout") if retain else
                       ("Trusted exact native request and fresh workspace",
@@ -1697,6 +1739,9 @@ def proof_refs(api, q, repo):
                  and any(t.get("name") == ("Clean only retention control workspace" if retain else
                      "Always clean this admitted checkout") and t.get("conclusion") == "success"
                      for t in job.get("steps", [])), "DEV03_MACHINE_PROOF")
+    if split:
+        raw = get(api, repo, "/actions/jobs/" + str(app07[1]["job"]) + "/logs", binary=True)
+        app07_recovery_witness(q, app07_jobs[APP07_PRODUCT_STEP], app07_jobs[APP07_RETAIN_STEP], raw)
 
 
 def owner(row):
@@ -3384,6 +3429,8 @@ def cli(phase):
                 "APP07_PRIVATE_REQUIRED", "APP07_OWNING_PROOFS", "APP07_VERIFICATION",
                 "APP07_CONTROL_MODE", "APP07_HOLD_PARENT", "APP07_HOLD_REF", "APP07_MACHINE_PROOF",
                 "APP07_ORIGINAL_PROVENANCE", "APP07_ORIGINAL_SUMS",
+                "APP07_RECOVERY_ORIGIN_HISTORY", "APP07_RECOVERY_SCOPE", "APP07_RECOVERY_ZERO_STEP",
+                "APP07_RECOVERY_LOG", "APP07_RECOVERY_BYTES", "APP07_RECOVERY_ROUTING",
                 "DEV03_PRIVATE_REQUIRED", "DEV03_VERSION", "DEV03_OWNING_PROOFS",
                 "DEV03_VERIFICATION", "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION",
                 "DEV03_CONTROL_ANCESTRY", "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB",

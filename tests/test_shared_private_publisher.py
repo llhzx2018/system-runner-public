@@ -3246,3 +3246,41 @@ class App07ControlledPublisherTests(unittest.TestCase):
         middle_rows[0]=dict(middle_rows[0],sha="9"*40)
         with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_DIFF"):
             p.main_identity(Reader(),repo,q)
+
+
+    def test_recovery_only_accepts_exact_cancelled_zero_step_and_original_byte_witness(self):
+        q=self.request()
+        q["proofs"][0]["head"]="8"*40
+        q["proofs"][1]["run"]=20
+        product,retain=p.app07_owning_proofs(q)
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with self.assertRaisesRegex(ValueError,"APP07_PRIVATE_REQUIRED"):
+            p.public_input(p.PREFIX+json.dumps(q))
+        old=[dict(id=product["job"],name="native-heavy"),
+             dict(id=13,name="retained-stable-originals",status="completed",conclusion="cancelled",
+                  runner_id=0,runner_name="",steps=[],labels=["self-hosted","Linux","X64","vf-p01"])]
+        new=[dict(id=22,name="native-heavy",status="completed",conclusion="skipped",runner_id=0,runner_name="",steps=[]),
+             dict(id=retain["job"],name="retained-stable-originals")]
+        repo,rid,_,_=p.profile("APP07")
+        remote={**{k:q[k] for k in ("source","tree","hold","hold_tree","assets")},
+                "repository":repo,"repository_id":rid,"ref":"refs/heads/private-hold/app07-v"+q["version"]}
+        def logs(row,origin=13):
+            lines=["VF_STABLE_HOLD_RECOVERY_ORIGIN=PASS;RUN=10;JOB=11;OLD_HOLD_JOB="+str(origin),
+                   "VF_STABLE_HOLD=PASS;ORIGIN_JOB=11",
+                   "VF_STABLE_REMOTE_ORIGINALS="+json.dumps(row)]
+            return ("\n".join("2026-01-01T00:00:00.000Z "+line for line in lines)+"\n").encode()
+        p.app07_recovery_witness(q,old,new,logs(remote))
+        for drift in ({"runner_id":1},{"steps":[{}]},{"conclusion":"success"},{"labels":["vf-p01"]}):
+            with patch.dict(old[1],drift),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ZERO_STEP"):
+                p.app07_recovery_witness(q,old,new,logs(remote))
+        with patch.dict(new[0],{"conclusion":"success"}),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ZERO_STEP"):
+            p.app07_recovery_witness(q,old,new,logs(remote))
+        with self.assertRaisesRegex(ValueError,"APP07_RECOVERY_LOG"):
+            p.app07_recovery_witness(q,old,new,logs(remote,14))
+        with self.assertRaisesRegex(ValueError,"APP07_RECOVERY_BYTES"):
+            p.app07_recovery_witness(q,old,new,logs(dict(remote,hold="7"*40)))
+        with self.assertRaisesRegex(ValueError,"APP07_RECOVERY_BYTES"):
+            p.app07_recovery_witness(q,old,new,logs(dict(remote,assets=[])))
+        # Receipt origin must remain product Run even if request order changes.
+        q["proofs"].reverse()
+        self.assertEqual(p.app07_owning_proofs(q)[0]["run"],10)
