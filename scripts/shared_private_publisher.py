@@ -188,6 +188,36 @@ def app03_owning_parent(q):
     return found[0]["head"]
 
 
+APP07_CONTROL_FILES = frozenset({
+    ".github/workflows/vf-native-heavy.yml",
+    "scripts/verify_v014_atomic_qualification.py",
+    "tests/test_native_acceptance_control.py",
+})
+APP07_PRODUCT_STEP = "Existing FIFO physical lock capacity and real isolated DB"
+APP07_RETAIN_STEP = "Retain accepted original bytes and verify remote readback"
+
+
+def app07_controlled(q):
+    v = q.get("version")
+    return (q.get("project") == "APP07" and match(r"0\.1\.[1-9][0-9]{0,8}", v)
+            and int(v.split(".")[-1]) >= 6 and "integrated_source" in q
+            and "reviewed_control" not in q and q.get("action") in ("verify", "issue"))
+
+
+def app07_owning_proofs(q):
+    refs = [x for x in q["proofs"] if x["repo"] == "OWNING"]
+    need(len(refs) == 2 and {x["step"] for x in refs} == {APP07_PRODUCT_STEP, APP07_RETAIN_STEP}
+         and len({x["run"] for x in refs}) == 1 and len({x["job"] for x in refs}) == 2
+         and all(x["attempt"] == 1 and x["head"] == q["integrated_source"] for x in refs),
+         "APP07_OWNING_PROOFS")
+    verify = [x for x in q["proofs"] if x["repo"] == "SYS03" and x["attempt"] == 1
+              and x["head"] == q["control"] and x["step"] == "Read-only verify approved Private originals and owning identity"]
+    need((q["action"] == "verify" and len(q["proofs"]) == 2)
+         or (q["action"] == "issue" and len(q["proofs"]) == 3 and len(verify) == 1),
+         "APP07_VERIFICATION")
+    return refs
+
+
 def dev03_dual(q):
     return (q.get("project") == "DEV03" and "integrated_source" in q
             and "reviewed_control" not in q and
@@ -333,6 +363,9 @@ def validate(body, *, private=False):
                  or ((q["action"]=="issue" or history_resume) and len(refs)==1
                      and refs[0]["head"]==(q["resume_issue"]["head"] if history_resume else q["control"])),
                  "DEV01_RECOVERY_VERIFY_REQUIRED")
+    if app07_controlled(q):
+        need(private, "APP07_PRIVATE_REQUIRED")
+        app07_owning_proofs(q)
     if dev03_dual(q):
         need(private, "DEV03_PRIVATE_REQUIRED")
         need(tuple(map(int, q["version"].split("."))) > (0, 1, 1), "DEV03_VERSION")
@@ -778,12 +811,16 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
     app03 = repo == profile("APP03")[0]
     dev01 = repo == profile("DEV01")[0] and source == DEV01_V085_SOURCE and tree == DEV01_V085_TREE
     app06 = repo == profile("APP06")[0] and tree == APP06_CONTROL_TREE
-    need((app03 or dev01 or app06) and match(HEX, source) and match(HEX, tree) and
+    app07 = repo == profile("APP07")[0]
+    need((app03 or dev01 or app06 or app07) and match(HEX, source) and match(HEX, tree) and
          match(HEX, integrated_source) and match(HEX, integrated_tree) and integrated_source != source
          and pos(latest_pr), "REVIEWED_CONTROL_SCOPE")
     allowed = (APP03_CONTROL_FILES if app03 else APP06_REVIEWED_CONTROL_FILES if app06
-               else set(DEV01_V085_CONTROL_DIFF))
-    rid = profile("APP03" if app03 else "APP06" if app06 else "DEV01")[1]
+               else APP07_CONTROL_FILES if app07 else set(DEV01_V085_CONTROL_DIFF))
+    rid = profile("APP03" if app03 else "APP06" if app06 else "APP07" if app07 else "DEV01")[1]
+    if app07:
+        need(all(path in original and path in integrated and original[path][:2] == integrated[path][:2]
+                 and original[path][0] == "blob" for path in allowed), "APP07_CONTROL_MODE")
     if dev01:
         need(all(original.get(path) == pair[0] for path, pair in DEV01_V085_CONTROL_DIFF.items()),
              "REVIEWED_CONTROL_BLOB")
@@ -795,7 +832,8 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
             if app03 and entries[0] is None:
                 entries = entries[1:]
             for entry in entries:
-                need(entry is not None and entry[:2] == ("blob", "100644")
+                modes = ("100644", "100755") if app07 and path == "scripts/verify_v014_atomic_qualification.py" else ("100644",)
+                need(entry is not None and entry[0] == "blob" and entry[1] in modes
                      and type(entry[3]) is int and 0 < entry[3] <= 2*1024*1024,
                      "REVIEWED_CONTROL_BLOB")
         return changed
@@ -1201,7 +1239,8 @@ def main_identity(api, repo, q):
             need(relation.get("too_large") is not True and relation.get("status") == "ahead"
                  and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == product["head"],
                  "DEV03_CONTROL_ANCESTRY")
-    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or dev03_regular or
+    app07_regular = app07_controlled(q) and repo == profile("APP07")[0]
+    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or dev03_regular or app07_regular or
          (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]),
          "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
@@ -1237,6 +1276,16 @@ def main_identity(api, repo, q):
         raise ValueError("INTEGRATION_VERSION_DRIFT")
     if any(path.startswith(INTEGRATION_PROTECTED_PREFIXES) for path in changed):
         raise ValueError("INTEGRATION_AUTHORITY_DRIFT")
+    if app07_regular:
+        need(bool(changed) and set(changed) <= APP07_CONTROL_FILES, "REVIEWED_CONTROL_DIFF")
+        rows = get(api, repo, "/commits/" + integrated_source + "/pulls?per_page=100")
+        need(isinstance(rows, list) and len(rows) < 100, "REVIEWED_CONTROL_PR_INVENTORY")
+        found = [x for x in rows if x.get("merge_commit_sha") == integrated_source
+                 and x.get("state") == "closed" and x.get("merged_at")]
+        need(len(found) == 1 and pos(found[0].get("number")), "REVIEWED_CONTROL_PR")
+        reviewed_control_history(api, repo, q["source"], q["tree"], integrated_source, integrated_tree,
+                                 found[0]["number"], original, integrated)
+        return
     if reviewed:
         if q["project"] == "DEV01":
             dev01_control_identity(api, repo, q, original, integrated, changed)
@@ -1597,6 +1646,10 @@ def gov_owning(api, q):
     hold = commit_tree(api, repo, q["hold"], q["hold_tree"])
     cmp = get(api, repo, "/compare/" + q["source"] + "..." + q["hold"])
     need(cmp.get("status") == "ahead" and cmp.get("merge_base_commit", {}).get("sha") == q["source"], "HOLD_SOURCE_ANCESTRY")
+    if app07_controlled(q):
+        need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "APP07_HOLD_PARENT")
+        ref = get(api, repo, "/git/ref/heads/private-hold/app07-v" + q["version"])
+        need(ref.get("object", {}).get("sha") == q["hold"], "APP07_HOLD_REF")
     if dev03_dual(q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "DEV03_HOLD_PARENT")
         ref = get(api, repo, "/git/ref/heads/private-hold/dev03-v" + q["version"])
@@ -1618,6 +1671,22 @@ def proof_refs(api, q, repo):
         found = [x for x in j["jobs"] if x.get("id") == p["job"]]
         need(len(found) == 1 and found[0].get("run_id") == p["run"] and found[0].get("conclusion") == "success" and
              any(x.get("name") == p["step"] and x.get("conclusion") == "success" for x in found[0].get("steps", [])), "PROOF_JOB")
+        if app07_controlled(q) and p["repo"] == "OWNING":
+            retain = p["step"] == APP07_RETAIN_STEP
+            job = found[0]
+            checks = (("Reserve run-owned Hold workspace", "Read pinned shared Hold transport",
+                       APP07_RETAIN_STEP, "Clean only run-owned shared checkout") if retain else
+                      ("Trusted exact native request and fresh workspace",
+                       "Exact native Git checkout (no external Action download)",
+                       APP07_PRODUCT_STEP, "Retain qualified original spool for same-run private Hold",
+                       "Always erase only admitted checkout"))
+            need(r.get("event") == "issue_comment" and r.get("head_branch") == "main"
+                 and r.get("path", "").split("@")[0] == ".github/workflows/vf-native-heavy.yml"
+                 and owner(r.get("actor", {})) and owner(r.get("triggering_actor", {}))
+                 and job.get("name") == ("retained-stable-originals" if retain else "native-heavy")
+                 and job.get("runner_name") == "VF-P01-HyperV"
+                 and all(any(s.get("name") == name and s.get("conclusion") == "success"
+                             for s in job.get("steps", [])) for name in checks), "APP07_MACHINE_PROOF")
         if dev03_dual(q) and p["repo"] == "OWNING":
             retain = p["step"] == DEV03_RETAIN_STEP
             job = found[0]
@@ -1653,7 +1722,7 @@ class App03MergeEvidence:
               r"/commits/[0-9a-f]{40}/pulls\?per_page=100")
 
     def __init__(self, api, records=None, *, project="APP03"):
-        need(project in ("APP03","DEV01"),"PRIVATE_REVIEW_SCOPE")
+        need(project in ("APP03","DEV01","APP07"),"PRIVATE_REVIEW_SCOPE")
         self.prefix = "repos/" + profile(project)[0]
         self.api = api
         self.collect = records is None
@@ -1725,7 +1794,7 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] in ("APP03", "DEV01", "DEV03")
+         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07")
          and ticket["action"] in ("verify", "issue", "resume") and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
@@ -1770,6 +1839,7 @@ def private_request(api, ticket, event, *, historical=False):
     q = validate(row["body"][len(prefix):], private=True)
     binding = (q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
                q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
+               app07_controlled(q) if ticket["project"]=="APP07" else
                dev01_split_recovery(q) and q["reviewed_control"]["pr"]==pr["number"] and
                q["reviewed_control"]["source"]==pr["head"]["sha"])
     need(all(q[k] == ticket[k] for k in ("project", "control", "action")) and
@@ -2088,7 +2158,7 @@ def resume_publish(api, q, root):
 
 
 def dev01_prior_verify(api,q, *, project="DEV01"):
-    need(project in ("DEV01", "DEV03") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
+    need(project in ("DEV01", "DEV03", "APP07") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
     refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
           p["step"]=="Read-only verify approved Private originals and owning identity"]
     need(len(refs)==1,"DEV01_RECOVERY_VERIFY_REQUIRED")
@@ -2333,6 +2403,8 @@ def stage_originals(api, q, root, repo, recovery):
                         local_file(root, "SHA256SUMS"))
     if app03_adjacent_merge(q):
         app03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")))
+    if app07_controlled(q):
+        app07_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")), local_file(root, "SHA256SUMS"))
     if dev01_split_recovery(q):
         dev01_recovered_browser_report(q,load(local_file(root,"STATIC_BROWSER_PROOF.json")))
     publisher_operation("FINAL_GOV", main_is, api, GOV, q["gov"])
@@ -2352,6 +2424,8 @@ def stage(api, q, root):
         dev01_prior_verify(api,q)
     if dev03_dual(q) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="DEV03")
+    if app07_controlled(q) and q["action"]=="issue":
+        dev01_prior_verify(api,q,project="APP07")
     if recovery:
         dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q)
     if q["action"] != "resume" and not recovery:
@@ -2378,6 +2452,28 @@ def dev03_originals(q, receipt, sums):
     need(len(lines) == len(specs)-1 and set(lines) ==
          {a["sha256"]+"  "+n for n,a in specs.items() if n != "SHA256SUMS"},
          "DEV03_ORIGINAL_SUMS")
+
+
+def app07_originals(q, receipt, sums):
+    specs = assets(q)
+    packages = {name for name in specs if name.endswith(".zip")}
+    prior = receipt.get("from_version")
+    expected = {"status": "QUALIFIED_ORIGINAL_PREPUBLICATION_NOT_ISSUED",
+                "project": "P01_STARTNEW", "canonical_project": "APP07",
+                "source_sha": q["source"], "tree_sha": q["tree"], "version": q["version"],
+                "run": app07_owning_proofs(q)[0]["run"], "full_install_3db": True,
+                "legacy_transaction_success_and_rollback": False,
+                "local_candidate_transaction_success_and_rollback": True,
+                "permanent_remote_apply": "SEPARATE_REQUIRED", "formal_release": False,
+                "production_authorized": False, "migration_authorized": False}
+    need(all(type(receipt.get(k)) is type(v) and receipt[k] == v for k, v in expected.items())
+         and match(r"0\.1\.[0-9]{1,9}", prior)
+         and tuple(map(int, prior.split("."))) < tuple(map(int, q["version"].split(".")))
+         and match(HEX, receipt.get("from_source_sha"))
+         and receipt.get("assets") == {n: {k: specs[n][k] for k in ("bytes", "sha256")} for n in packages},
+         "APP07_ORIGINAL_PROVENANCE")
+    need(sums == "".join(specs[n]["sha256"] + "  " + n + "\n" for n in sorted(packages)).encode("ascii"),
+         "APP07_ORIGINAL_SUMS")
 
 
 def app03_originals(q, receipt):
@@ -3285,6 +3381,9 @@ def cli(phase):
                 "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF",
                 "DEV01_RECOVERY_VERIFY_REQUIRED", "DEV01_RECOVERY_VERIFY_RUN",
                 "DEV01_RECOVERY_VERIFY_IDENTITY", "DEV01_RECOVERY_BROWSER_REPORT",
+                "APP07_PRIVATE_REQUIRED", "APP07_OWNING_PROOFS", "APP07_VERIFICATION",
+                "APP07_CONTROL_MODE", "APP07_HOLD_PARENT", "APP07_HOLD_REF", "APP07_MACHINE_PROOF",
+                "APP07_ORIGINAL_PROVENANCE", "APP07_ORIGINAL_SUMS",
                 "DEV03_PRIVATE_REQUIRED", "DEV03_VERSION", "DEV03_OWNING_PROOFS",
                 "DEV03_VERIFICATION", "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION",
                 "DEV03_CONTROL_ANCESTRY", "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB",
@@ -3395,7 +3494,7 @@ def execute_phase(phase, q, c, number):
                 raise ValueError("APP07_HOLD_PHASE")
             print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
-        split_review = "private" in mark and (q["project"] == "APP03" and "reviewed_control" in q or dev01_split_recovery(q))
+        split_review = "private" in mark and (q["project"] == "APP03" and "reviewed_control" in q or dev01_split_recovery(q) or app07_controlled(q))
         if split_review and phase in ("recheck", "issue", "resume"):
             raw = local_file(root, "merged-control.json")
             mark["merge_evidence"] = sha(raw)
