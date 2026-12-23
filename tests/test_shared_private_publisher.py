@@ -153,8 +153,46 @@ class PrivateRequestTests(unittest.TestCase):
 class RequestTests(unittest.TestCase):
     def test_profiles_are_version_independent(self):
         for project in p.PROFILES:
+            if project == "SYS02":
+                continue  # covered by private module tests below
             for version in ("0.1.0", "12.34.567"):
                 self.assertEqual(parse(req(project, version))["version"], version)
+
+    def test_sys02_private_module_only(self):
+        q = req("SYS02")
+        q["action"] = "verify"
+        q["consumer_source"], q["consumer_tree"] = "2"*40, "3"*40
+        q["assets"][0]["path"] = "release-hold/vf-update-core-php-v1.2.3.zip"
+        q["proofs"] = [dict(repo="APP08", run=1, job=2, head=H, attempt=1, step=p.SYS02_CONSUMER_STEP)]
+        parse_private = lambda x: p.validate(p.PREFIX + json.dumps(x), private=True)
+        self.assertEqual(parse_private(q), q)
+        self.assertEqual(p.release_tag(q), "update-core-php-v1.2.3")
+        self.assertEqual(p.release_tag(req()), "v1.2.3")
+        with self.assertRaises(ValueError):
+            parse(q)
+        for change in (dict(proofs=[]), dict(consumer_tree="invalid"), dict(action="issue"),
+                       dict(assets=[dict(q["assets"][0], path="private-hold/vf-update-core-php-v1.2.3.zip")]),
+                       dict(assets=[dict(q["assets"][0], path="release-hold/VF_Doc_V1.2.3_FULL.zip")])):
+            with self.assertRaises(ValueError):
+                parse_private(dict(q, **change))
+        issue = dict(q, action="issue", proofs=q["proofs"] + [
+            dict(repo="SYS03", run=3, job=4, head=q["control"], attempt=1, step=p.PUBLISHER_VERIFY_STEP)])
+        self.assertEqual(parse_private(issue), issue)
+        with self.assertRaises(ValueError):
+            parse_private(dict(issue, proofs=issue["proofs"][:-1]))
+        ticket = dict(project="SYS02", action="verify", control=q["control"], private_ticket="9"*32)
+        self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)), ticket)
+
+    def test_sys02_registry_uses_infrastructure_identity(self):
+        repo, rid, _, _ = p.profile("SYS02")
+        row = dict(repository_id=rid, repository=repo, estate_role="INFRASTRUCTURE",
+                   visibility="private", expected_default_branch="main", lifecycle="ACTIVE",
+                   route_status="CURRENT_ROUTE", source_class="VF_OWNED")
+        p.registry_scope({"repositories":[row]}, "SYS02")
+        for change in (dict(estate_role="PRODUCT"), dict(repository_id=1), dict(repository="wrong"),
+                       dict(visibility="public"), dict(lifecycle="RETIRED")):
+            with self.assertRaises(ValueError):
+                p.registry_scope({"repositories":[dict(row, **change)]}, "SYS02")
 
     def test_reject_unapproved_targets(self):
         for project in ("APP04", "APP05", "WEB01", "P03", "SYS02", "llhzx2018/other"):

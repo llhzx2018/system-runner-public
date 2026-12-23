@@ -110,6 +110,16 @@ Formal Release GO remain authoritative. No sealed/retired project, public CLI
 or Pages admission is implied. No new workflow, token, control branch or
 Publisher script is created for ordinary versions.
 
+SYS02 independent PHP Update Core modules use this same Publisher only through a
+private ticket bound to the exact owning main merge. The module VERSION and
+`update-core-php-v` tag namespace are independent of the repository root version
+and distribution channels. Only the retained versioned module ZIP is issued;
+its complete source-blob inventory and hold receipt are independently verified,
+along with the exact APP08 isolated consumer proof and prior identical verify-only
+request. No channel, product, workflow, credential or Production write is admitted
+by the module profile. No private source, proof or asset identity enters the public
+request or logs.
+
 Existing product windows consume the merged shared Publisher directly through
 its reviewed Owner-request entry. For approved ZIP assets only, the existing
 segmented-base64 transport format is shared across the existing private asset
