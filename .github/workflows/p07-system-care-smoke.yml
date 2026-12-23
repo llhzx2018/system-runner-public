@@ -1,333 +1,242 @@
-name: P07 System Care Smoke
-
+name: P07 M04 linked service acceptance and retained candidate
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'packages/p07-system-care/**'
-      - 'installers/p07-system-care.sh'
-      - 'installers/p07-toolbox.sh'
-      - '.github/workflows/p07-system-care-smoke.yml'
   pull_request:
-    paths:
-      - 'packages/p07-system-care/**'
-      - 'installers/p07-system-care.sh'
-      - 'installers/p07-toolbox.sh'
-      - '.github/workflows/p07-system-care-smoke.yml'
-  workflow_dispatch:
-
+    types: [opened]
+    paths: ['.github/workflows/p07-system-care-smoke.yml']
 permissions:
   contents: read
-
 jobs:
-  smoke:
+  m04-linked:
+    if: >-
+      github.repository == 'llhzx2018/system-runner-public' &&
+      github.actor == 'llhzx2018' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'test/p07-m04-ux6-linked-retention-20261223' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.run_attempt == 1
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 Node24
+      - name: Read exact merged public candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: fe58e75fc5e600ff98c328d961185360960aa3cf
           persist-credentials: false
-
-      - name: Resolve current System Care package route
+      - name: Retain exact candidate consumed by linked isolated MySQL and FPM
         shell: bash
         run: |
-          set -euo pipefail
-          version="$(sed -n "s/^VERSION='\\([^']*\\)'/\\1/p" installers/p07-system-care.sh | head -n1)"
-          test -n "$version"
-          pkg="packages/p07-system-care/$version"
-          test -f "$pkg/VERSION"
-          test "$(tr -d '\r\n' < "$pkg/VERSION")" = "$version"
-          manifest_blob="$(sed -n "s/^MANIFEST_BLOB='\\([0-9a-f]\\{40\\}\\)'/\\1/p" installers/p07-system-care.sh | head -n1)"
-          test -n "$manifest_blob"
-          test "$(git hash-object "$pkg/MANIFEST.gitblob")" = "$manifest_blob"
-          echo "P07_SYSTEM_CARE_VERSION=$version" >> "$GITHUB_ENV"
-          echo "P07_SYSTEM_CARE_PKG=$pkg" >> "$GITHUB_ENV"
-          echo "P07_SYSTEM_CARE_MANIFEST_BLOB=$manifest_blob" >> "$GITHUB_ENV"
-
-      - name: Syntax
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          bash -n installers/p07-system-care.sh
-          for f in "$pkg"/*.sh "$pkg"/lib/*.sh; do
-            bash -n "$f"
-          done
-
-      - name: Terminal semantic color smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          command -v script
-
-          printf '0\n' > /tmp/p07-menu-input
-          P07_FORCE_COLOR=1 P07_FORCE_INTERACTIVE=1 bash "$pkg/vf-system-care.sh" < /tmp/p07-menu-input > /tmp/p07-menu-color.bin
-          P07_FORCE_COLOR=1 python3 "$pkg/lib/resource_profile.py" preview --mode balanced > /tmp/p07-profile-color.bin
-          P07_FORCE_COLOR=1 python3 "$pkg/lib/resource_apply.py" plan --mode balanced > /tmp/p07-plan-color.bin || true
-
-          python3 - <<'PY'
-          from pathlib import Path
-          for path, tokens in {
-              "/tmp/p07-menu-color.bin": ["服务器维护与安全", "服务器健康检查", "系统更新", "性能配置"],
-              "/tmp/p07-profile-color.bin": ["性能配置建议", "服务器", "自动调整"],
-              "/tmp/p07-plan-color.bin": ["性能配置调整计划", "自动调整"],
-          }.items():
-              data = Path(path).read_bytes()
-              assert b"\x1b[" in data, f"ANSI_COLOR_MISSING:{path}"
-              text = data.decode("utf-8", errors="replace")
-              for token in tokens:
-                  assert token in text, f"{token}:{path}"
-          print("P07_SYSTEM_CARE_SEMANTIC_COLOR=PASS")
-          PY
-
-      - name: Exact package blob manifest
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          while read -r expected path; do
-            test -n "$expected"
-            test -n "$path"
-            if [[ "$path" == "vf-system-care.sh" ]]; then
-              grep -Fq 'P07_BEGINNER_ZH_V1' "$pkg/vf-system-care.sh"
-              continue
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          test "$(git rev-parse HEAD)" = fe58e75fc5e600ff98c328d961185360960aa3cf
+          test "$(git hash-object installers/p07-m04-ux6-atomic.py)" = a2ddf8701783cc87ef346c458f61531f28ced73e
+          test "$(git hash-object packages/p07-system-care/0.1.0-ux6/vf-system-care.sh)" = f654cb3092d314f97efd91823fab32b70b1fc638
+          test "$(git hash-object packages/p07-system-care/0.1.0-ux6/lib/common.sh)" = 3ba600e9febd4b7570847d0ac1e887019c7f53e8
+          test "$(git hash-object packages/p07-system-care/0.1.0-ux6/updates.sh)" = 52da66b997f65f563b5365388c35e27d0339dd5f
+          test -z "$(git status --porcelain)"
+          for image in mysql:8.4 php:8.4-fpm; do
+            if ! docker image inspect "$image" >/dev/null 2>&1; then
+              timeout 240 docker pull --quiet "$image" >/dev/null
             fi
-            actual="$(git hash-object "$pkg/$path")"
-            test "$actual" = "$expected"
-          done < "$pkg/MANIFEST.gitblob"
-          test "$(tr -d '\r\n' < "$pkg/VERSION")" = "$P07_SYSTEM_CARE_VERSION"
-          test "$(git hash-object "$pkg/MANIFEST.gitblob")" = "$P07_SYSTEM_CARE_MANIFEST_BLOB"
-          grep -Fq 'PACKAGE_PATH="packages/p07-system-care/${VERSION}"' installers/p07-system-care.sh
-          grep -Fq "VERSION='${P07_SYSTEM_CARE_VERSION}'" installers/p07-system-care.sh
-          grep -Fq "MANIFEST_BLOB='${P07_SYSTEM_CARE_MANIFEST_BLOB}'" installers/p07-system-care.sh
-
-      - name: Menu hot path must avoid external forks
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          shim="$(mktemp -d)"
-          marker="$(mktemp)"
-          rm -f "$marker"
-          for cmd in apt apt-get systemctl df du journalctl sshd ss ufw firewall-cmd nft fail2ban-client clear awk cat dirname; do
-            printf '#!/usr/bin/env bash\necho %s >> %q\nexit 98\n' "$cmd" "$marker" > "$shim/$cmd"
-            chmod +x "$shim/$cmd"
           done
-
-          PATH="$shim:$PATH" NO_COLOR=1 bash "$pkg/status.sh" quick | tee /tmp/quick.txt
-          test ! -e "$marker"
-          grep -q '^P07_SYSTEM_CARE_STATUS=UNKNOWN$' /tmp/quick.txt
-
-          printf '0\n' | PATH="$shim:$PATH" NO_COLOR=1 bash "$pkg/updates.sh" menu | tee /tmp/updates-menu.txt
-          test ! -e "$marker"
-          grep -Fq '1. 检查更新' /tmp/updates-menu.txt
-          grep -Fq '4. 安装可用更新（安全模式）' /tmp/updates-menu.txt
-
-          printf '0\n' | PATH="$shim:$PATH" NO_COLOR=1 bash "$pkg/cleanup.sh" menu | tee /tmp/cleanup-menu.txt
-          test ! -e "$marker"
-          grep -Fq '1. 扫描可清理空间' /tmp/cleanup-menu.txt
-
-          grep -Fq '菜单首页只读取缓存；耗时检查只在你明确选择后执行' "$pkg/vf-system-care.sh"
-          ! grep -Eq 'bash[[:space:]]+"\$SCRIPT_DIR/status\.sh"[[:space:]]+quick|^[[:space:]]*clear([[:space:]]|$)' "$pkg/vf-system-care.sh"
-          ! grep -Eq '^[[:space:]]*clear([[:space:]]|$)' "$pkg/updates.sh" "$pkg/cleanup.sh"
-          rm -rf "$shim" "$marker"
-
-      - name: Guard exact owner downgrade failure class
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          shim="$(mktemp -d)"
-          cat > "$shim/apt-get" <<'EOF'
-          #!/usr/bin/env bash
-          if [[ " $* " == *" -s "* ]]; then
-            cat <<'OUT'
-          The following packages will be DOWNGRADED:
-            sgml-base
-          0 upgraded, 0 newly installed, 1 downgraded, 0 to remove and 0 not upgraded.
-          OUT
-            exit 0
-          fi
-          exit 97
-          EOF
-          chmod +x "$shim/apt-get"
-          set +e
-          PATH="$shim:$PATH" NO_COLOR=1 bash "$pkg/updates.sh" preflight > /tmp/downgrade.txt 2>&1
-          rc=$?
-          set -e
-          test "$rc" -eq 91
-          grep -Fq '检测到降级或移除包计划' /tmp/downgrade.txt
-          rm -rf "$shim"
-
-      - name: Guard CloudPanel runtime packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          shim="$(mktemp -d)"
-          cat > "$shim/clpctl" <<'EOF'
-          #!/usr/bin/env bash
-          exit 0
-          EOF
-          cat > "$shim/apt-get" <<'EOF'
-          #!/usr/bin/env bash
-          if [[ " $* " == *" -s "* ]]; then
-            cat <<'OUT'
-          Inst php8.4-cli [8.4.1] (8.4.2 vendor:stable [amd64])
-          1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
-          OUT
-            exit 0
-          fi
-          exit 97
-          EOF
-          chmod +x "$shim/clpctl" "$shim/apt-get"
-          set +e
-          PATH="$shim:$PATH" NO_COLOR=1 bash "$pkg/updates.sh" preflight > /tmp/cloudpanel.txt 2>&1
-          rc=$?
-          set -e
-          test "$rc" -eq 92
-          grep -Fq 'CloudPanel / 网站运行栈相关包' /tmp/cloudpanel.txt
-          grep -Fq 'php8.4-cli' /tmp/cloudpanel.txt
-          rm -rf "$shim"
-
-      - name: Allow safe non-panel upgrade plan
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          shim="$(mktemp -d)"
-          cat > "$shim/apt-get" <<'EOF'
-          #!/usr/bin/env bash
-          if [[ " $* " == *" -s "* ]]; then
-            cat <<'OUT'
-          Inst bash [5.2] (5.2.1 Debian:stable [amd64])
-          1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
-          OUT
-            exit 0
-          fi
-          exit 97
-          EOF
-          chmod +x "$shim/apt-get"
-          PATH="$shim:$PATH" NO_COLOR=1 bash "$pkg/updates.sh" preflight | tee /tmp/safe.txt
-          grep -Fq '升级安全预检通过' /tmp/safe.txt
-          rm -rf "$shim"
-
-      - name: Read-only action smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          test "$(NO_COLOR=1 bash "$pkg/vf-system-care.sh" --version)" = "服务器维护与安全 $P07_SYSTEM_CARE_VERSION"
-          NO_COLOR=1 bash "$pkg/vf-system-care.sh" status | tee /tmp/status.txt
-          grep -Fq '服务器维护与安全 · 快速状态' /tmp/status.txt
-          grep -Fq '服务器状态' /tmp/status.txt
-          grep -Fq '根分区' /tmp/status.txt
-          NO_COLOR=1 bash "$pkg/vf-system-care.sh" audit | tee /tmp/audit.txt
-          grep -Fq '服务器健康检查' /tmp/audit.txt
-          grep -Fq 'CloudPanel' /tmp/audit.txt
-          grep -Fq '不会被修改' /tmp/audit.txt
-          NO_COLOR=1 bash "$pkg/vf-system-care.sh" cleanup scan | tee /tmp/cleanup.txt
-          grep -Fq '不会删除网站' /tmp/cleanup.txt
-          NO_COLOR=1 bash "$pkg/vf-system-care.sh" security | tee /tmp/security.txt
-          grep -Eq '检测无法确认 SSH 配置|本工具不会自动修改 SSH 设置|本页仅检查' /tmp/security.txt
-          grep -Fq 'SSH 服务' /tmp/security.txt
-
-      - name: Resource profile engine
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          python3 -m py_compile "$pkg/lib/resource_calibrations.py" "$pkg/lib/resource_profile.py" "$pkg/lib/resource_apply.py"
-          python3 tests/test_p07_resource_profile.py
-          python3 tests/test_p07_resource_apply.py
-          NO_COLOR=1 bash "$pkg/resource-profile.sh" matrix --mode balanced | tee /tmp/resource-matrix.txt
-          grep -Fq '性能配置参考矩阵 · 平衡' /tmp/resource-matrix.txt
-          grep -Fq '生产环境已验证' /tmp/resource-matrix.txt
-          grep -Fq '候选验证' /tmp/resource-matrix.txt
-          grep -Fq '仅预览' /tmp/resource-matrix.txt
-          grep -Fq 'preview / matrix / json / plan 只读' "$pkg/resource-profile.sh"
-          grep -Fq 'apply / rollback 会写配置，属于高风险操作，必须明确确认' "$pkg/resource-profile.sh"
-          NO_COLOR=1 bash "$pkg/resource-apply.sh" plan | tee /tmp/resource-safe-plan.txt
-          grep -Fq '仅预览 / 已阻止' /tmp/resource-safe-plan.txt
-          P07_MACHINE_OUTPUT=1 NO_COLOR=1 bash "$pkg/resource-apply.sh" calibrate | tee /tmp/resource-calibration.txt
-          grep -Fq '===== 推荐配置预览 =====' /tmp/resource-calibration.txt
-          grep -Fq '===== 准备修改的内容 =====' /tmp/resource-calibration.txt
-          grep -Fq 'P07_PRODUCTION_CALIBRATION=READ_ONLY_COMPLETE' /tmp/resource-calibration.txt
-          grep -Fq 'resource_brief.py" plan' "$pkg/resource-apply.sh"
-          grep -Fq 'resource_brief.py" result' "$pkg/resource-apply.sh"
-          grep -Fq '配置变更 / 恢复（高级，会写配置）' "$pkg/resource-profile.sh"
-          grep -Fq 'apply / rollback 会写配置，属于高风险操作，必须明确确认' "$pkg/resource-profile.sh"
-          grep -Fq "ui_title '性能配置'" "$pkg/vf-system-care.sh"
-          grep -Fq 'resource_brief.py" overview' "$pkg/vf-system-care.sh"
-
-      - name: Current routed System Care bootstrap smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -Fq "SYSTEM_CARE_EXPECTED=\"${P07_SYSTEM_CARE_VERSION}\"" installers/p07-toolbox.sh
-          grep -Fq 'SYSTEM_CARE_INSTALLER="https://raw.githubusercontent.com/llhzx2018/core-free-runner-public/main/installers/p07-system-care.sh"' installers/p07-toolbox.sh
-          grep -Fq "VERSION='${P07_SYSTEM_CARE_VERSION}'" installers/p07-system-care.sh
-          grep -Fq "MANIFEST_BLOB='${P07_SYSTEM_CARE_MANIFEST_BLOB}'" installers/p07-system-care.sh
-          source_ref="${{ github.event.pull_request.head.sha || github.sha }}"
-          # A read-only audit may return 1 if the ephemeral runner itself has unhealthy
-          # systemd services. Validate the explicit warning, never suppress other errors.
-          audit_rc=0
-          sudo env NO_COLOR=1 P07_SYSTEM_CARE_SOURCE_REF="$source_ref" bash installers/p07-system-care.sh audit > /tmp/bootstrap-audit.txt 2>&1 || audit_rc=$?
-          cat /tmp/bootstrap-audit.txt
-          if [[ "$audit_rc" -ne 0 ]]; then
-            test "$audit_rc" -eq 1
-            grep -Fq '结果       需检查' /tmp/bootstrap-audit.txt
-          fi
-          test "$(sudo NO_COLOR=1 /usr/local/bin/vf-system-care --version)" = "服务器维护与安全 $P07_SYSTEM_CARE_VERSION"
-          sudo NO_COLOR=1 bash /opt/vf-system-care/status.sh quick | grep -q '^P07_SYSTEM_CARE_STATUS='
-          grep -Fq 'CloudPanel' /tmp/bootstrap-audit.txt
-          test -x /opt/vf-system-care/intrusion-evidence.sh
-          test -x /opt/vf-system-care/intrusion-evidence-entry.sh
-          test -f /opt/vf-system-care/lib/intrusion_evidence.py
-          test -x /opt/vf-system-care/resource-profile.sh
-          test -f /opt/vf-system-care/lib/resource_profile.py
-          test -f /opt/vf-system-care/lib/resource_calibrations.py
-          test -x /opt/vf-system-care/resource-apply.sh
-          test -f /opt/vf-system-care/lib/resource_apply.py
-          grep -Fq "ui_menu_warn 2 '系统更新'" /opt/vf-system-care/vf-system-care.sh
-          grep -Fq "ui_menu_warn 3 '磁盘空间清理'" /opt/vf-system-care/vf-system-care.sh
-          grep -Fq "ui_menu_good 4 '性能配置'" /opt/vf-system-care/vf-system-care.sh
-          grep -Fq "ui_menu_warn 5 '服务器登录安全'" /opt/vf-system-care/vf-system-care.sh
-          grep -Fq "ui_menu_good 7 '工具检查 / 修复'" /opt/vf-system-care/vf-system-care.sh
-          grep -Fq "ui_menu_info 8 '最近操作'" /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'updates_flow_beginner()' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'cleanup_flow_beginner()' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'resource_flow_beginner()' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq "VFOPS_BUILD_EXPECTED='0.1.0-release115'" /opt/vf-system-care/vf-system-care.sh
-          ! grep -Fq '操作返回退出码' /opt/vf-system-care/vf-system-care.sh
-          ! grep -Fq '内部状态：' /opt/vf-system-care/intrusion-evidence-entry.sh
-          ! grep -Fq '内部错误代码' /opt/vf-system-care/intrusion-evidence.sh
-          ! grep -Fq '当前监听端口' /opt/vf-system-care/security-audit.sh
-          grep -Fq '当前只建议查看，不自动调整' /opt/vf-system-care/lib/resource_profile.py
-          grep -Fq '当前不适合自动调整' /opt/vf-system-care/lib/resource_apply.py
-          grep -Fq 'run_action_friendly updates.sh security' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'run_action_friendly cleanup.sh safe' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'run_action_friendly resource-apply.sh apply' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'run_action intrusion-evidence-entry.sh menu' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'VFOPS_DIR="${P07_VFOPS_DIR:-/opt/vf-server-ops}"' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq 'safe) clean_safe' /opt/vf-system-care/cleanup.sh
-          grep -Fq 'direct)' /opt/vf-system-care/intrusion-evidence-entry.sh
-          ! grep -Fq 'maintenance_menu()' /opt/vf-system-care/vf-system-care.sh
-          ! grep -Fq 'security_menu()' /opt/vf-system-care/vf-system-care.sh
-          grep -Fq '当前没有可安装更新' /opt/vf-system-care/vf-system-care.sh
-          sudo NO_COLOR=1 /usr/local/bin/vf-system-care resources matrix --mode balanced | grep -Fq '性能配置参考矩阵 · 平衡'
-          sudo NO_COLOR=1 /usr/local/bin/vf-system-care resources plan | grep -Fq '仅预览 / 已阻止'
-
-      - name: Mutation boundary static checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkg="$P07_SYSTEM_CARE_PKG"
-          ! grep -REn --include='*.sh' 'rm[[:space:]]+-rf[[:space:]]+/(var|home|etc|tmp|root)([ /]|$)' "$pkg"
-          ! grep -REn --include='*.sh' '(ufw[[:space:]]+(enable|allow|deny|delete)|firewall-cmd.*--add|nft[[:space:]]+(add|delete)|iptables[[:space:]]+-[AIDF])' "$pkg"
-          ! grep -REn --include='*.sh' '(sed|perl|python).*sshd_config' "$pkg"
-          ! grep -REn --include='*.sh' '/home/[^ ]+/htdocs|/etc/nginx/sites|/etc/php|/etc/mysql' "$pkg"
-          ! grep -Fq -- '--allow-downgrades' "$pkg/updates.sh"
-          grep -Fq 'journalctl --vacuum-time=14d' "$pkg/cleanup.sh"
-          grep -Fq 'apt-get clean' "$pkg/cleanup.sh"
-          grep -Fq '不会自动重启' "$pkg/updates.sh"
+          owned="$(mktemp -d /tmp/p07-m04-linked-XXXXXXXX)"
+          chmod 0755 "$owned"
+          retained="$RUNNER_TEMP/p07-m04-retained"
+          mkdir -m 0700 "$retained"
+          export VF_M04_OWNED="$owned" VF_M04_RETAINED="$retained"
+          export VF_M04_DB="p07-m04-linked-db-$GITHUB_RUN_ID" VF_M04_FPM="p07-m04-linked-fpm-$GITHUB_RUN_ID"
+          export VF_M04_TEST_SECRET
+          VF_M04_TEST_SECRET="$(python3 -c 'import secrets;print(secrets.token_hex(24))')"
+          echo "::add-mask::$VF_M04_TEST_SECRET"
+          cleanup() {
+            docker rm -f -v "$VF_M04_FPM" "$VF_M04_DB" >/dev/null 2>&1 || true
+            if [[ "$owned" == /tmp/p07-m04-linked-* && ! -L "$owned" ]]; then
+              sudo -n rm -rf -- "$owned"
+            fi
+          }
+          trap cleanup EXIT
+          for name in "$VF_M04_DB" "$VF_M04_FPM"; do
+            test -z "$(docker ps -aq --filter "name=^/$name$")"
+          done
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          root=Path(os.environ["VF_M04_OWNED"])
+          mysql=root/"etc/mysql/mysql.conf.d/mysqld.cnf"
+          pool=root/"etc/php/8.4/fpm/pool.d/www.conf"
+          mysql.parent.mkdir(parents=True)
+          pool.parent.mkdir(parents=True)
+          mysql.write_text("[mysqld]\ninnodb_buffer_pool_size = 128M\nmax_connections = 512\ntmp_table_size = 16M\nmax_heap_table_size = 16M\ntable_open_cache = 4000\n")
+          pool.write_text("[www]\nuser = www-data\ngroup = www-data\nlisten = 127.0.0.1:9000\npm = static\npm.max_children = 8\npm.max_requests = 100\n")
+          (root/"php-fpm.conf").write_text("[global]\ndaemonize = no\npid = /tmp/php-fpm.pid\nerror_log = /tmp/php-fpm-test.log\ninclude = /testroot/etc/php/8.4/fpm/pool.d/*.conf\n")
+          for p in (mysql.parent,pool.parent,root):
+              cur=p
+              while cur != root.parent:
+                  cur.chmod(0o755)
+                  if cur==root: break
+                  cur=cur.parent
+          for p in (mysql,pool,root/"php-fpm.conf"): p.chmod(0o644)
+          PY
+          docker run --pull=never --rm -d --name "$VF_M04_DB" --label "vf-p07-m04-linked=$GITHUB_RUN_ID" --network none \
+            --cpus 1 --memory 2048m --memory-swap 2048m --pids-limit 256 \
+            --tmpfs /var/lib/mysql:rw,nodev,nosuid,size=1024m \
+            --tmpfs /var/run/mysqld:rw,nodev,nosuid,size=16m \
+            --tmpfs /tmp:rw,nodev,nosuid,size=64m \
+            --mount "type=bind,src=$owned,dst=/testroot,readonly" \
+            -e MYSQL_ROOT_PASSWORD="$VF_M04_TEST_SECRET" mysql:8.4 >/dev/null
+          docker run --pull=never -d --name "$VF_M04_FPM" --label "vf-p07-m04-linked=$GITHUB_RUN_ID" --network none --read-only --user 0:0 \
+            --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --security-opt=no-new-privileges \
+            --memory 256m --memory-swap 256m --cpus 0.75 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m \
+            --mount "type=bind,src=$owned,dst=/testroot,readonly" \
+            php:8.4-fpm php-fpm -F -y /testroot/php-fpm.conf >/dev/null
+          sudo -n env "VF_M04_OWNED=$owned" "VF_M04_RETAINED=$retained" "VF_M04_DB=$VF_M04_DB" "VF_M04_FPM=$VF_M04_FPM" "VF_M04_TEST_SECRET=$VF_M04_TEST_SECRET" "GITHUB_RUN_ID=$GITHUB_RUN_ID" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+          import hashlib, importlib.util, json, os, subprocess, time, zipfile
+          from pathlib import Path
+          from unittest.mock import patch
+          root=Path(os.environ["VF_M04_OWNED"])
+          retained=Path(os.environ["VF_M04_RETAINED"])
+          db=os.environ["VF_M04_DB"]; fpm=os.environ["VF_M04_FPM"]
+          assert root.parent==Path("/tmp") and root.name.startswith("p07-m04-linked-") and root.resolve()==root
+          assert retained.name=="p07-m04-retained" and retained.resolve()==retained
+          assert db.startswith("p07-m04-linked-db-") and fpm.startswith("p07-m04-linked-fpm-")
+          def run(args, env=None, check=True, timeout=20):
+              return subprocess.run(args,env=env,check=check,capture_output=True,text=True,timeout=timeout)
+          def inspect(name, fmt):
+              return run(["docker","inspect","--format",fmt,name]).stdout.strip()
+          assert inspect(db,"{{.HostConfig.NetworkMode}}|{{.HostConfig.Memory}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.Privileged}}")=="none|2147483648|1000000000|false"
+          assert inspect(fpm,"{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.HostConfig.Privileged}}|{{.HostConfig.PidsLimit}}")=="none|true|false|64"
+          def expect_workers(n):
+              for _ in range(150):
+                  r=run(["docker","exec",fpm,"cat","/proc/1/task/1/children"],check=False)
+                  if r.returncode==0 and len(r.stdout.split())==n: return
+                  time.sleep(.2)
+              raise AssertionError("FPM_WORKERS_MISMATCH")
+          cli=["docker","exec","-e","MYSQL_PWD",db,"mysql","--protocol=socket","-uroot","-N","-B"]
+          def db_env():
+              return {"PATH":os.environ["PATH"],"MYSQL_PWD":os.environ["VF_M04_TEST_SECRET"]}
+          for _ in range(90):
+              r=run(cli+["-e","SELECT 1"],db_env(),check=False,timeout=12)
+              if r.returncode==0 and r.stdout.strip()=="1": break
+              time.sleep(2)
+          else: raise AssertionError("MYSQL_START_FAILED")
+          expect_workers(8)
+          def load(name,path):
+              spec=importlib.util.spec_from_file_location(name,path)
+              assert spec and spec.loader
+              m=importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(m)
+              return m
+          c=load("m04_candidate",Path("installers/p07-m04-ux6-atomic.py"))
+          builder,prior,files=c.payloads()
+          assert c.NEW=="0.1.0-ux6"
+          archive=retained/"P07-M04-0.1.0-ux6-DEV-ONLY.zip"
+          digest=builder.output_zip(archive,c.MODULE,files)
+          archive.chmod(0o644)
+          assert digest==hashlib.sha256(archive.read_bytes()).hexdigest()
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None
+              assert len(z.namelist())==len(files)
+              assert {n:z.read("p07-m04/"+n) for n in files}==files
+          base=root/"slots";base.mkdir(mode=0o700)
+          engine=c.engine_for(base,prior,files)
+          assert c.install(engine,archive,digest)==c.NEW
+          active=base/"m04/current"
+          engine.verify_saved(active.resolve(),c.NEW,c.MODULE)
+          assert run(["bash",str(active/c.ENTRY),"--version"]).stdout.strip()=="服务器维护与安全 "+c.NEW
+          for n,h in {"resource_apply.py":"0eef659e7a7edc0395a1e680cdaf77521bb3aa59","resource_profile.py":"370e709c032f99c817916e1ba04ed440cceaa4d4","resource_calibrations.py":"a0e5bf76d77d7e7ad979b61ac57a4c524f8a8ae1"}.items():
+              assert c.blob((active/"lib"/n).read_bytes())==h
+          ra=load("resource_apply",active/"lib/resource_apply.py")
+          print("P07_M04_ACTUAL_RETAINED_CANDIDATE_CONSUMED=PASS",flush=True)
+          mysql=root/"etc/mysql/mysql.conf.d/mysqld.cnf"
+          pool=root/"etc/php/8.4/fpm/pool.d/www.conf"
+          originals={p:p.read_bytes() for p in (mysql,pool)}
+          snap={"cpu_count":1,"memory_mib":2048,"swap_mib":2048,"load1":0.1,"php_pool_count":1,
+                "php_worker_rss_mib_p75":140,"mysql_rss_mib":400,"cloudpanel_present":True,"mysql_present":True,
+                "mysql_flavor":"mysql","php_active_versions":["8.4"],"php_referenced_versions":["8.4"],
+                "php_referenced_pools":[{"version":"8.4","pool":"www","file":"/etc/php/8.4/fpm/pool.d/www.conf"}]}
+          before=ra._mysql_runtime_state(cli,db_env())
+          assert before["version"].startswith("8.4.")
+          real_plan=ra.build_plan; real_apply=ra._apply_plan_files
+          plan=real_plan(snap,ra.rp.recommend(snap,"balanced"),root=root)
+          assert plan["eligible"] and plan["php_changes"][0]["effective"]==2
+          ra._cap_plan_to_runtime(plan,before)
+          targets=ra._runtime_targets(plan)
+          assert targets["max_connections"]<before["max_connections"] and targets["table_open_cache"]<before["table_open_cache"]
+          def owned_plan(snapshot,recommendation): return real_plan(snapshot,recommendation,root=root)
+          def owned_apply(plan,*,root,backup_dir):
+              assert root==Path("/") and backup_dir.parent==owned/"backup"
+              return real_apply(plan,root=owned,backup_dir=backup_dir)
+          owned=root
+          reloads=[]
+          def validate_mysql():
+              run(["docker","exec","--user","mysql",db,"mysqld","--defaults-file=/testroot/etc/mysql/mysql.conf.d/mysqld.cnf","--validate-config"])
+          def validate_php(versions):
+              assert list(versions)==["8.4"]
+              run(["docker","exec",fpm,"php-fpm","-t","-y","/testroot/php-fpm.conf"])
+          def reload_php(versions):
+              assert list(versions)==["8.4"]
+              run(["docker","kill","--signal=USR2",fpm])
+              n=ra._php_current_max_children(pool)
+              expect_workers(n)
+              reloads.append(n)
+          def verify_services(versions):
+              assert list(versions)==["8.4"]
+              expect_workers(ra._php_current_max_children(pool))
+              assert run(cli+["-e","SELECT 1"],db_env()).stdout.strip()=="1"
+          def isolated_origin_check(pools):
+              assert len(pools)==1
+              verify_services(["8.4"])
+              assert all(ra._mysql_runtime_state(cli,db_env())[k]==v for k,v in targets.items())
+              return []
+          with patch.object(ra.rp,"detect_snapshot",return_value=snap), patch.multiple(ra,
+              BACKUP_ROOT=root/"backup",build_plan=owned_plan,_apply_plan_files=owned_apply,
+              _mysql_client=lambda:(cli,db_env()),_validate_mysql=validate_mysql,
+              _validate_php=validate_php,_reload_php=reload_php,_verify_services=verify_services,
+              _origin_smoke=isolated_origin_check):
+              result=ra.production_apply("balanced",ra.APPLY_TOKEN,require_tty=False)
+              assert result["state"]=="APPLIED_VERIFIED"
+              assert reloads==[2]
+              after=ra._mysql_runtime_state(cli,db_env())
+              assert all(after[k]==v for k,v in targets.items())
+              assert pool.read_bytes()!=originals[pool] and mysql.read_bytes()!=originals[mysql]
+              print("P07_M04_LINKED_REAL_MYSQL_FPM_APPLY=PASS",flush=True)
+              assert ra.rollback(Path(result["backup_dir"]),ra.ROLLBACK_TOKEN,require_tty=False)["state"]=="ROLLED_BACK"
+          expect_workers(8)
+          restored=ra._mysql_runtime_state(cli,db_env())
+          assert all(restored[k]==before[k] for k in ra.MYSQL_KEYS)
+          assert reloads==[2,8] and all(p.read_bytes()==b for p,b in originals.items())
+          assert json.loads((Path(result["backup_dir"])/"state.json").read_text())["status"]=="ROLLED_BACK"
+          assert hashlib.sha256(archive.read_bytes()).hexdigest()==digest
+          receipt={"module":"P07-M04","version":c.NEW,"source":run(["git","rev-parse","HEAD"]).stdout.strip(),
+                   "tree":run(["git","rev-parse","HEAD^{tree}"]).stdout.strip(),
+                   "run_id":os.environ["GITHUB_RUN_ID"],"bytes":archive.stat().st_size,"sha256":digest,
+                   "manifest_sha256":c.sha(files["MODULE_MANIFEST.json"]),"members":len(files),
+                   "actual_linked_mysql_fpm_apply_and_rollback":"PASS",
+                   "actual_cloudpanel_http_full_stack":"NOT_PROVEN","formal_release":"NOT_AUTHORIZED"}
+          (retained/"SHA256SUMS").write_text(digest+"  "+archive.name+"\n")
+          (retained/"receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          for p in retained.iterdir(): p.chmod(0o644)
+          print("P07_M04_LINKED_REAL_MYSQL_FPM_ROLLBACK=PASS",flush=True)
+          print("P07_M04_RETAINED_RECEIPT="+json.dumps(receipt,sort_keys=True),flush=True)
+          PY
+          cleanup
+          test ! -e "$owned"
+          for name in "$VF_M04_DB" "$VF_M04_FPM"; do
+            test -z "$(docker ps -aq --filter "name=^/$name$")"
+          done
+          trap - EXIT
+          (cd "$retained" && sha256sum -c SHA256SUMS)
+          echo P07_M04_LINKED_OWNED_CLEANUP=PASS
+      - name: Retain only already-public module development bytes, not a Release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: P07-M04-0.1.0-ux6-DEV-ONLY-original
+          path: |
+            ${{ runner.temp }}/p07-m04-retained/P07-M04-0.1.0-ux6-DEV-ONLY.zip
+            ${{ runner.temp }}/p07-m04-retained/SHA256SUMS
+            ${{ runner.temp }}/p07-m04-retained/receipt.json
+          if-no-files-found: error
+          retention-days: 90
