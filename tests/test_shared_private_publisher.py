@@ -3328,6 +3328,134 @@ class PublisherStageSeparationTests(unittest.TestCase):
             self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
             p.staged(q, root)
 
+    def test_legacy_draft_resume_handoff_across_existing_phases(self):
+        # Upstream lawful recovery is a test precondition, NOT a Publisher
+        # authorization mechanism. All history, request IDs and bytes here
+        # are synthetic. No real API, subprocess, credential or denied run.
+        old = Dev03PrivateIntegrationTests.request(self, "issue")
+        q = dict(copy.deepcopy(old), action="resume", control="0"*40,
+                 resume_release_id=42, resume_issue=dict(run=70, job=71, head=old["control"]))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q), private=True), q)
+        history = Dev03PrivateIntegrationTests.history_fixture(self, 70, old["control"])
+        self.assertNotIn(p.DRAFT_WRITER_CONTRACT, history)
+        self.assertNotIn(p.DRAFT_WRITER_CONTRACT.decode(), p.dev03_history_lines(history, 70, old["control"]))
+        owner = dict(id=p.OID, login=p.OWNER)
+        steps = [dict(name=n, conclusion="success") for n in (
+            "Bind fresh exact Owner request and reviewed protected main",
+            p.PUBLISHER_VERIFY_STEP,
+            "Recheck live GOV and owning identity before issuance",
+            "Recheck live Owner GO and trusted main immediately before write",
+            "Always clean exact run-owned private staging")]
+        steps.extend([dict(name="Existing isolated Publisher for exact approved original bytes", conclusion="failure"),
+                      dict(name="Independently re-download all official remote assets read-only", conclusion="skipped")])
+        ticket = dict(project=q["project"], action="resume", control=q["control"], private_ticket="9"*32)
+        prior_ticket = dict(project=q["project"], action="issue", control=old["control"], private_ticket="8"*32)
+        comment = dict(id=100)
+        prior_comment = dict(id=99, user=owner, author_association="OWNER",
+                             created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+                             body=p.PREFIX+json.dumps(prior_ticket))
+        routes = {
+            "/actions/runs/70": dict(id=70, repository=dict(id=p.RID), head_sha=old["control"],
+                head_branch="main", path=".github/workflows/"+p.WORKFLOW, event="issue_comment",
+                run_attempt=1, status="completed", conclusion="failure", actor=owner,
+                triggering_actor=owner, display_title="VF Shared Publisher comment-99"),
+            "/issues/comments/99": prior_comment,
+            "/compare/"+old["control"]+"..."+q["control"]: dict(too_large=False, status="ahead",
+                behind_by=0, merge_base_commit=dict(sha=old["control"])),
+            "/actions/runs/70/attempts/1/jobs?per_page=100": dict(total_count=1, jobs=[
+                dict(id=71, run_id=70, name="publish", conclusion="failure", steps=steps)]),
+        }
+        repo = p.profile(q["project"])[0]
+        for drift in (False, True):
+            with self.subTest(drift=drift), tempfile.TemporaryDirectory() as td:
+                root = Path(td)/"vf-shared-publisher-90"
+                api = Fake(q)
+                names = sorted(p.assets(q))
+                PublishTests.setup_resume_draft(self, api, q, existing=names[:1], tag=True)
+                api.rel["author"] = owner
+                reads = []
+                class Reader:
+                    def call(inner, path, **kw):
+                        self.assertEqual(kw.get("method", "GET"), "GET")
+                        reads.append(path)
+                        if path.startswith("repos/"+p.REPO+"/"):
+                            return copy.deepcopy(routes[path.removeprefix("repos/"+p.REPO)])
+                        self.assertTrue(path.startswith("repos/"+repo))
+                        result = api.call(path, **kw)
+                        if path == "repos/"+repo:
+                            result["permissions"] = {"push": False}
+                        return result
+                reader = Reader()
+                admission = object()
+                resolved = {"comment": 101, "created": "2026-01-01T00:00:00Z", "request": q}
+                def resolve(client, request, event, *, historical=False):
+                    self.assertIs(client, reader)
+                    if historical:
+                        self.assertEqual(request, prior_ticket)
+                        self.assertEqual(event, prior_comment)
+                        return {"request": old}
+                    self.assertEqual(request, ticket)
+                    self.assertEqual(event, comment)
+                    return copy.deepcopy(resolved)
+                def originals(client, request, path, target, recovery):
+                    self.assertIs(client, reader)
+                    self.assertEqual((request, path, target, recovery), (q, root, repo, True))
+                    for name in names:
+                        p.write_private(path/name, DATA)
+                with patch.dict(p.os.environ, {"GITHUB_RUN_ID": "90", "RUNNER_TEMP": td,
+                                                "GITHUB_OUTPUT": str(Path(td)/"output")}, clear=True), \
+                     patch.object(p.subprocess, "run", side_effect=AssertionError("offline only")), \
+                     patch.object(p, "API", return_value=admission) as factory, \
+                     patch.object(p, "ReadOnly", return_value=reader), \
+                     patch.object(p, "live_admit") as admit, \
+                     patch.object(p, "private_request", side_effect=resolve), \
+                     patch.object(p, "gov_owning", return_value=repo), \
+                     patch.object(p, "proof_refs"), patch.object(p, "main_identity"), \
+                     patch.object(p, "dev01_prior_verify") as prior_verify, \
+                     patch.object(p, "dev03_history_log", return_value=history) as old_history, \
+                     patch.object(p, "stage_originals", side_effect=originals):
+                    p.execute_phase("admit", ticket, comment, 1)
+                    factory.return_value = reader
+                    p.execute_phase("verify", ticket, comment, 1)
+                    old_history.assert_called_once_with(70, 71)
+                    prior_verify.assert_called_once_with(reader, old, project=q["project"])
+                    self.assertIn("repos/"+repo+"/releases/42", reads)
+                    self.assertTrue(any(x.startswith("repos/"+repo+"/releases?") for x in reads))
+                    self.assertEqual(p.load((root/"verified.json").read_bytes()), q)
+                    self.assertEqual(api.mutations, [])
+                    self.assertFalse((root/"issued.json").exists())
+                    if drift:
+                        resolved["request"] = dict(q, hold="6"*40)
+                        with self.assertRaisesRegex(ValueError, "PRIVATE_DRIFT"):
+                            p.execute_phase("authority-recheck", ticket, comment, 1)
+                        self.assertFalse((root/"authority.json").exists())
+                        self.assertFalse((root/"authorized.json").exists())
+                        factory.return_value = api
+                        with self.assertRaisesRegex(ValueError, "STAGED_FILE"):
+                            p.execute_phase("resume", ticket, comment, 1)
+                        self.assertFalse((root/"issued.json").exists())
+                        self.assertEqual(api.mutations, [])
+                        continue
+                    p.execute_phase("authority-recheck", ticket, comment, 1)
+                    factory.return_value = admission
+                    p.execute_phase("recheck", ticket, comment, 1)
+                    self.assertEqual(admit.call_count, 2)
+                    self.assertEqual(api.mutations, [])
+                    factory.return_value = api
+                    p.execute_phase("resume", ticket, comment, 1)
+                    self.assertEqual(api.mutations, [("UPLOAD", n) for n in names[1:]] + [("PATCH", "/releases/42")])
+                    self.assertFalse(api.rel["draft"])
+                    self.assertEqual(api.rel["id"], q["resume_release_id"])
+                    self.assertEqual(p.load((root/"issued.json").read_bytes())["release"], q["resume_release_id"])
+                    before = len(reads)
+                    mutations = list(api.mutations)
+                    factory.return_value = reader
+                    p.execute_phase("readback", ticket, comment, 1)
+                    self.assertEqual(api.mutations, mutations)
+                    self.assertEqual(sum(x.startswith("repos/"+repo+"/releases/assets/") for x in reads[before:]), len(names))
+                    self.assertEqual(set(p.load((root/"issued.json").read_bytes())["assets"]), set(names))
+                    self.assertEqual(api.payload[100], DATA)
+
     def test_prospective_read_verifies_originals_without_draft_operation(self):
         q = dict(req("DEV03"), action="resume", resume_release_id=42,
                  resume_issue={"run": 1, "job": 2, "head": H})
