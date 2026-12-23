@@ -180,9 +180,11 @@ def sys02_proofs(q):
     verify = [x for x in q["proofs"] if x["repo"] == "SYS03"]
     need(len(consumer) == 1 and consumer[0]["attempt"] == 1 and
          consumer[0]["step"] == SYS02_CONSUMER_STEP, "SYS02_CONSUMER_PROOF")
-    need((q["action"] == "verify" and len(q["proofs"]) == 1) or
-         (q["action"] == "issue" and len(q["proofs"]) == 2 and len(verify) == 1 and
-          verify[0]["attempt"] == 1 and verify[0]["head"] == q["control"] and
+    history = "resume_issue" in q
+    expected_head = q["resume_issue"]["head"] if history else q["control"]
+    need((q["action"] == "verify" and not history and len(q["proofs"]) == 1) or
+         ((q["action"] == "issue" or history) and len(q["proofs"]) == 2 and len(verify) == 1 and
+          verify[0]["attempt"] == 1 and verify[0]["head"] == expected_head and
           verify[0]["step"] == PUBLISHER_VERIFY_STEP), "SYS02_PRIOR_VERIFY")
     return consumer[0]
 
@@ -264,7 +266,7 @@ DEV03_RETAIN_STEP = "Retain exact DEV03 originals and separate private visual ev
 def private_draft_profile(q):
     # Reuse existing admitted release profiles, not a per-version Draft ID.
     # Other profiles retain their existing independently reviewed routes.
-    return dev01_split_recovery(q) or dev03_dual(q) or app07_controlled(q)
+    return dev01_split_recovery(q) or dev03_dual(q) or app07_controlled(q) or sys02_module(q)
 
 
 def private_draft_recovery(q):
@@ -321,7 +323,9 @@ def validate(body, *, private=False):
                       (set(q) == dual_fields | {"resume_release_id"} and app03_adjacent_merge(q)))
                       and q.get("project") == "APP03" and q.get("action") == "resume"
                       and pos(q.get("resume_release_id")))
-    history_fields = (reviewed_fields if dev01_split_recovery(q) else dual_fields)
+    module_fields = fields | {"consumer_source", "consumer_tree"}
+    history_fields = (module_fields if sys02_module(q) else
+                      reviewed_fields if dev01_split_recovery(q) else dual_fields)
     history_resume = (private and private_draft_profile(q)
                       and set(q) == history_fields | {"resume_release_id", "resume_issue"}
                       and q.get("action") in ("verify", "resume")
@@ -331,9 +335,8 @@ def validate(body, *, private=False):
         need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
              and pos(r["run"]) and pos(r["job"]) and match(HEX, r["head"])
              and r["head"] != q["control"], "DEV03_RESUME_FIELDS")
-    module_fields = fields | {"consumer_source", "consumer_tree"}
     if sys02_module(q):
-        need(private and set(q) == module_fields and q.get("action") in ("verify", "issue") and
+        need(private and (history_resume or (set(q) == module_fields and q.get("action") in ("verify", "issue"))) and
              all(match(HEX, q[k]) for k in ("consumer_source", "consumer_tree")), "SYS02_PRIVATE_MODULE")
     else:
         need(private_resume or history_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
@@ -355,7 +358,7 @@ def validate(body, *, private=False):
     else:
         need(q["action"] != "resume", "RESUME_ID_REQUIRED")
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
-    if private_resume or history_resume or set(q) in (dual_fields, reviewed_fields):
+    if private_resume or (history_resume and not sys02_module(q)) or set(q) in (dual_fields, reviewed_fields):
         need(all(match(HEX, q[k]) for k in ("integrated_source", "integrated_tree")) and
              (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]),
              "INTEGRATED_IDENTITY")
