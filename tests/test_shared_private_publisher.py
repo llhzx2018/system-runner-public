@@ -3281,7 +3281,7 @@ class App07ControlledPublisherTests(unittest.TestCase):
         for i,mode in enumerate(("100644","100755")):
             head,merge,tree=[format(600+i*3+j,"040x") for j in range(3)]
             number=30+i*7
-            harness.update(mode=mode,sha=format(700+i,"040x"))
+            harness.update(mode=mode,sha=format(700,"040x"))
             extra.update({
                 "/git/commits/"+head:dict(sha=head,tree=dict(sha=tree)),
                 "/git/commits/"+merge:dict(sha=merge,tree=dict(sha=tree),parents=[dict(sha=previous),dict(sha=head)]),
@@ -3289,7 +3289,7 @@ class App07ControlledPublisherTests(unittest.TestCase):
                 "/commits/"+merge+"/pulls?per_page=100":[dict(number=number,state="closed",merged_at="2026-01-01T00:00:00Z",merge_commit_sha=merge)],
                 "/pulls/"+str(number):dict(number=number,state="closed",merged=True,user=owner,merged_by=owner,
                     head=dict(sha=head,repo=scope),base=dict(ref="main",repo=scope),merge_commit_sha=merge,changed_files=1),
-                "/pulls/"+str(number)+"/files?per_page=100":[dict(filename=harness["path"],status="modified",sha=harness["sha"])],
+                "/pulls/"+str(number)+"/files?per_page=100":[dict(filename=harness["path"],status="modified",sha=harness["sha"] if i==0 else None)],
                 "/git/trees/"+tree+"?recursive=1":dict(sha=tree,truncated=False,tree=copy.deepcopy(current)),
             })
             if i==0: middle=tree
@@ -3306,6 +3306,19 @@ class App07ControlledPublisherTests(unittest.TestCase):
         p.main_identity(reader,repo,q)
         writer=p.App03MergeEvidence(Reader(),copy.deepcopy(reader.records),project="APP07")
         p.main_identity(writer,repo,q)
+        # Actual PR-files shape for a pure mode change: explicit null SHA.
+        # Deny null for content changes, an incorrect hash, missing SHA, or
+        # a mode change that also changes the blob.
+        first_row=extra["/pulls/30/files?per_page=100"][0]
+        last_row=extra["/pulls/37/files?per_page=100"][0]
+        with patch.dict(first_row,{"sha":None}),self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR_BLOB"):
+            p.main_identity(Reader(),repo,q)
+        with patch.dict(last_row,{"sha":"9"*40}),self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR_BLOB"):
+            p.main_identity(Reader(),repo,q)
+        with patch.dict(last_row,clear=False):
+            del last_row["sha"]
+            with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR_BLOB"):
+                p.main_identity(Reader(),repo,q)
         middle_rows=extra["/git/trees/"+middle+"?recursive=1"]["tree"]
         middle_rows[0]=dict(middle_rows[0],sha="9"*40)
         with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_DIFF"):
