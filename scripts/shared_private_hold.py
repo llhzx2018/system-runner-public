@@ -32,6 +32,8 @@ def fetch_failure(stderr):
 
 
 def identity(project, version, source, tree):
+    # SYS02 admits only pre-existing module originals, not native hold creation.
+    p.need(project != "SYS02", "TARGET_NOT_ADOPTED")
     repo, rid, _, _ = p.profile(project)
     p.need(p.match(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version)
            and len(version) <= 32 and p.match(p.HEX, source) and p.match(p.HEX, tree),
