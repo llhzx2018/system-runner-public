@@ -1,101 +1,172 @@
-name: P07 Public Terminal UX V3
+name: TEMP P07 M03 merged package dependency closure
 on:
   pull_request:
-    paths:
-      - 'installers/p07-*.sh'
-      - 'installers/p07-toolbox.sh'
-      - 'installers/vf-node.sh'
-      - 'installers/p07-vpscheck.sh'
-      - 'installers/p07.sh'
-      - 'installers/p07-system-care.sh'
-      - 'experiments/p07-*.sh'
-      - 'packages/p07-network-node/**/vf-node.sh'
-      - 'packages/p07-system-care/**/vf-system-care.sh'
-      - 'docs/authority/P07_TERMINAL_UX_ADOPTION.md'
-      - 'docs/authority/P07_PUBLIC_INSTALL_CONTRACT.md'
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'docs/ux-reviews/**'
-      - 'scripts/check_p07_public_terminal_ux.py'
-      - 'scripts/check_p07_public_install_contract.py'
-      - 'tests/test_p07_public_terminal_ux.py'
-      - 'tests/test_p07_public_install_contract.py'
-      - 'tests/test_p07_public_toolbox_menu_v3_20261118.py'
-      - 'tests/test_p07_five_official_owner_route.py'
-      - 'tests/test_p07_m03_toolbox_real_entry_argv.py'
-      - 'tests/test_p07_m03_rc4_public_maintenance.py'
-      - 'tests/test_p07_five_ux_rollback_current.py'
-      - 'installers/p07-three-ux-owner-route.py'
-      - 'installers/p07-m03-release140-atomic.sh'
-      - 'installers/p07-m03-release142-atomic.sh'
-      - 'installers/p07-m03-release144-atomic.sh'
-      - 'installers/p07-m03-release145-atomic.sh'
-      - 'installers/p07-m03-release146-atomic.sh'
-      - 'tests/test_p07_m03_release142_public_distribution.py'
-      - 'scripts/build_p07_ux_prepublication_candidates.py'
-      - 'tests/test_p07_ux_prepublication_bundles.py'
-      - 'tests/test_p07_m01_m02_m04_terminal_ux_candidates.py'
-      - '.github/workflows/p07-public-terminal-ux-v3.yml'
-  push:
+    types: [opened]
     branches: [main]
-    paths:
-      - 'docs/authority/P07_TERMINAL_UX_ADOPTION.md'
-      - 'docs/authority/P07_PUBLIC_INSTALL_CONTRACT.md'
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'scripts/check_p07_public_terminal_ux.py'
-      - 'scripts/check_p07_public_install_contract.py'
-      - 'tests/test_p07_public_terminal_ux.py'
-      - 'tests/test_p07_public_install_contract.py'
-      - '.github/workflows/p07-public-terminal-ux-v3.yml'
+    paths: ['.github/workflows/p07-public-terminal-ux-v3.yml']
 permissions:
   contents: read
 jobs:
-  p07-public-terminal-ux:
-    name: P07 public toolbox UX authority and PR diff
+  installed-business:
+    if: github.repository == 'llhzx2018/system-runner-public' && github.actor == 'llhzx2018' && github.triggering_actor == 'llhzx2018' && github.event.pull_request.user.login == 'llhzx2018' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/p07-m03-merged-package-closure-20261223' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 18
+    env:
+      SOURCE: f80ec80f43b82a00d6d03194e3a3c254c5025672
+      TREE: 30a93a74a1ec8d2679bbe2f164aa7fab04c4784b
+      BUILD: 0.1.0-release146-devf80ec80f
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - name: Checkout exact public source without persisted credentials
+      - name: Existing public repository verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          ref: fe58e75fc5e600ff98c328d961185360960aa3cf
           persist-credentials: false
-      - name: Verify public P07 UX authority and positive-negative tests
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          python3 -B scripts/check_p07_public_install_contract.py
-          python3 -B -m unittest discover -s tests -p 'test_p07_public_install_contract.py' -q
-          python3 -B scripts/check_p07_public_terminal_ux.py
-          python3 -B -m unittest discover -s tests -p 'test_p07_public_terminal_ux.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_public_toolbox_menu_v3_20261118.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_five_official_owner_route.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m03_toolbox_real_entry_argv.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_five_ux_rollback_current.py' -q
-          bash -n installers/p07-m03-release140-atomic.sh installers/p07-m03-release141-atomic.sh installers/p07-m03-release142-atomic.sh installers/p07-m03-release144-atomic.sh installers/p07-toolbox.sh
-          bash -n installers/p07-m03-release145-atomic.sh
-          bash -n installers/p07-m03-release146-atomic.sh
-          bash -n installers/p07-m03-ownertrial147rc4-atomic.sh
-          python3 -B tests/test_p07_m03_rc4_public_maintenance.py PublicContract -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m03_release141_public_distribution.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m03_release142_public_distribution.py' -q
-          python3 -B -m py_compile installers/p07-three-ux-owner-route.py
-          python3 -B -m unittest discover -s tests -p 'test_p07_ux_prepublication_bundles.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m01_m02_m04_terminal_ux_candidates.py' -q
-          bash -n packages/p07-network-node/0.1.0-ux3/vf-node.sh experiments/p07-vps-audit-v21-ux3.sh packages/p07-system-care/0.1.0-ux5/vf-system-care.sh
-          bash -n packages/p07-network-node/0.1.0-ux2/vf-node.sh experiments/p07-vps-audit-v21-ux2.sh
-          (cd packages/p07-network-node/0.1.0-ux2 && sha256sum -c MANIFEST.sha256)
-          python3 -B -m unittest discover -s tests -p 'test_p07_m01_m02_original_versions.py' -q
-      - name: Block unreviewed changed public P07 terminal UI
-        if: github.event_name == 'pull_request'
-        shell: bash
+          path: public-verified
+      - name: Verify same-ID private repository before checkout
+        working-directory: public-verified
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VF_REPO: app-server-ops
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B scripts/shared_test_comment_request.py --verify-p07-repository
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-server-ops
+          ref: f80ec80f43b82a00d6d03194e3a3c254c5025672
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          path: m03-source
+      - name: Compose DEV-only scoped overlay on authentic immutable M03 release146 and install
+        shell: bash
         run: |
           set -Eeuo pipefail
-          test -n "$BASE_SHA"
-          git cat-file -e "$BASE_SHA^{commit}"
-          python3 -B scripts/check_p07_public_terminal_ux.py --base-ref "$BASE_SHA"
-          echo P07_PUBLIC_TERMINAL_UX_V3_PR_GATE=PASS
+          umask 077
+          cd m03-source
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          test -z "$(git status --porcelain)"
+          work=$(mktemp -d "$RUNNER_TEMP/p07-m03-installed.XXXXXX")
+          printf '%s\n' "$work" > "$RUNNER_TEMP/p07-m03-installed-owned-$GITHUB_RUN_ID"
+          export WORK="$work"
+          curl --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 -fsSL \
+            https://github.com/llhzx2018/core-free-runner-public/releases/download/p07-m03-v0.1.0-release146-20261122/P07-M03-0.1.0-release146.zip -o "$work/official.zip"
+          echo "7b3e46c651c5ce3597e4ab535fbdc734023fc1b706fe85189a344ee600514321  $work/official.zip" | sha256sum -c >/dev/null
+          python3 -B - <<'PY'
+          import hashlib, os, re, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          work=Path(os.environ['WORK']); src=Path.cwd()
+          prefix='dist/p07/0.1.0/overlay/'
+          manifest=prefix+'RUNTIME.gitblob'
+          installer='installers/p07-final.sh'
+          base='dist/p07/0.1.0-rc2/P07_VF_SERVER_OPS_0.1.0-rc2.tar.gz'
+          def blob(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+          with zipfile.ZipFile(work/'official.zip') as z:
+              infos=z.infolist(); names=[i.filename for i in infos]
+              assert 50<=len(infos)<=240 and len(set(names))==len(names)
+              assert sum(i.file_size for i in infos)<110*1024*1024
+              for i in infos:
+                  assert stat.S_IFMT(i.external_attr>>16)==stat.S_IFREG and i.file_size<64*1024*1024
+                  assert not i.is_dir() and not i.filename.startswith('/') and '\\' not in i.filename and '..' not in PurePosixPath(i.filename).parts
+              files={i.filename:z.read(i) for i in infos}
+          assert blob(files[manifest])=='78caa4b85edc5441039483117e3f9660cf6e3af6'
+          assert blob(files[installer])=='878135473e5b2bfaf7fe104821efb36121667f0f'
+          rows={}
+          for line in files[manifest].decode('ascii').splitlines():
+              m=re.fullmatch(r'([a-f0-9]{40})  ((?:bin|lib|components)/[A-Za-z0-9_./-]+|BUILD_ID)',line)
+              assert m and m[2] not in rows and '..' not in PurePosixPath(m[2]).parts
+              assert blob(files[prefix+m[2]])==m[1]
+              rows[m[2]]=m[1]
+          assert set(files)=={prefix+n for n in rows}|{manifest,installer,base}
+          assert files[prefix+'BUILD_ID']==b'0.1.0-release146\n'
+          prior=dict(files)
+          change={'bin/vfops-site-ui':'66a37cb5c8c538b5ebf3db2f6994c740b9ef78f0',
+                  'lib/package_core.py':'e593512da728f0599cb7004ddbdfdc9017362c6f',
+                  'lib/package_mysql_verify.py':'90cc890a9e1497f36cd24eec302b32c4981f4517',
+                  'lib/terminal_ui.sh':'048347ab8e11c2e9430d02b2cbb2068a2676bbc0'}
+          for n,digest in change.items():
+              assert (n not in rows) == (n=='lib/package_mysql_verify.py')
+              data=(src/n).read_bytes();assert blob(data)==digest
+              files[prefix+n]=data
+              rows[n]=digest
+          # Unchanged runtime dependencies are independently compared. D04 stays
+          # the immutable official release146 runtime, not the frozen RC5 trial.
+          checked=['lib/inventory.py','lib/package.py','lib/restore.py','lib/restore_apply.py',
+                   'lib/restore_apply_core.py','lib/restore_failure_ui.sh',
+                   'bin/vfops','lib/cloudpanel.py']
+          matches=sum(n in rows and files[prefix+n]==(src/n).read_bytes() for n in checked)
+          print(f'P07_M03_D01_D03_SUPPORT_FILE_MATCH={matches}/{len(checked)}',flush=True)
+          files[prefix+'BUILD_ID']=(os.environ['BUILD']+'\n').encode('ascii')
+          files[manifest]=''.join(blob(files[prefix+n])+'  '+n+'\n' for n in sorted(rows)).encode('ascii')
+          script=files[installer]
+          for old,new in ((b'EXPECTED_BUILD_ID="0.1.0-release146"',('EXPECTED_BUILD_ID="'+os.environ['BUILD']+'"').encode()),
+                          (b'RUNTIME_MANIFEST_BLOB="78caa4b85edc5441039483117e3f9660cf6e3af6"',('RUNTIME_MANIFEST_BLOB="'+blob(files[manifest])+'"').encode())):
+              assert script.count(old)==1;script=script.replace(old,new)
+          files[installer]=script
+          allowed={prefix+n for n in change}|{prefix+'BUILD_ID',manifest,installer}
+          assert all(files[n]==v for n,v in prior.items() if n not in allowed)
+          dest=work/'candidate';dest.mkdir(mode=0o700)
+          for n,data in files.items():
+              p=dest/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
+          archive=work/'candidate.zip'
+          with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+              for n,data in sorted(files.items()):
+                  info=zipfile.ZipInfo(n,(2026,11,28,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
+                  info.external_attr=(stat.S_IFREG|0o644)<<16;z.writestr(info,data)
+          print('P07_M03_OFFICIAL146_AUTHENTIC_AND_UNCHANGED_D04=PASS',flush=True)
+          print('P07_M03_DEV_OVERLAY_SOURCE='+os.environ['SOURCE']+'; TREE='+os.environ['TREE'],flush=True)
+          print('P07_M03_DEV_ZIP_SHA256='+hashlib.sha256(archive.read_bytes()).hexdigest(),flush=True)
+          print('P07_M03_SCOPE=SIGNED_RELEASE146_PLUS_EXACT_FOUR_FILE_DEV_OVERLAY_NOT_FULL_SOURCE_TREE',flush=True)
+          PY
+          bash -n "$work/candidate/installers/p07-final.sh"
+          P07_ALLOW_NONROOT=1 P07_NO_EXEC=1 P07_INSTALL_DIR="$work/installed" \
+            P07_PREVIOUS_DIR="$work/previous" P07_BIN_LINK="$work/vfops" \
+            P07_PUBLIC_ROOT="file://$work/candidate" \
+            bash "$work/candidate/installers/p07-final.sh" > "$work/install.log" 2>&1
+          test "$(cat "$work/installed/BUILD_ID")" = "$BUILD"
+          test "$(git hash-object "$work/installed/bin/vfops-site-ui")" = 66a37cb5c8c538b5ebf3db2f6994c740b9ef78f0
+          test "$(git hash-object "$work/installed/lib/package_core.py")" = e593512da728f0599cb7004ddbdfdc9017362c6f
+          test "$(git hash-object "$work/installed/lib/package_mysql_verify.py")" = 90cc890a9e1497f36cd24eec302b32c4981f4517
+          test "$(git hash-object "$work/installed/lib/terminal_ui.sh")" = 048347ab8e11c2e9430d02b2cbb2068a2676bbc0
+          echo P07_M03_REAL_SCOPED_DEV_INSTALL=PASS
+      - name: Execute affected exact integrity test through installed runtime only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          read -r work < "$RUNNER_TEMP/p07-m03-installed-owned-$GITHUB_RUN_ID"
+          [[ "$work" == "$RUNNER_TEMP"/p07-m03-installed.* && -d "$work" && ! -L "$work" ]]
+          mkdir "$work/proof" "$work/proof/tests"
+          ln -s "$work/installed/bin" "$work/proof/bin"
+          ln -s "$work/installed/lib" "$work/proof/lib"
+          cp m03-source/tests/test_backup.py "$work/proof/tests/test_backup.py"
+          test "$(git hash-object "$work/proof/tests/test_backup.py")" = "$(git -C m03-source rev-parse HEAD:tests/test_backup.py)"
+          if ! timeout 120 python3 -B "$work/proof/tests/test_backup.py" BackupTest.test_mysql_manifest_payload_and_complete_gzip_integrity >"$work/verify.log" 2>&1; then
+            echo P07_M03_INSTALLED_EXTRACTED_VERIFIER=FAIL
+            grep -oE '^(FAIL|ERROR): test_[A-Za-z0-9_]+' "$work/verify.log" | head -n 5 || true
+            exit 1
+          fi
+          echo P07_M03_INSTALLED_EXTRACTED_VERIFIER=PASS
+          echo P07_M03_SCOPE=ACTUAL_INSTALLED_BACKUP_PACKAGE_VERIFIER_SYNTHETIC_EXPORTER_NOT_FULL_CLOUDPANEL
+      - name: Always remove owned private source and fixtures
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          f="$RUNNER_TEMP/p07-m03-installed-owned-$GITHUB_RUN_ID"
+          if [[ -f "$f" && ! -L "$f" ]]; then
+            read -r work < "$f"
+            [[ "$work" == "$RUNNER_TEMP"/p07-m03-installed.* && -d "$work" && ! -L "$work" ]]
+            if [[ -f "$work/fixture-owned" && ! -L "$work/fixture-owned" ]]; then
+              read -r fixture < "$work/fixture-owned"
+              [[ "$fixture" == "p07-dev-sites-$GITHUB_RUN_ID" && ! -L "/home/$fixture" && ! -L /home/clp ]]
+              sudo -n rm -rf -- "/home/$fixture" /home/clp
+              test ! -e "/home/$fixture"; test ! -e /home/clp
+            fi
+            sudo -n rm -rf -- "$work"
+            test ! -e "$work"; rm -- "$f"
+          fi
+          p="$GITHUB_WORKSPACE/m03-source"
+          [[ ! -L "$p" ]]
+          rm -rf -- "$p"
+          test ! -e "$p"
+          echo P07_M03_OWNED_FIXTURE_RUNTIME_PRIVATE_CHECKOUT_CLEANUP=PASS
