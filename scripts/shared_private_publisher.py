@@ -2219,8 +2219,13 @@ def release_notes(q):
 
 
 def resume_marker(api, q, root, *, write=False):
-    """Validate the exact Owner-authorized pre-existing release."""
+    """Require completed verification before admission to the Draft lifecycle."""
     staged(q, root)
+    return inspect_existing_draft(api, q, root, write=write)
+
+
+def inspect_existing_draft(api, q, root, *, write=False):
+    """Check the existing Draft; callers must first validate the staged bytes."""
     repo = publisher_operation("DRAFT_SCOPE", scope, api, q["project"], write=write)
     publisher_operation("DRAFT_MAIN", main_identity, api, repo, q)
     tag = release_tag(q)
@@ -2619,7 +2624,6 @@ def stage_originals(api, q, root, repo, recovery):
         dev01_recovered_browser_report(q,load(local_file(root,"STATIC_BROWSER_PROOF.json")))
     publisher_operation("FINAL_GOV", main_is, api, GOV, q["gov"])
     publisher_operation("FINAL_MAIN", main_identity, api, repo, q)
-    write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
 
 
 def stage(api, q, root):
@@ -2643,10 +2647,15 @@ def stage(api, q, root):
     if q["action"] != "resume" and not recovery:
         absent(api, repo, release_tag(q))
     stage_originals(api, q, root, repo, recovery)
-    # Preserve the mandatory read-side Draft check and its original API binding.
-    # A staged marker alone is not a successful verify phase or write admission.
+    # Original verification and Draft inspection are distinct responsibilities.
+    # Preserve the legacy mandatory Draft check and its original API binding;
+    # a failed historical read cannot be relocated to a writer by this change.
+    staged_original_bytes(q, root)
     if recovery:
-        dev03_resume_read("DRAFT", resume_marker, api, q, root)
+        dev03_resume_read("DRAFT", inspect_existing_draft, api, q, root)
+    # Seal the existing admission marker only after ALL applicable checks pass.
+    # A failed Draft read must never leave a completed verification marker.
+    write_private(root / "verified.json", json.dumps(q, sort_keys=True).encode())
     print("SHARED_PUBLISHER_ORIGINALS=PASS;ASSETS=" + str(len(q["assets"])))
 
 
@@ -2700,6 +2709,10 @@ def app03_originals(q, receipt):
 
 def staged(q, root):
     need(load(local_file(root, "verified.json")) == q, "VERIFIED_MARKER")
+    staged_original_bytes(q, root)
+
+
+def staged_original_bytes(q, root):
     for name, a in assets(q).items():
         raw = local_file(root, name)
         check_bytes(raw, a)
