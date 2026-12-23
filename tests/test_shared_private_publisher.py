@@ -3256,13 +3256,13 @@ class PublisherStageSeparationTests(unittest.TestCase):
              patch.object(p, "proof_refs"), \
              patch.object(p, "private_resume_prior_issue", return_value=True), \
              patch.object(p, "stage_originals") as originals, \
-             patch.object(p, "staged_original_bytes") as integrity, \
-             patch.object(p, "inspect_existing_draft") as draft:
+             patch.object(p, "staged_original_bytes") as integrity:
             root = Path(td)
-            p.stage(reader, q, root)
+            with patch.object(p, "inspect_existing_draft") as draft:
+                p.stage(reader, q, root)
+                draft.assert_not_called()
             originals.assert_called_once()
             integrity.assert_called_once_with(q, root)
-            draft.assert_not_called()
             self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
             # The writer remains independently blocked without its own push scope.
             with patch.object(p, "scope", side_effect=ValueError("PUBLISHER_SCOPE")), \
