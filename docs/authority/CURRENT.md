@@ -125,6 +125,20 @@ a new control commit, ticket or authorization does not erase a prior refusal,
 and no denied request may be replayed or transferred. No credential or workflow
 changes, automatic recovery, or additional release permission.
 
+For a historical continuation, no prospective witness or unrelated project's
+success is required. Before submitting a new lawful continuation, the
+responsible execution window under GOV Infra §3.2 (SYS03 for the shared
+Publisher contract) must establish independent evidence applicable to the
+original operation, repository, version, Source/Tree, resource and permission
+scope. A business GO or test PASS does not lift a refusal. Changed identity,
+scope, revoked or expired evidence, a new refusal or unknown applicability
+stops submission. Once lawful eligibility is established upstream, use the
+existing exact-history resume request and its original Private Read Draft
+check, followed by the existing live authority/Owner rechecks, writer
+validation and independent byte readback. Publisher validates those existing
+machine gates; it does not decide that an earlier refusal has been lifted.
+This handoff adds no request field, credential, approval or automatic retry.
+
 Independently admitted future executions retain a public-safe API denial
 receipt from the failed operation itself, including the classified reported
 reason, redacted endpoint shape, response request ID and allowlisted accepted
