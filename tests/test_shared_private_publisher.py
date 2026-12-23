@@ -3214,6 +3214,21 @@ if __name__ == "__main__":
 
 
 class App07ControlledPublisherTests(unittest.TestCase):
+    def test_app07_exact_history_reader_no_fallback(self):
+        repo = p.profile("APP07")[0]
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-token"}), patch.object(p.subprocess, "run") as call:
+            call.return_value = p.subprocess.CompletedProcess([], 0, b"synthetic output", b"")
+            self.assertEqual(p.exact_history_log(repo, 1, 2), b"synthetic output")
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(call.call_args.args[0],
+                             ["gh", "run", "view", "1", "--repo", repo, "--attempt", "1", "--job", "2", "--log"])
+            self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"], "synthetic-token")
+            call.reset_mock()
+            call.return_value = p.subprocess.CompletedProcess([], 1, b"", b"HTTP 403")
+            with self.assertRaises(ValueError):
+                p.exact_history_log(repo, 1, 2)
+            self.assertEqual(call.call_count, 1)
+
     def request(self, action="verify"):
         q = req("APP07", "0.1.6")
         q.update(action=action, integrated_source="2"*40, integrated_tree="3"*40)
@@ -3347,6 +3362,11 @@ class App07ControlledPublisherTests(unittest.TestCase):
                    "VF_STABLE_REMOTE_ORIGINALS="+json.dumps(row)]
             return ("\n".join("2026-01-01T00:00:00.000Z "+line for line in lines)+"\n").encode()
         p.app07_recovery_witness(q,old,new,logs(remote))
+        cli=b"".join(b"retained-stable-originals\tRetain originals\t"+line+b"\n"
+                     for line in logs(remote).splitlines())
+        p.app07_recovery_witness(q,old,new,cli)
+        with self.assertRaisesRegex(ValueError,"APP07_RECOVERY_LOG"):
+            p.app07_recovery_witness(q,old,new,cli.replace(b"retained-stable-originals\t",b"native-heavy\t"))
         for drift in ({"runner_id":1},{"steps":[{}]},{"conclusion":"success"},{"labels":["vf-p01"]}):
             with patch.dict(old[1],drift),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ZERO_STEP"):
                 p.app07_recovery_witness(q,old,new,logs(remote))

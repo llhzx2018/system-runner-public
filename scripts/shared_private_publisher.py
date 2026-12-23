@@ -1737,7 +1737,14 @@ def app07_recovery_witness(q, old_jobs, new_jobs, raw):
     need(len(old_jobs) == len(new_jobs) == 2 and len(old) == len(skipped) == 1
          and pos(old[0].get("id")) and old[0]["id"] not in (product["job"], retain["job"]),
          "APP07_RECOVERY_ZERO_STEP")
-    lines = app06_job_lines(raw)
+    # Use only timestamped records from the already-bound retention job.
+    # gh run view can add job/step display labels; never count script echoes.
+    need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "APP07_HISTORY_LOG_SIZE")
+    lines = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        m = re.fullmatch(r"(?:retained-stable-originals\t[^\t]+\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
+        if m:
+            lines.append(re.sub(r"\x1b\[[0-9;]+m", "", m.group(1)).strip(" \t"))
     origin = "VF_STABLE_HOLD_RECOVERY_ORIGIN=PASS;RUN=" + str(product["run"]) + ";JOB=" + str(product["job"]) + ";OLD_HOLD_JOB=" + str(old[0]["id"])
     passed = "VF_STABLE_HOLD=PASS;ORIGIN_JOB=" + str(product["job"])
     witnesses = [x.removeprefix("VF_STABLE_REMOTE_ORIGINALS=") for x in lines if x.startswith("VF_STABLE_REMOTE_ORIGINALS=")]
@@ -1846,7 +1853,9 @@ def proof_refs(api, q, repo):
                      "Always clean this admitted checkout") and t.get("conclusion") == "success"
                      for t in job.get("steps", [])), "DEV03_MACHINE_PROOF")
     if split:
-        raw = get(api, repo, "/actions/jobs/" + str(app07[1]["job"]) + "/logs", binary=True)
+        # Same existing read-only exact-attempt path as SYS02/DEV01.
+        # Select before a request, never fallback or change credentials.
+        raw = exact_history_log(repo, app07[1]["run"], app07[1]["job"])
         app07_recovery_witness(q, app07_jobs[APP07_PRODUCT_STEP], app07_jobs[APP07_RETAIN_STEP], raw)
 
 
@@ -2395,8 +2404,10 @@ DEV03_RESUME_REASONS = {
 def exact_history_log(repo, run, job):
     # Reuse the reviewed exact-attempt job-log reader. No direct REST log
     # fallback, no credential switch, no second request on any error.
-    need(repo in (REPO, profile("DEV01")[0], profile("APP08")[0]) and pos(run) and pos(job), "DEV01_HISTORY_SCOPE")
-    prefix = "SYS02" if repo == profile("APP08")[0] else ("DEV03" if repo == REPO else "DEV01")
+    need(repo in (REPO, profile("DEV01")[0], profile("APP08")[0], profile("APP07")[0])
+         and pos(run) and pos(job), "DEV01_HISTORY_SCOPE")
+    prefix = ("APP07" if repo == profile("APP07")[0] else
+              "SYS02" if repo == profile("APP08")[0] else ("DEV03" if repo == REPO else "DEV01"))
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "GH_TOKEN") if k in os.environ}
     env.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", NO_COLOR="1")
     need(bool(env.get("GH_TOKEN")), "CREDENTIAL_MISSING")
@@ -3584,6 +3595,8 @@ def cli(phase):
                 "APP07_ORIGINAL_PROVENANCE", "APP07_ORIGINAL_SUMS",
                 "APP07_RECOVERY_ORIGIN_HISTORY", "APP07_RECOVERY_SCOPE", "APP07_RECOVERY_ZERO_STEP",
                 "APP07_RECOVERY_LOG", "APP07_RECOVERY_BYTES", "APP07_RECOVERY_ROUTING",
+                "APP07_HISTORY_LOG_SIZE", "APP07_HISTORY_LOG_TRANSPORT",
+                "APP07_HISTORY_LOG_CLI_ARGUMENT", "APP07_HISTORY_LOG_UNCLASSIFIED",
                 "DEV03_PRIVATE_REQUIRED", "DEV03_VERSION", "DEV03_OWNING_PROOFS",
                 "DEV03_VERIFICATION", "DEV03_PRODUCT_PARENTS", "DEV03_PREVIOUS_VERSION",
                 "DEV03_CONTROL_ANCESTRY", "DEV03_CONTROL_DIFF", "DEV03_CONTROL_BLOB",
