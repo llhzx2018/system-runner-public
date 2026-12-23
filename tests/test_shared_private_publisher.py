@@ -3179,10 +3179,10 @@ class PublisherStageSeparationTests(unittest.TestCase):
                  patch.object(p, "dev01_recovered_browser_report"), \
                  patch.object(p, "main_is"), patch.object(p, "main_identity"), \
                  patch.object(p, "get", side_effect=AssertionError("unexpected remote request")) as get, \
-                 patch.object(p, "resume_marker") as draft:
+                 patch.object(p, "inspect_existing_draft") as draft:
                 root = Path(td)
                 p.stage_originals(reader, q, root, repo, project != "DEV02")
-                self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
+                self.assertFalse((root / "verified.json").exists())
                 draft.assert_not_called()
                 get.assert_not_called()
 
@@ -3204,14 +3204,39 @@ class PublisherStageSeparationTests(unittest.TestCase):
                  patch.object(p, "gov_owning", return_value=p.profile(project)[0]), \
                  patch.object(p, "proof_refs"), patch.object(p, "private_resume_prior_issue"), \
                  patch.object(p, "stage_originals", side_effect=originals), \
-                 patch.object(p, "resume_marker", side_effect=denied) as draft, \
-                 patch.object(p, "absent") as absent, patch.object(p, "publish") as publish, \
-                 self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_API_HTTP_403$"):
-                p.stage(reader, q, Path(td))
+                 patch.object(p, "staged_original_bytes"), \
+                 patch.object(p, "inspect_existing_draft", side_effect=denied) as draft, \
+                 patch.object(p, "absent") as absent, patch.object(p, "publish") as publish:
+                root = Path(td)
+                with self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_API_HTTP_403$"):
+                    p.stage(reader, q, root)
+                self.assertFalse((root / "verified.json").exists())
+                with self.assertRaisesRegex(ValueError, "^STAGED_FILE$"):
+                    p.staged(q, root)
             self.assertEqual(order, ["originals", "draft"])
             draft.assert_called_once()
             absent.assert_not_called()
             publish.assert_not_called()
+
+    def test_completed_marker_is_sealed_only_after_required_draft_inspection(self):
+        q = dict(req("DEV03"), action="verify", resume_release_id=42,
+                 resume_issue={"run": 1, "job": 2, "head": H})
+        reader = object()
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(p, "private_draft_recovery", return_value=True), \
+             patch.object(p, "gov_owning", return_value=p.profile("DEV03")[0]), \
+             patch.object(p, "proof_refs"), patch.object(p, "private_resume_prior_issue"), \
+             patch.object(p, "stage_originals"), patch.object(p, "staged_original_bytes"):
+            root = Path(td)
+            def inspect(api, request, path):
+                self.assertIs(api, reader)
+                self.assertEqual(request, q)
+                self.assertFalse((path / "verified.json").exists())
+            with patch.object(p, "inspect_existing_draft", side_effect=inspect) as draft:
+                p.stage(reader, q, root)
+            draft.assert_called_once_with(reader, q, root)
+            self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
+            p.staged(q, root)
 
     def test_draft_direct_and_inventory_denial_are_distinct_no_retry(self):
         q = dict(req("DEV02", "0.1.2"), action="resume", resume_release_id=42)
