@@ -183,6 +183,50 @@ class RequestTests(unittest.TestCase):
         ticket = dict(project="SYS02", action="verify", control=q["control"], private_ticket="9"*32)
         self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)), ticket)
 
+    def test_sys02_strict_draft_resume(self):
+        old = req("SYS02")
+        old.update(consumer_source="2"*40, consumer_tree="3"*40)
+        old["assets"][0]["path"] = "release-hold/" + p.file_name(old["assets"][0])
+        old["proofs"] = [dict(repo="APP08", run=1, job=2, head=H, attempt=1, step=p.SYS02_CONSUMER_STEP),
+                         dict(repo="SYS03", run=3, job=4, head=old["control"], attempt=1, step=p.PUBLISHER_VERIFY_STEP)]
+        q = dict(copy.deepcopy(old), action="resume", control="0"*40, resume_release_id=812,
+                 resume_issue=dict(run=80, job=81, head=old["control"]))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q), private=True), q)
+        self.assertTrue(p.private_draft_recovery(q))
+        with self.assertRaises(ValueError):
+            p.public_input(p.PREFIX+json.dumps(q))
+        for bad in (dict(resume_release_id=0), dict(resume_issue=dict(run=80,job=81,head=q["control"])),
+                    dict(resume_issue=dict(run=80,job=81)), dict(action="issue"),
+                    dict(integrated_source="4"*40), dict(proofs=q["proofs"][:-1])):
+            with self.assertRaises(ValueError):
+                p.validate(p.PREFIX+json.dumps(dict(q,**bad)), private=True)
+        missing = dict(q)
+        missing.pop("resume_issue")
+        with self.assertRaises(ValueError):
+            p.validate(p.PREFIX+json.dumps(missing), private=True)
+        with patch.dict(q["proofs"][-1],head=q["control"]),self.assertRaisesRegex(ValueError,"SYS02_PRIOR_VERIFY"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+        # Exercise the shared writer's strict inventory and existing-draft path.
+        with tempfile.TemporaryDirectory() as d, patch.object(p,"main_identity"), \
+             patch.object(p,"write_private",side_effect=lambda path,raw:path.write_bytes(raw)):
+            root=Path(d); PublishTests.setup_stage(self,root,q); api=Fake(q)
+            PublishTests.setup_resume_draft(self,api,q)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            api.empty_release_inventory_reads=2
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            with patch.dict(api.rel,body="altered"),self.assertRaisesRegex(ValueError,"RESUME_RELEASE_CONTENT"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.resume_publish(api,q,root)
+            self.assertNotIn(("POST","/releases"),api.mutations)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),1)
+            self.assertFalse(api.rel["draft"])
+            self.assertEqual(api.rel["id"],812)
+            self.assertEqual(api.rel["tag_name"],"update-core-php-v1.2.3")
+            p.readback(api,q,root)
+
     def test_sys02_consumer_log_layout(self):
         stamp = b"2026-01-01T00:00:00.000Z "
         marker = b"P12_LIVE_ORIGINAL_FULL=PASS"
@@ -2312,8 +2356,8 @@ class PublishTests(unittest.TestCase):
                 p.scope(api,q["project"],write=True)
 
     def setup_resume_draft(self,api,q,existing=(),published=False,tag=False):
-        api.rel=dict(id=q["resume_release_id"],tag_name="v"+q["version"],
-                     target_commitish=q["source"],name=q["project"]+" v"+q["version"],
+        api.rel=dict(id=q["resume_release_id"],tag_name=p.release_tag(q),
+                     target_commitish=q["source"],name=q["project"]+" "+p.release_tag(q),
                      body=p.release_notes(q),draft=not published,prerelease=False,assets=[])
         for index,name in enumerate(existing,100):
             spec=p.assets(q)[name]
