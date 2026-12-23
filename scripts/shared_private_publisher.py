@@ -227,7 +227,7 @@ def app07_controlled(q):
     v = q.get("version")
     return (q.get("project") == "APP07" and match(r"0\.1\.[1-9][0-9]{0,8}", v)
             and int(v.split(".")[-1]) >= 6 and "integrated_source" in q
-            and "reviewed_control" not in q and q.get("action") in ("verify", "issue"))
+            and "reviewed_control" not in q and q.get("action") in ("verify", "issue", "resume"))
 
 
 def app07_owning_proofs(q):
@@ -242,9 +242,10 @@ def app07_owning_proofs(q):
          and (product["run"] == retain["run"] or product["run"] < retain["run"]),
          "APP07_OWNING_PROOFS")
     verify = [x for x in q["proofs"] if x["repo"] == "SYS03" and x["attempt"] == 1
-              and x["head"] == q["control"] and x["step"] == "Read-only verify approved Private originals and owning identity"]
-    need((q["action"] == "verify" and len(q["proofs"]) == 2)
-         or (q["action"] == "issue" and len(q["proofs"]) == 3 and len(verify) == 1),
+              and x["head"] == (q["resume_issue"]["head"] if "resume_issue" in q else q["control"])
+              and x["step"] == "Read-only verify approved Private originals and owning identity"]
+    need((q["action"] == "verify" and "resume_issue" not in q and len(q["proofs"]) == 2)
+         or ((q["action"] == "issue" or "resume_issue" in q) and len(q["proofs"]) == 3 and len(verify) == 1),
          "APP07_VERIFICATION")
     return [product, retain]
 
@@ -263,7 +264,7 @@ DEV03_RETAIN_STEP = "Retain exact DEV03 originals and separate private visual ev
 def private_draft_profile(q):
     # Reuse existing admitted release profiles, not a per-version Draft ID.
     # Other profiles retain their existing independently reviewed routes.
-    return dev01_split_recovery(q) or dev03_dual(q)
+    return dev01_split_recovery(q) or dev03_dual(q) or app07_controlled(q)
 
 
 def private_draft_recovery(q):
@@ -2308,7 +2309,7 @@ def resume_publish(api, q, root):
     tag_identity(api, repo, tag, q["source"])
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
-                allow_unlisted=q["project"] == "APP07", request=q)
+                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
     final = publisher_operation("PUBLISH", get, api, repo, "/releases/" + str(rid), method="PATCH",
                 data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
     release_identity(final, tag, q["source"], False, rid)

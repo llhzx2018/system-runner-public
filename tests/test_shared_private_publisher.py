@@ -3214,6 +3214,81 @@ if __name__ == "__main__":
 
 
 class App07ControlledPublisherTests(unittest.TestCase):
+    def test_controlled_draft_resume_requires_exact_prior_issue_and_verify(self):
+        old=self.request("issue")
+        prior=old["control"]
+        q=dict(copy.deepcopy(old),action="resume",control="0"*40,resume_release_id=812,
+               resume_issue=dict(run=80,job=81,head=prior))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        self.assertTrue(p.private_draft_recovery(q))
+        with self.assertRaises(ValueError):
+            p.public_input(p.PREFIX+json.dumps(q))
+        for change in (dict(resume_release_id=0),dict(resume_issue=dict(run=80,job=81,head=q["control"])),
+                       dict(resume_issue=dict(run=80,job=81))):
+            with self.assertRaises(ValueError):
+                p.validate(p.PREFIX+json.dumps({**q,**change}),private=True)
+        missing=dict(q);missing.pop("resume_issue")
+        with self.assertRaises(ValueError):
+            p.validate(p.PREFIX+json.dumps(missing),private=True)
+        with patch.dict(q["proofs"][-1],head=q["control"]),self.assertRaisesRegex(ValueError,"APP07_VERIFICATION"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+        owner=dict(id=p.OID,login=p.OWNER)
+        steps=[dict(name=n,conclusion="success") for n in (
+            "Bind fresh exact Owner request and reviewed protected main",
+            "Read-only verify approved Private originals and owning identity",
+            "Recheck live GOV and owning identity before issuance",
+            "Recheck live Owner GO and trusted main immediately before write",
+            "Always clean exact run-owned private staging")]
+        steps.extend([dict(name="Existing isolated Publisher for exact approved original bytes",conclusion="failure"),
+                      dict(name="Independently re-download all official remote assets read-only",conclusion="skipped")])
+        run=dict(id=80,repository=dict(id=p.RID),head_sha=prior,head_branch="main",
+                 path=".github/workflows/"+p.WORKFLOW,event="issue_comment",run_attempt=1,
+                 status="completed",conclusion="failure",actor=owner,triggering_actor=owner,
+                 display_title="VF Shared Publisher comment-99")
+        ticket=dict(project="APP07",action="issue",control=prior,private_ticket="8"*32)
+        row=dict(id=99,user=owner,author_association="OWNER",created_at="2026-01-01T00:00:00Z",
+                 updated_at="2026-01-01T00:00:00Z",body=p.PREFIX+json.dumps(ticket))
+        logs=Dev03PrivateIntegrationTests.history_fixture(self,80,prior)
+        def read(api,repo,path="",**kw):
+            if path=="/actions/runs/80": return run
+            if path=="/issues/comments/99": return row
+            if path.startswith("/compare/"): return dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=prior))
+            if path.endswith("/jobs?per_page=100"): return dict(total_count=1,jobs=[dict(id=81,run_id=80,name="publish",conclusion="failure",steps=steps)])
+            raise AssertionError(path)
+        with patch.object(p,"get",side_effect=read),patch.object(p,"dev03_history_log",side_effect=lambda *args:logs), \
+             patch.object(p,"private_request",return_value={"request":old}),patch.object(p,"dev01_prior_verify") as verify:
+            p.private_resume_prior_issue(object(),q)
+            verify.assert_called_once_with(unittest.mock.ANY,old,project="APP07")
+            with patch.dict(old,hold="f"*40),self.assertRaisesRegex(ValueError,"DEV03_RESUME_IDENTITY"):
+                p.private_resume_prior_issue(object(),q)
+            logs=logs.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403")
+            with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
+                p.private_resume_prior_issue(object(),q)
+
+    def test_controlled_draft_resume_strict_inventory_and_no_new_release(self):
+        q=self.request("issue")
+        q.update(action="resume",resume_release_id=812,resume_issue=dict(run=80,job=81,head=q["control"]),control="0"*40)
+        # The normal writer uses the same verified byte-transfer routine.
+        # Isolate the already-tested reviewed Git identity in this test.
+        with tempfile.TemporaryDirectory() as d,patch.object(p,"main_identity"), \
+             patch.object(p,"write_private",side_effect=lambda path,raw:path.write_bytes(raw)):
+            root=Path(d);PublishTests.setup_stage(self,root,q);api=Fake(q)
+            PublishTests.setup_resume_draft(self,api,q)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            api.empty_release_inventory_reads=2
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            with patch.dict(api.rel,body="altered"),self.assertRaisesRegex(ValueError,"RESUME_RELEASE_CONTENT"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.resume_publish(api,q,root)
+            self.assertNotIn(("POST","/releases"),api.mutations)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),4)
+            self.assertFalse(api.rel["draft"])
+            self.assertEqual(api.rel["id"],812)
+            p.readback(api,q,root)
+
     def test_app07_exact_history_reader_no_fallback(self):
         repo = p.profile("APP07")[0]
         with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-token"}), patch.object(p.subprocess, "run") as call:
