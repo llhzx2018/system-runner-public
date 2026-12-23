@@ -110,6 +110,21 @@ Formal Release GO remain authoritative. No sealed/retired project, public CLI
 or Pages admission is implied. No new workflow, token, control branch or
 Publisher script is created for ordinary versions.
 
+For future independently authorized private issues, the successful original
+issue verification emits a fixed public-safe Draft-role witness. Read-only
+verification checks original bytes, provenance and visible conflicts; it does
+not certify Draft visibility. A subsequent exact-history resume may reserve
+Draft lifecycle checks for the existing authorized writer only when that
+original issue's own machine history proves this contract, alongside the
+existing full prior issue and verify proof. The writer still requires fresh
+admission, push scope, exact source, named Owner Draft, complete unique listing,
+tag, release content and existing asset byte validation before any mutation.
+Published assets are independently read back using the existing reader.
+Historical requests without this witness retain their original read-side gate;
+a new control commit, ticket or authorization does not erase a prior refusal,
+and no denied request may be replayed or transferred. No credential or workflow
+changes, automatic recovery, or additional release permission.
+
 SYS02 independent PHP Update Core modules use this same Publisher only through a
 private ticket bound to the exact owning main merge. The module VERSION and
 `update-core-php-v` tag namespace are independent of the repository root version

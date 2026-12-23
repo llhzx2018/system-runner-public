@@ -636,11 +636,13 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             p.validate(p.PREFIX+json.dumps(q),private=True)
 
 
-    def history_fixture(self, run, control, prefix=b"publish\tUNKNOWN STEP\t"):
+    def history_fixture(self, run, control, prefix=b"publish\tUNKNOWN STEP\t", writer_contract=False):
         phases=("admit","verify","authority-recheck","recheck","issue")
         lines=[]
         for phase in phases:
             issue=phase=="issue"
+            if phase == "verify" and writer_contract:
+                lines.append(p.DRAFT_WRITER_CONTRACT)
             lines.append(b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS" if issue else
                          ("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase).encode())
             lines.append(b"VF_PHASE_RECEIPT="+json.dumps(dict(control=control,identity={},lane="shared-publisher",
@@ -687,8 +689,11 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             if path.endswith("/jobs?per_page=100"): return dict(total_count=1,jobs=[dict(id=71,run_id=70,name="publish",conclusion="failure",steps=steps)])
             raise AssertionError(path)
         with patch.object(p,"get",side_effect=read),patch.object(p,"dev03_history_log",side_effect=lambda *args:logs),patch.object(p,"private_request",return_value={"request":old}),patch.object(p,"dev01_prior_verify") as verify:
-            p.dev03_resume_prior_issue(object(),q)
+            self.assertIs(p.dev03_resume_prior_issue(object(),q), False)
             verify.assert_called_once_with(unittest.mock.ANY,old,project="DEV03")
+            old_logs = logs
+            logs = self.history_fixture(70,old["control"],writer_contract=True)
+            self.assertIs(p.dev03_resume_prior_issue(object(),q), True)
             with patch.dict(run,conclusion="success"),self.assertRaisesRegex(ValueError,"DEV03_RESUME_RUN"):
                 p.dev03_resume_prior_issue(object(),q)
             with patch.dict(old,hold="0"*40),self.assertRaisesRegex(ValueError,"DEV03_RESUME_IDENTITY"):
@@ -697,6 +702,9 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
                 p.dev03_resume_prior_issue(object(),q)
             logs=logs.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403")
             with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_MARKER"):
+                p.dev03_resume_prior_issue(object(),q)
+            logs=old_logs+b"\npublish\tUNKNOWN STEP\t2026-01-01T00:00:01Z "+p.DRAFT_WRITER_CONTRACT
+            with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_ORDER"):
                 p.dev03_resume_prior_issue(object(),q)
 
 
@@ -3237,6 +3245,31 @@ class PublisherStageSeparationTests(unittest.TestCase):
             draft.assert_called_once_with(reader, q, root)
             self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
             p.staged(q, root)
+
+    def test_prospective_read_verifies_originals_without_draft_operation(self):
+        q = dict(req("DEV03"), action="resume", resume_release_id=42,
+                 resume_issue={"run": 1, "job": 2, "head": H})
+        reader = object()
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(p, "private_draft_recovery", return_value=True), \
+             patch.object(p, "gov_owning", return_value=p.profile("DEV03")[0]), \
+             patch.object(p, "proof_refs"), \
+             patch.object(p, "private_resume_prior_issue", return_value=True), \
+             patch.object(p, "stage_originals") as originals, \
+             patch.object(p, "staged_original_bytes") as integrity:
+            root = Path(td)
+            with patch.object(p, "inspect_existing_draft") as draft:
+                p.stage(reader, q, root)
+                draft.assert_not_called()
+            originals.assert_called_once()
+            integrity.assert_called_once_with(q, root)
+            self.assertEqual(p.load((root / "verified.json").read_bytes()), q)
+            # The writer remains independently blocked without its own push scope.
+            with patch.object(p, "scope", side_effect=ValueError("PUBLISHER_SCOPE")), \
+                 patch.object(p, "get") as remote, self.assertRaisesRegex(ValueError,"PUBLISHER_SCOPE"):
+                p.resume_publish(object(), q, root)
+            remote.assert_not_called()
+            self.assertFalse((root / "issued.json").exists())
 
     def test_draft_direct_and_inventory_denial_are_distinct_no_retry(self):
         q = dict(req("DEV02", "0.1.2"), action="resume", resume_release_id=42)
