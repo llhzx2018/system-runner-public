@@ -32,6 +32,7 @@ MAX_FILE = 100 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
 # Reviewed permission/asset profiles, independently verified against GOV registry.
 # No sealed/retired project, CLI public distribution, SYS02 channel or Pages.
+# SYS02 admits only the independent PHP module; never channel publication.
 PROFILES = {
     "APP01": ("app-start", 1332761748, "P01", ("VF-Start-V{v}-FULL.zip", "VF_Start_V{v}_UPDATE.zip")),
     "APP02": ("app-library", 1332761996, "P02", ("repair-v{v}.php", "SHA256SUMS.txt", "VF_Library_V{v}_ATOMIC.zip", "VF_Library_V{v}_FULL.zip", "VF_Library_V{v}_RELEASE_MANIFEST.json", "VF_Library_V{v}_RELEASE_NOTES.md", "VF_Library_V{v}_SOURCE.zip", "VF_Library_V{v}_UPDATE.zip")),
@@ -44,6 +45,7 @@ PROFILES = {
     "APP103": ("app-wp-m3u8", 1332775875, "S01-C03", ("vf-tools-m3u8_V{v}.zip", "RELEASE_PROVENANCE.json", "SHA256SUMS")),
     "DEV01": ("dev-ui", 1480367609, "P09", ("RELEASE_PROVENANCE.json", "SHA256SUMS", "STATIC_BROWSER_PROOF.json", "vf-ui-registry-v{v}.zip", "vf-ui-site-v{v}.zip", "VF-UI-v{v}-Pages-Owner.md", "VF-UI-v{v}-Registry-AI.md", "VF-UI-v{v}-Usage-ZH.md")),
     "DEV02": ("dev-web", 1486356994, "D02", ("dev-web-starter-v{v}.tar.gz", "dev-web-assets-v{v}.zip")),
+    "SYS02": ("system-updates", 1334867234, "SYS02", ("vf-update-core-php-v{v}.zip",)),
     "DEV03": ("dev-wordpress", 1486357369, "D03", ("RELEASE_PROVENANCE.json", "SHA256SUMS", "vf-demo-alpha-v{v}.zip", "vf-demo-beta-v{v}.zip", "vf-demo-theme-v{v}.zip", "vf-dev03-modules-v{v}.zip", "vf-dev03-starters-v{v}.zip")),
 }
 
@@ -159,6 +161,30 @@ def profile(project):
 
 def names(project, version):
     return {x.format(v=version) for x in profile(project)[3]}
+
+
+def release_tag(q):
+    return ("update-core-php-v" if q["project"] == "SYS02" else "v") + q["version"]
+
+
+def sys02_module(q):
+    return q.get("project") == "SYS02"
+
+
+SYS02_CONSUMER_STEP = "Existing FIFO physical lock capacity and real isolated DB"
+PUBLISHER_VERIFY_STEP = "Read-only verify approved Private originals and owning identity"
+
+
+def sys02_proofs(q):
+    consumer = [x for x in q["proofs"] if x["repo"] == "APP08"]
+    verify = [x for x in q["proofs"] if x["repo"] == "SYS03"]
+    need(len(consumer) == 1 and consumer[0]["attempt"] == 1 and
+         consumer[0]["step"] == SYS02_CONSUMER_STEP, "SYS02_CONSUMER_PROOF")
+    need((q["action"] == "verify" and len(q["proofs"]) == 1) or
+         (q["action"] == "issue" and len(q["proofs"]) == 2 and len(verify) == 1 and
+          verify[0]["attempt"] == 1 and verify[0]["head"] == q["control"] and
+          verify[0]["step"] == PUBLISHER_VERIFY_STEP), "SYS02_PRIOR_VERIFY")
+    return consumer[0]
 
 
 def file_name(a):
@@ -304,7 +330,12 @@ def validate(body, *, private=False):
         need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
              and pos(r["run"]) and pos(r["job"]) and match(HEX, r["head"])
              and r["head"] != q["control"], "DEV03_RESUME_FIELDS")
-    need(private_resume or history_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
+    module_fields = fields | {"consumer_source", "consumer_tree"}
+    if sys02_module(q):
+        need(private and set(q) == module_fields and q.get("action") in ("verify", "issue") and
+             all(match(HEX, q[k]) for k in ("consumer_source", "consumer_tree")), "SYS02_PRIVATE_MODULE")
+    else:
+        need(private_resume or history_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
     if private_resume or history_resume:
         need(any(isinstance(v, dict) and v.get("repo") == "SYS03" and v.get("attempt") == 1 and
                  v.get("step") == "Read-only verify approved Private originals and owning identity"
@@ -338,7 +369,8 @@ def validate(body, *, private=False):
         need(isinstance(path, str) and len(path) <= 180 and
              all(match(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", part) for part in path.split("/")), "ASSET_PATH")
         parent, sep, name = path.rpartition("/")
-        need(sep and parent in ("private-hold", "release-inputs/v" + q["version"]), "HOLD_DIRECTORY")
+        allowed_parents = ("release-hold",) if sys02_module(q) else ("private-hold", "release-inputs/v" + q["version"])
+        need(sep and parent in allowed_parents, "HOLD_DIRECTORY")
         need(name in names(q["project"], q["version"]) and name not in seen, "ASSET_PROFILE")
         need(match(HEX, a["blob"]) and match(DIGEST, a["sha256"]) and pos(a["bytes"]) and a["bytes"] <= MAX_FILE, "ASSET_IDENTITY")
         seen.add(name)
@@ -349,7 +381,8 @@ def validate(body, *, private=False):
     seen = set()
     for p in q["proofs"]:
         need(isinstance(p, dict) and set(p) == {"repo", "run", "job", "head", "attempt", "step"}, "PROOF_FIELDS")
-        need(p["repo"] in ("SYS03", "OWNING") and all(pos(p[k]) for k in ("run", "job", "attempt")) and
+        proof_repos = ("SYS03", "APP08") if sys02_module(q) else ("SYS03", "OWNING")
+        need(p["repo"] in proof_repos and all(pos(p[k]) for k in ("run", "job", "attempt")) and
              match(HEX, p["head"]) and isinstance(p["step"], str) and 1 <= len(p["step"]) <= 200 and "\n" not in p["step"], "PROOF_IDENTITY")
         key = (p["repo"], p["run"], p["job"])
         need(key not in seen, "DUPLICATE_PROOF")
@@ -358,6 +391,8 @@ def validate(body, *, private=False):
         need(any(x["repo"] == "SYS03" and x["attempt"] == 1 and
                  x["step"] == "Read-only verify approved Private originals and owning identity"
                  for x in q["proofs"]), "RESUME_VERIFICATION")
+    if sys02_module(q):
+        sys02_proofs(q)
     if "reviewed_control" in q:
         reviewed_control_request(q)
         if dev01_split_recovery(q):
@@ -1638,8 +1673,9 @@ def gov_registry(api, gov):
 def registry_scope(registry, project):
     repo, rid, protocol, _ = profile(project)
     rows = [r for r in registry["repositories"] if r.get("repository_id") == rid]
+    role = {"estate_role": "INFRASTRUCTURE"} if project == "SYS02" else {"project_id": protocol}
     need(len(rows) == 1 and all(rows[0].get(k) == v for k,v in {
-         "repository": repo, "project_id": protocol, "visibility": "private",
+         "repository": repo, "visibility": "private", **role,
          "expected_default_branch": "main", "lifecycle": "ACTIVE",
          "route_status": "CURRENT_ROUTE", "source_class": "VF_OWNED"}.items()), "GOV_SCOPE")
 
@@ -1648,11 +1684,22 @@ def gov_owning(api, q):
     registry_scope(gov_registry(api, q["gov"]), q["project"])
     repo = scope(api, q["project"])
     main_identity(api, repo, q)
-    need(text_at(api, repo, q["tree"], "VERSION")[0].strip() == q["version"], "OWNING_VERSION")
+    version_path = "update-core/php/VERSION" if sys02_module(q) else "VERSION"
+    need(text_at(api, repo, q["tree"], version_path)[0].strip() == q["version"], "OWNING_VERSION")
     need(text_at(api, repo, q["tree"], "docs/authority/CURRENT.md")[1] == q["owning"], "OWNING_CURRENT")
     hold = commit_tree(api, repo, q["hold"], q["hold_tree"])
     cmp = get(api, repo, "/compare/" + q["source"] + "..." + q["hold"])
     need(cmp.get("status") == "ahead" and cmp.get("merge_base_commit", {}).get("sha") == q["source"], "HOLD_SOURCE_ANCESTRY")
+    if sys02_module(q):
+        need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "SYS02_HOLD_PARENT")
+        ref = get(api, repo, "/git/ref/heads/hold/update-core-php-v" + q["version"] + "-" + q["source"][:7])
+        need(ref.get("object", {}).get("sha") == q["hold"], "SYS02_HOLD_REF")
+        original = tree_inventory(api, repo, q["tree"])
+        retained = tree_inventory(api, repo, q["hold_tree"])
+        expected = {x["path"] for x in q["assets"]} | {"release-hold/MODULE_CANDIDATE.json", "release-hold/SHA256SUMS"}
+        need(not (set(original) & expected) and set(retained) == set(original) | expected and
+             all(retained[k] == v for k,v in original.items()) and
+             all(retained[k][:2] == ("blob", "100644") for k in expected), "SYS02_HOLD_DIFF")
     if app07_controlled(q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "APP07_HOLD_PARENT")
         ref = get(api, repo, "/git/ref/heads/private-hold/app07-v" + q["version"])
@@ -1691,6 +1738,35 @@ def app07_recovery_witness(q, old_jobs, new_jobs, raw):
          and {file_name(a): a for a in row["assets"]} == assets(q), "APP07_RECOVERY_BYTES")
 
 
+def sys02_consumer_proof(api, q, repo, proof, run, job):
+    consumer_repo = scope(api, "APP08")
+    need(run.get("event") == "issue_comment" and run.get("head_branch") == "main" and
+         run.get("path", "").split("@")[0] == ".github/workflows/vf-native-heavy.yml" and
+         owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})) and
+         job.get("name") == "native-heavy" and all(
+             any(x.get("name") == step and x.get("conclusion") == "success" for x in job.get("steps", []))
+             for step in ("Trusted Owner event and exact request identity",
+                          "Verify live same-repository Owner PR identity",
+                          "Exact native Git checkout (no external Action download)",
+                          SYS02_CONSUMER_STEP, "Always erase only admitted checkout")),
+         "SYS02_CONSUMER_PROOF")
+    commit_tree(api, consumer_repo, q["consumer_source"], q["consumer_tree"])
+    for name in ("GitHubClient.php", "RepositoryIdentity.php", "UpdateCore.php", "UpgradeConfirmation.php"):
+        owning = tree_entry(api, repo, q["tree"], "update-core/php/src/" + name)
+        consumer = tree_entry(api, consumer_repo, q["consumer_tree"], "vendor/" + name)
+        need(owning["sha"] == consumer["sha"], "SYS02_CONSUMER_BYTES")
+    raw = get(api, consumer_repo, "/actions/jobs/" + str(proof["job"]) + "/logs", binary=True)
+    lines = app06_job_lines(raw)
+    markers = ("VF_NATIVE_SOURCE=" + q["consumer_source"], "VF_NATIVE_TREE=" + q["consumer_tree"],
+               "P12_LIVE_ORIGINAL_FULL=PASS", "P12_LIVE_ORIGINAL_INSTALL=PASS",
+               "P12_LIVE_EXACT_CONFIRMATION_OVERLAY=PASS", "P12_LIVE_READ_AUTH_AND_SENTINEL=PASS",
+               "P12_LIVE_OFFICIAL_ASSET_AND_ROLLBACK=PASS", "P12_LIVE_BROWSER_CLICK_AND_REFRESH=PASS",
+               "P12_LIVE_SAME_VERSION_NO_REPEAT=PASS", "P12_LIVE_DATA_BACKUP_AND_PERSISTED_RECEIPT=PASS",
+               "P12_SYS02_" + q["version"].replace(".", "") + "_ISSUED_PREDECESSOR_LIVE_CONSUMER=PASS",
+               "VF_NATIVE_WORKSPACE_CLEANUP=PASS")
+    need(all(x in lines for x in markers), "SYS02_CONSUMER_LOG")
+
+
 def proof_refs(api, q, repo):
     app07 = app07_owning_proofs(q) if app07_controlled(q) else None
     split = app07 is not None and app07[0]["run"] != app07[1]["run"]
@@ -1699,7 +1775,10 @@ def proof_refs(api, q, repo):
     # source/asset relation; generic transport checks the actual cited jobs,
     # never claims that arbitrary success replaces owning product acceptance.
     for p in q["proofs"]:
-        rrepo, rid = (REPO, RID) if p["repo"] == "SYS03" else (repo, profile(q["project"])[1])
+        if sys02_module(q) and p["repo"] == "APP08":
+            rrepo, rid = profile("APP08")[:2]
+        else:
+            rrepo, rid = (REPO, RID) if p["repo"] == "SYS03" else (repo, profile(q["project"])[1])
         r = get(api, rrepo, "/actions/runs/" + str(p["run"]))
         j = get(api, rrepo, "/actions/runs/" + str(p["run"]) + "/attempts/" + str(p["attempt"]) + "/jobs?per_page=100")
         expected_outcome = "cancelled" if split and p == app07[0] else "success"
@@ -1709,6 +1788,8 @@ def proof_refs(api, q, repo):
         found = [x for x in j["jobs"] if x.get("id") == p["job"]]
         need(len(found) == 1 and found[0].get("run_id") == p["run"] and found[0].get("conclusion") == "success" and
              any(x.get("name") == p["step"] and x.get("conclusion") == "success" for x in found[0].get("steps", [])), "PROOF_JOB")
+        if sys02_module(q) and p["repo"] == "APP08":
+            sys02_consumer_proof(api, q, repo, p, r, found[0])
         if app07 is not None and p["repo"] == "OWNING":
             retain = p["step"] == APP07_RETAIN_STEP
             job = found[0]
@@ -1839,7 +1920,7 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07")
+         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "SYS02")
          and ticket["action"] in ("verify", "issue", "resume") and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
@@ -1882,7 +1963,8 @@ def private_request(api, ticket, event, *, historical=False):
          row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
-    binding = (q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
+    binding = (q["source"] == main if ticket["project"]=="SYS02" else
+               q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
                q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
                app07_controlled(q) if ticket["project"]=="APP07" else
                dev01_split_recovery(q) and q["reviewed_control"]["pr"]==pr["number"] and
@@ -1996,7 +2078,7 @@ def publisher_operation(label, operation, *args, **kwargs):
 def checked_release_inventory(api, repo, q, rel, reason):
     # A direct ID alone cannot prove unique ownership. Keep the complete
     # paginated inventory gate, exact author, body, source and draft state.
-    tag = "v" + q["version"]
+    tag = release_tag(q)
     rid = rel["id"]
     need(owner(rel.get("author", {})), reason)
     need(rel.get("name") == q["project"] + " " + tag and
@@ -2015,7 +2097,7 @@ def checked_release_inventory(api, repo, q, rel, reason):
 def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None):
     direct = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     release_identity(direct, tag, source, True, rid)
-    if request is not None and (private_draft_profile(request) or
+    if request is not None and (private_draft_profile(request) or sys02_module(request) or
             (request["project"] == "APP08" and request["action"] == "resume")):
         need(not allow_unlisted, "DRAFT_UNIQUENESS")
         checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS")
@@ -2087,7 +2169,7 @@ def local_file(root, name):
 
 
 def release_notes(q):
-    tag = "v" + q["version"]
+    tag = release_tag(q)
     integrated_source = q.get("integrated_source", q["source"])
     integrated_tree = q.get("integrated_tree", q["tree"])
     specs = assets(q)
@@ -2103,7 +2185,7 @@ def resume_marker(api, q, root, *, write=False):
     staged(q, root)
     repo = publisher_operation("DRAFT_SCOPE", scope, api, q["project"], write=write)
     publisher_operation("DRAFT_MAIN", main_identity, api, repo, q)
-    tag = "v" + q["version"]
+    tag = release_tag(q)
     rid = q["resume_release_id"]
     rel = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     draft = rel.get("draft")
@@ -2156,7 +2238,7 @@ def resume_publish(api, q, root):
     # The separate read-only verification and pre-publish checks stay intact.
     current = resume_marker(api, q, root, write=True)
     repo = profile(q["project"])[0]
-    tag = "v" + q["version"]
+    tag = release_tag(q)
     rid = q["resume_release_id"]
     specs = assets(q)
     if not current["draft"]:
@@ -2203,7 +2285,7 @@ def resume_publish(api, q, root):
 
 
 def dev01_prior_verify(api,q, *, project="DEV01"):
-    need(project in ("DEV01", "DEV03", "APP07") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
+    need(project in ("DEV01", "DEV03", "APP07", "SYS02") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
     refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
           p["step"]=="Read-only verify approved Private originals and owning identity"]
     need(len(refs)==1,"DEV01_RECOVERY_VERIFY_REQUIRED")
@@ -2437,12 +2519,55 @@ def private_resume_prior_issue(api, q):
 dev03_resume_prior_issue = private_resume_prior_issue
 
 
+def sys02_archive(api, q, root, repo):
+    spec = next(iter(assets(q).values()))
+    raw = local_file(root, file_name(spec))
+    candidate = load(text_at(api, repo, q["hold_tree"], "release-hold/MODULE_CANDIDATE.json")[0])
+    need(all(candidate.get(k) == q[k] for k in ("version", "source", "tree")) and
+         candidate.get("repository_id") == profile("SYS02")[1] and
+         candidate.get("module") == "vf-update-core-php" and
+         candidate.get("asset") == file_name(spec) and
+         candidate.get("bytes") == spec["bytes"] and candidate.get("sha256") == spec["sha256"] and
+         candidate.get("status") == "PRE_RELEASE_PRIVATE_HOLD", "SYS02_MODULE_CANDIDATE")
+    sums = text_at(api, repo, q["hold_tree"], "release-hold/SHA256SUMS")[0]
+    need(sums == spec["sha256"] + "  " + file_name(spec) + "\n", "SYS02_MODULE_SUMS")
+    inventory = tree_inventory(api, repo, q["tree"])
+    expected = {"README.md": "update-core/php/README.md", "VERSION": "update-core/php/VERSION",
+                "UPDATE_PROTOCOL_V1.md": "docs/UPDATE_PROTOCOL_V1.md",
+                "schemas/update-manifest-v1.schema.json": "schemas/update-manifest-v1.schema.json",
+                "schemas/wp-component-1.0.schema.json": "schemas/wp-component-1.0.schema.json"}
+    expected.update({k.removeprefix("update-core/php/"): k for k,v in inventory.items()
+                     if k.startswith("update-core/php/src/") and v[:2] == ("blob", "100644")})
+    need(len(expected) <= 64 and all(k in expected for k in ("src/UpdateCore.php", "src/UpgradeConfirmation.php")), "SYS02_MODULE_FILES")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        infos = archive.infolist()
+        need(len(infos) == len(expected) + 1 and {x.filename for x in infos} == set(expected) | {"MODULE_MANIFEST.json"}
+             and sum(x.file_size for x in infos) <= MAX_TOTAL and all(
+                 not x.is_dir() and x.file_size <= MAX_FILE and not x.flag_bits & 1 and
+                 ((x.external_attr >> 16) & 0o170000) in (0, 0o100000) for x in infos), "SYS02_MODULE_FILES")
+        manifest = load(archive.read("MODULE_MANIFEST.json"))
+        need(manifest.get("module") == "vf-update-core-php" and
+             manifest.get("repository_id") == profile("SYS02")[1] and
+             all(manifest.get(k) == q[k] for k in ("version", "source", "tree")) and
+             isinstance(manifest.get("files"), list) and len(manifest["files"]) == len(expected), "SYS02_MODULE_MANIFEST")
+        rows = {x.get("path"): x for x in manifest["files"]}
+        need(set(rows) == set(expected), "SYS02_MODULE_MANIFEST")
+        for name, source in expected.items():
+            b = archive.read(name)
+            entry = inventory[source]
+            need(entry[:2] == ("blob", "100644") and rows[name] == {
+                "path": name, "source_path": source, "git_blob": entry[2], "bytes": len(b), "sha256": sha(b)}
+                 and len(b) == entry[3] and blob(b) == entry[2], "SYS02_MODULE_SOURCE_BYTES")
+
+
 def stage_originals(api, q, root, repo, recovery):
     """Stage retained bytes only; never read a Draft or receive another credential."""
     for name, a in assets(q).items():
         raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True)
                if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
         write_private(root / name, raw)
+    if sys02_module(q):
+        sys02_archive(api, q, root, repo)
     if dev03_dual(q):
         dev03_originals(q, load(local_file(root, "RELEASE_PROVENANCE.json")),
                         local_file(root, "SHA256SUMS"))
@@ -2471,10 +2596,12 @@ def stage(api, q, root):
         dev01_prior_verify(api,q,project="DEV03")
     if app07_controlled(q) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="APP07")
+    if sys02_module(q) and q["action"]=="issue":
+        dev01_prior_verify(api,q,project="SYS02")
     if recovery:
         dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q)
     if q["action"] != "resume" and not recovery:
-        absent(api, repo, "v" + q["version"])
+        absent(api, repo, release_tag(q))
     stage_originals(api, q, root, repo, recovery)
     # Preserve the mandatory read-side Draft check and its original API binding.
     # A staged marker alone is not a successful verify phase or write admission.
@@ -2543,7 +2670,7 @@ def publish(api, q, root):
     staged(q, root)
     repo = scope(api, q["project"], write=True)
     main_identity(api, repo, q)
-    tag = "v" + q["version"]
+    tag = release_tag(q)
     absent(api, repo, tag)
     specs = assets(q)
     notes = release_notes(q)
@@ -2581,7 +2708,7 @@ def publish(api, q, root):
 def readback(api, q, root):
     staged(q, root)
     repo = scope(api, q["project"])
-    tag = "v" + q["version"]
+    tag = release_tag(q)
     receipt = load(local_file(root, "issued.json"))
     need(set(receipt) == {"release", "assets"}, "ISSUED_RECEIPT")
     tag_identity(api, repo, tag, q["source"])
@@ -3444,6 +3571,11 @@ def cli(phase):
         safe |= {"API_HTTP_415_JOB_LOG_MEDIA", "API_CLI_HTTP_2XX_NONZERO", "API_CLI_HTTP_REDIRECT_NONZERO",
                  "DEV01_HISTORY_SCOPE", "DEV01_HISTORY_LOG_SIZE", "DEV01_HISTORY_LOG_TRANSPORT",
                  "DEV01_HISTORY_LOG_CLI_ARGUMENT", "DEV01_HISTORY_LOG_UNCLASSIFIED"}
+        safe |= {"SYS02_PRIVATE_MODULE", "SYS02_CONSUMER_PROOF", "SYS02_PRIOR_VERIFY",
+                 "SYS02_HOLD_PARENT", "SYS02_HOLD_REF", "SYS02_HOLD_DIFF",
+                 "SYS02_CONSUMER_BYTES", "SYS02_CONSUMER_LOG", "SYS02_MODULE_CANDIDATE",
+                 "SYS02_MODULE_SUMS", "SYS02_MODULE_FILES", "SYS02_MODULE_MANIFEST", "SYS02_MODULE_SOURCE_BYTES",
+                 "OWNING_VERSION", "GOV_SCOPE"}
         safe |= {"DEV03_HISTORY_LOG_TRANSPORT", "DEV03_HISTORY_LOG_CLI_ARGUMENT", "DEV03_HISTORY_LOG_UNCLASSIFIED",
                  "DEV03_HISTORY_FORMAT", "DEV03_HISTORY_ORDER", "DEV03_HISTORY_RECEIPT",
                  "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
