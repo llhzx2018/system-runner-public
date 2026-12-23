@@ -1,7 +1,7 @@
 name: P07 M04 linked service acceptance and retained candidate
 on:
   pull_request:
-    types: [opened]
+    types: [synchronize]
     paths: ['.github/workflows/p07-system-care-smoke.yml']
 permissions:
   contents: read
@@ -178,7 +178,7 @@ jobs:
               run(["docker","exec",fpm,"php-fpm","-t","-y","/testroot/php-fpm.conf"])
           def reload_php(versions):
               assert list(versions)==["8.4"]
-              run(["docker","kill","--signal=USR2",fpm])
+              run(["docker","restart",fpm],timeout=30)
               n=ra._php_current_max_children(pool)
               expect_workers(n)
               reloads.append(n)
@@ -215,7 +215,7 @@ jobs:
                    "run_id":os.environ["GITHUB_RUN_ID"],"bytes":archive.stat().st_size,"sha256":digest,
                    "manifest_sha256":c.sha(files["MODULE_MANIFEST.json"]),"members":len(files),
                    "actual_linked_mysql_fpm_apply_and_rollback":"PASS",
-                   "actual_cloudpanel_http_full_stack":"NOT_PROVEN","formal_release":"NOT_AUTHORIZED"}
+                   "actual_cloudpanel_http_full_stack":"NOT_PROVEN","php_fpm_service_adapter":"REAL_CONTAINER_RESTART_NOT_SYSTEMD_RELOAD","formal_release":"NOT_AUTHORIZED"}
           (retained/"SHA256SUMS").write_text(digest+"  "+archive.name+"\n")
           (retained/"receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
           for p in retained.iterdir(): p.chmod(0o644)
