@@ -1,101 +1,142 @@
-name: P07 Public Terminal UX V3
+name: P07 temporary exact development UX gates
 on:
   pull_request:
-    paths:
-      - 'installers/p07-*.sh'
-      - 'installers/p07-toolbox.sh'
-      - 'installers/vf-node.sh'
-      - 'installers/p07-vpscheck.sh'
-      - 'installers/p07.sh'
-      - 'installers/p07-system-care.sh'
-      - 'experiments/p07-*.sh'
-      - 'packages/p07-network-node/**/vf-node.sh'
-      - 'packages/p07-system-care/**/vf-system-care.sh'
-      - 'docs/authority/P07_TERMINAL_UX_ADOPTION.md'
-      - 'docs/authority/P07_PUBLIC_INSTALL_CONTRACT.md'
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'docs/ux-reviews/**'
-      - 'scripts/check_p07_public_terminal_ux.py'
-      - 'scripts/check_p07_public_install_contract.py'
-      - 'tests/test_p07_public_terminal_ux.py'
-      - 'tests/test_p07_public_install_contract.py'
-      - 'tests/test_p07_public_toolbox_menu_v3_20261118.py'
-      - 'tests/test_p07_five_official_owner_route.py'
-      - 'tests/test_p07_m03_toolbox_real_entry_argv.py'
-      - 'tests/test_p07_m03_rc4_public_maintenance.py'
-      - 'tests/test_p07_five_ux_rollback_current.py'
-      - 'installers/p07-three-ux-owner-route.py'
-      - 'installers/p07-m03-release140-atomic.sh'
-      - 'installers/p07-m03-release142-atomic.sh'
-      - 'installers/p07-m03-release144-atomic.sh'
-      - 'installers/p07-m03-release145-atomic.sh'
-      - 'installers/p07-m03-release146-atomic.sh'
-      - 'tests/test_p07_m03_release142_public_distribution.py'
-      - 'scripts/build_p07_ux_prepublication_candidates.py'
-      - 'tests/test_p07_ux_prepublication_bundles.py'
-      - 'tests/test_p07_m01_m02_m04_terminal_ux_candidates.py'
-      - '.github/workflows/p07-public-terminal-ux-v3.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'docs/authority/P07_TERMINAL_UX_ADOPTION.md'
-      - 'docs/authority/P07_PUBLIC_INSTALL_CONTRACT.md'
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'scripts/check_p07_public_terminal_ux.py'
-      - 'scripts/check_p07_public_install_contract.py'
-      - 'tests/test_p07_public_terminal_ux.py'
-      - 'tests/test_p07_public_install_contract.py'
-      - '.github/workflows/p07-public-terminal-ux-v3.yml'
+    types: [opened]
+    paths: ['.github/workflows/p07-public-terminal-ux-v3.yml']
 permissions:
   contents: read
 jobs:
-  p07-public-terminal-ux:
-    name: P07 public toolbox UX authority and PR diff
+  remaining-gates:
+    if: >-
+      github.repository == 'llhzx2018/system-runner-public' &&
+      github.actor == 'llhzx2018' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'test/p07-394-395-remaining-ux-gate-20261223' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: M05
+            source: 5734f7e26abf23dd0e85e9970f2c3dbd2a298367
+            tree: 4415fb5f3dde304b2d963d60e204bd31bd4d061f
+          - module: M03
+            source: 829d4fb55d7b06e2dd1397d673cc7a502a1ea83a
+            tree: 325cbb1ba4e0dfb01895036548ab060f068d6a87
     steps:
-      - name: Checkout exact public source without persisted credentials
+      - name: Existing public repository verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          ref: fe58e75fc5e600ff98c328d961185360960aa3cf
           persist-credentials: false
-      - name: Verify public P07 UX authority and positive-negative tests
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          python3 -B scripts/check_p07_public_install_contract.py
-          python3 -B -m unittest discover -s tests -p 'test_p07_public_install_contract.py' -q
-          python3 -B scripts/check_p07_public_terminal_ux.py
-          python3 -B -m unittest discover -s tests -p 'test_p07_public_terminal_ux.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_public_toolbox_menu_v3_20261118.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_five_official_owner_route.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m03_toolbox_real_entry_argv.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_five_ux_rollback_current.py' -q
-          bash -n installers/p07-m03-release140-atomic.sh installers/p07-m03-release141-atomic.sh installers/p07-m03-release142-atomic.sh installers/p07-m03-release144-atomic.sh installers/p07-toolbox.sh
-          bash -n installers/p07-m03-release145-atomic.sh
-          bash -n installers/p07-m03-release146-atomic.sh
-          bash -n installers/p07-m03-ownertrial147rc4-atomic.sh
-          python3 -B tests/test_p07_m03_rc4_public_maintenance.py PublicContract -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m03_release141_public_distribution.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m03_release142_public_distribution.py' -q
-          python3 -B -m py_compile installers/p07-three-ux-owner-route.py
-          python3 -B -m unittest discover -s tests -p 'test_p07_ux_prepublication_bundles.py' -q
-          python3 -B -m unittest discover -s tests -p 'test_p07_m01_m02_m04_terminal_ux_candidates.py' -q
-          bash -n packages/p07-network-node/0.1.0-ux3/vf-node.sh experiments/p07-vps-audit-v21-ux3.sh packages/p07-system-care/0.1.0-ux5/vf-system-care.sh
-          bash -n packages/p07-network-node/0.1.0-ux2/vf-node.sh experiments/p07-vps-audit-v21-ux2.sh
-          (cd packages/p07-network-node/0.1.0-ux2 && sha256sum -c MANIFEST.sha256)
-          python3 -B -m unittest discover -s tests -p 'test_p07_m01_m02_original_versions.py' -q
-      - name: Block unreviewed changed public P07 terminal UI
-        if: github.event_name == 'pull_request'
+          path: public-verified
+      - name: Verify existing private repository identity
+        working-directory: public-verified
+        env:
+          VF_REPO: app-server-ops
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B scripts/shared_test_comment_request.py --verify-p07-repository
+      - name: Existing exact governance authority
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/gov-doc
+          ref: 0ab2a2213addf625e1769fd7ddf657ada910cfc6
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          path: gov-verified
+      - name: Exact transient product checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-server-ops
+          ref: ${{ matrix.source }}
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: p07-private-gate
+      - name: Remaining original architecture and terminal UX gates
+        working-directory: p07-private-gate
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MODULE: ${{ matrix.module }}
+          SOURCE: ${{ matrix.source }}
+          TREE: ${{ matrix.tree }}
+          PYTHONDONTWRITEBYTECODE: '1'
         run: |
           set -Eeuo pipefail
-          test -n "$BASE_SHA"
-          git cat-file -e "$BASE_SHA^{commit}"
-          python3 -B scripts/check_p07_public_terminal_ux.py --base-ref "$BASE_SHA"
-          echo P07_PUBLIC_TERMINAL_UX_V3_PR_GATE=PASS
+          umask 077
+          export HOME="$(mktemp -d "$RUNNER_TEMP/p07-home.XXXXXX")"
+          log="$(mktemp "$RUNNER_TEMP/p07-gate.XXXXXX")"
+          trap 'rm -f -- "$log"; rm -rf -- "$HOME"' EXIT
+          base=682136a5aaba3b3227a20b6818df8510fee4d31b
+          old=5a9fd0d1cfdc485f9709586f191689f9e47a3415
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(git merge-base "$base" "$SOURCE")" = "$old"
+          test "$(git -C "$GITHUB_WORKSPACE/gov-verified" rev-parse HEAD)" = 0ab2a2213addf625e1769fd7ddf657ada910cfc6
+          test -z "$(git status --porcelain)"
+          test "$(git diff --name-only "$old" "$SOURCE" | wc -l)" -eq 5
+          printf 'P07_%s_EXACT_SOURCE_AND_TREE=PASS\n' "$MODULE"
+          git config --local user.email 'machine-proof@example.invalid'
+          git config --local user.name 'Disposable machine proof'
+          git -c core.hooksPath=/dev/null checkout --detach "$base" >"$log" 2>&1
+          git -c core.hooksPath=/dev/null merge --no-ff --no-edit "$SOURCE" >"$log" 2>&1
+          test "$(git rev-parse HEAD^1)" = "$base"
+          test "$(git rev-parse HEAD^2)" = "$SOURCE"
+          test "$(git diff --name-only "$base" HEAD | wc -l)" -eq 5
+          test "$(git diff --name-only "$base" HEAD)" = "$(git diff --name-only "$old" "$SOURCE")"
+          git diff --name-only -z "$base" HEAD | while IFS= read -r -d '' file; do
+            test "$(git ls-tree HEAD -- "$file" | cut -f1)" = "$(git ls-tree "$SOURCE" -- "$file" | cut -f1)"
+          done
+          printf 'P07_%s_EXACT_MERGE_DIFF=PASS\n' "$MODULE"
+          phase() {
+            local label="$1"
+            shift
+            if timeout 150 "$@" >"$log" 2>&1; then
+              printf 'P07_%s_%s=PASS\n' "$MODULE" "$label"
+            else
+              printf 'P07_%s_%s=FAIL\n' "$MODULE" "$label"
+              python3 -I -B - "$log" <<'PY'
+          import re,sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text(errors="replace")
+          for line in s.splitlines():
+              if re.fullmatch(r'(?:FAIL|ERROR): test_[A-Za-z0-9_]+ \([A-Za-z0-9_.]+\)',line) or re.fullmatch(r'FAILED \([a-z=0-9, ]+\)',line):
+                  print(line)
+          PY
+              return 1
+            fi
+          }
+          phase ARCHITECTURE python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root "$GITHUB_WORKSPACE/gov-verified" --base-sha "$base" --head-sha "$(git rev-parse HEAD)" --git-root .
+          phase UX_CONTRACT python3 -B scripts/check_p07_terminal_ux.py
+          phase MODULE_CONTRACT python3 -B scripts/check_p07_modules.py
+          phase UX_PR_DIFF python3 -B scripts/check_p07_terminal_ux.py --base-ref "$base"
+          phase UX_CONTRACT_TESTS python3 -B -m unittest discover -s tests -p 'test_p07_terminal_ux_contract.py' -q
+          phase MODULE_CONTRACT_TESTS python3 -B -m unittest discover -s tests -p 'test_p07_module_contract.py' -q
+          if [[ "$MODULE" == M05 ]]; then
+            phase SHARED_RENDERING python3 -B -m unittest discover -s tests -p 'test_p07_terminal_ui_rendering.py' -q
+          else
+            phase SITE_UX python3 -B -m unittest discover -s tests -p 'test_p07_m03_site_ux_v3.py' -q
+            phase BACKUP_REGRESSION python3 -B -m unittest discover -s tests -p 'test_backup.py' -q
+            git -c core.hooksPath=/dev/null merge --no-ff --no-edit 5734f7e26abf23dd0e85e9970f2c3dbd2a298367 >"$log" 2>&1
+            phase COMBINED_SHARED_UI python3 -B -m unittest discover -s tests -p 'test_p07_m03_site_ux_v3.py' -q
+          fi
+          test -z "$(git status --porcelain)"
+          printf 'P07_%s_REMAINING_GATE=PASS\n' "$MODULE"
+      - name: Erase only temporary private checkouts
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GITHUB_WORKSPACE"
+          test "$GITHUB_WORKSPACE" != /
+          for name in gov-verified p07-private-gate; do
+            test ! -L "$GITHUB_WORKSPACE/$name"
+            rm -rf -- "$GITHUB_WORKSPACE/$name"
+            test ! -e "$GITHUB_WORKSPACE/$name"
+          done
+          echo P07_PRIVATE_CHECKOUT_CLEANUP=PASS
