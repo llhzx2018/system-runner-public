@@ -183,6 +183,32 @@ class RequestTests(unittest.TestCase):
         ticket = dict(project="SYS02", action="verify", control=q["control"], private_ticket="9"*32)
         self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)), ticket)
 
+    def test_sys02_consumer_log_layout(self):
+        stamp = b"2026-01-01T00:00:00.000Z "
+        marker = b"P12_LIVE_ORIGINAL_FULL=PASS"
+        data = (stamp + marker + b"\n" +
+                b"native-heavy\tSynthetic step\t" + stamp + marker + b"\n" +
+                b"other-job\tSynthetic step\t" + stamp + marker + b"\n" +
+                stamp + b"echo " + marker + b"\n")
+        self.assertEqual(p.sys02_consumer_lines(data).count(marker.decode()), 2)
+        with self.assertRaisesRegex(ValueError, "SYS02_CONSUMER_LOG"):
+            p.sys02_consumer_lines(b"")
+
+    def test_sys02_exact_history_reader_no_fallback(self):
+        repo = p.profile("APP08")[0]
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-token"}), patch.object(p.subprocess, "run") as call:
+            call.return_value = p.subprocess.CompletedProcess([], 0, b"synthetic output", b"")
+            self.assertEqual(p.exact_history_log(repo, 1, 2), b"synthetic output")
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(call.call_args.args[0],
+                             ["gh", "run", "view", "1", "--repo", repo, "--attempt", "1", "--job", "2", "--log"])
+            self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"], "synthetic-token")
+            call.reset_mock()
+            call.return_value = p.subprocess.CompletedProcess([], 1, b"", b"HTTP 403")
+            with self.assertRaises(ValueError):
+                p.exact_history_log(repo, 1, 2)
+            self.assertEqual(call.call_count, 1)
+
     def test_sys02_registry_uses_infrastructure_identity(self):
         repo, rid, _, _ = p.profile("SYS02")
         row = dict(repository_id=rid, repository=repo, estate_role="INFRASTRUCTURE",
