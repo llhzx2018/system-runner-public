@@ -1,7 +1,7 @@
 name: P07 temporary exact development UX gates
 on:
   pull_request:
-    types: [opened]
+    types: [synchronize]
     paths: ['.github/workflows/p07-public-terminal-ux-v3.yml']
 permissions:
   contents: read
@@ -72,11 +72,15 @@ jobs:
           export HOME="$(mktemp -d "$RUNNER_TEMP/p07-home.XXXXXX")"
           log="$(mktemp "$RUNNER_TEMP/p07-gate.XXXXXX")"
           trap 'rm -f -- "$log"; rm -rf -- "$HOME"' EXIT
-          base=682136a5aaba3b3227a20b6818df8510fee4d31b
+          main=682136a5aaba3b3227a20b6818df8510fee4d31b
+          base=c13ab1c0ae5dc03f66300c7be59b0ae63341b501
           old=5a9fd0d1cfdc485f9709586f191689f9e47a3415
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(git rev-parse HEAD^{tree})" = "$TREE"
-          test "$(git merge-base "$base" "$SOURCE")" = "$old"
+          test "$(git merge-base "$main" "$SOURCE")" = "$old"
+          test "$(git rev-parse "$base^")" = "$main"
+          test "$(git diff --name-only "$main" "$base")" = .github/checks/code_architecture.json
+          test "$(git rev-parse "$base:.github/checks/code_architecture.json")" = a1dabe03ab4cdfeb621e292b1e355ab9bd11447c
           test "$(git -C "$GITHUB_WORKSPACE/gov-verified" rev-parse HEAD)" = 0ab2a2213addf625e1769fd7ddf657ada910cfc6
           test -z "$(git status --porcelain)"
           test "$(git diff --name-only "$old" "$SOURCE" | wc -l)" -eq 5
@@ -84,6 +88,17 @@ jobs:
           git config --local user.email 'machine-proof@example.invalid'
           git config --local user.name 'Disposable machine proof'
           git -c core.hooksPath=/dev/null checkout --detach "$base" >"$log" 2>&1
+          test "$(git rev-parse HEAD)" = "$base"
+          if [[ "$MODULE" == M05 ]]; then
+            if timeout 60 python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root "$GITHUB_WORKSPACE/gov-verified" --base-sha "$main" --head-sha "$base" --git-root . >"$log" 2>&1; then
+              echo P07_CANONICAL_ARCHITECTURE_FIX=PASS
+              printf 'P07_CANONICAL_FIX_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
+            else
+              echo P07_CANONICAL_ARCHITECTURE_FIX=FAIL
+              grep -oE 'PROJECT_ARCHITECTURE=BLOCKED:[A-Z_]+' "$log" | head -n 1 || true
+              exit 1
+            fi
+          fi
           git -c core.hooksPath=/dev/null merge --no-ff --no-edit "$SOURCE" >"$log" 2>&1
           test "$(git rev-parse HEAD^1)" = "$base"
           test "$(git rev-parse HEAD^2)" = "$SOURCE"
@@ -93,6 +108,7 @@ jobs:
             test "$(git ls-tree HEAD -- "$file" | cut -f1)" = "$(git ls-tree "$SOURCE" -- "$file" | cut -f1)"
           done
           printf 'P07_%s_EXACT_MERGE_DIFF=PASS\n' "$MODULE"
+          failed=0
           phase() {
             local label="$1"
             shift
@@ -105,10 +121,12 @@ jobs:
           from pathlib import Path
           s=Path(sys.argv[1]).read_text(errors="replace")
           for line in s.splitlines():
+              m=re.match(r'PROJECT_ARCHITECTURE=BLOCKED:([A-Z_]+)',line)
+              if m: print('ARCHITECTURE_REASON='+m.group(1))
               if re.fullmatch(r'(?:FAIL|ERROR): test_[A-Za-z0-9_]+ \([A-Za-z0-9_.]+\)',line) or re.fullmatch(r'FAILED \([a-z=0-9, ]+\)',line):
                   print(line)
           PY
-              return 1
+              failed=1
             fi
           }
           phase ARCHITECTURE python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root "$GITHUB_WORKSPACE/gov-verified" --base-sha "$base" --head-sha "$(git rev-parse HEAD)" --git-root .
@@ -126,6 +144,7 @@ jobs:
             phase COMBINED_SHARED_UI python3 -B -m unittest discover -s tests -p 'test_p07_m03_site_ux_v3.py' -q
           fi
           test -z "$(git status --porcelain)"
+          test "$failed" -eq 0
           printf 'P07_%s_REMAINING_GATE=PASS\n' "$MODULE"
       - name: Erase only temporary private checkouts
         if: always()
