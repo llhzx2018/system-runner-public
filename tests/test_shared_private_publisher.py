@@ -3147,3 +3147,102 @@ class PublisherStageSeparationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class App07ControlledPublisherTests(unittest.TestCase):
+    def request(self, action="verify"):
+        q = req("APP07", "0.1.6")
+        q.update(action=action, integrated_source="2"*40, integrated_tree="3"*40)
+        q["proofs"] = [dict(repo="OWNING", run=10, job=i, head=q["integrated_source"],
+                            attempt=1, step=step) for i,step in
+                       ((11,p.APP07_PRODUCT_STEP),(12,p.APP07_RETAIN_STEP))]
+        if action=="issue":
+            q["proofs"].append(dict(repo="SYS03",run=20,job=21,head=q["control"],attempt=1,
+                                    step="Read-only verify approved Private originals and owning identity"))
+        return q
+
+    def test_private_only_and_exact_two_jobs(self):
+        for action in ("verify","issue"):
+            q=self.request(action)
+            self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+            with self.assertRaisesRegex(ValueError,"APP07_PRIVATE_REQUIRED"):
+                p.public_input(p.PREFIX+json.dumps(q))
+            ticket=dict(project="APP07",action=action,control=q["control"],private_ticket="9"*32)
+            self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
+            for bad in (dict(run=99),dict(head="8"*40),dict(attempt=2),dict(step="other")):
+                with patch.dict(q["proofs"][1],bad),self.assertRaises(ValueError):
+                    p.validate(p.PREFIX+json.dumps(q),private=True)
+        q=self.request("issue");q["proofs"].pop()
+        with self.assertRaisesRegex(ValueError,"APP07_VERIFICATION"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+
+    def test_original_receipt_binds_exact_candidate_and_local_gate(self):
+        q=self.request()
+        specs=p.assets(q)
+        names=sorted(n for n in specs if n.endswith(".zip"))
+        receipt=dict(status="QUALIFIED_ORIGINAL_PREPUBLICATION_NOT_ISSUED",
+                     project="P01_STARTNEW",canonical_project="APP07",source_sha=q["source"],
+                     tree_sha=q["tree"],version=q["version"],run=10,full_install_3db=True,
+                     legacy_transaction_success_and_rollback=False,
+                     local_candidate_transaction_success_and_rollback=True,
+                     permanent_remote_apply="SEPARATE_REQUIRED",formal_release=False,
+                     production_authorized=False,migration_authorized=False,
+                     from_version="0.1.5",from_source_sha="9"*40,
+                     assets={n:{k:specs[n][k] for k in ("bytes","sha256")} for n in names})
+        sums="".join(specs[n]["sha256"]+"  "+n+"\n" for n in names).encode()
+        p.app07_originals(q,receipt,sums)
+        for bad in (dict(run=11),dict(formal_release=True),dict(full_install_3db=False),
+                    dict(permanent_remote_apply="PASS"),dict(from_version="0.1.6")):
+            with patch.dict(receipt,bad),self.assertRaisesRegex(ValueError,"APP07_ORIGINAL_PROVENANCE"):
+                p.app07_originals(q,receipt,sums)
+        with self.assertRaisesRegex(ValueError,"APP07_ORIGINAL_SUMS"):
+            p.app07_originals(q,receipt,b"incorrect")
+
+    def test_reviewed_history_restored_mode_and_no_product_drift(self):
+        q=self.request()
+        api=IntegrationAPI(q)
+        repo,rid,_,_=p.profile("APP07")
+        owner=dict(id=p.OID,login=p.OWNER)
+        scope=dict(id=rid,full_name=repo,private=True)
+        paths=sorted(p.APP07_CONTROL_FILES)
+        for i,path in enumerate(paths):
+            api.before.append(dict(path=path,type="blob",mode="100755" if path.startswith("scripts/") else "100644",
+                                   sha=format(500+i,"040x"),size=100))
+        original=copy.deepcopy(api.before)
+        extra={}
+        previous=q["source"]
+        previous_tree=q["tree"]
+        current=copy.deepcopy(original)
+        harness=next(x for x in current if x["path"].startswith("scripts/"))
+        for i,mode in enumerate(("100644","100755")):
+            head,merge,tree=[format(600+i*3+j,"040x") for j in range(3)]
+            number=30+i*7
+            harness.update(mode=mode,sha=format(700+i,"040x"))
+            extra.update({
+                "/git/commits/"+head:dict(sha=head,tree=dict(sha=tree)),
+                "/git/commits/"+merge:dict(sha=merge,tree=dict(sha=tree),parents=[dict(sha=previous),dict(sha=head)]),
+                "/compare/"+previous+"..."+head:dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=previous)),
+                "/commits/"+merge+"/pulls?per_page=100":[dict(number=number,state="closed",merged_at="2026-01-01T00:00:00Z",merge_commit_sha=merge)],
+                "/pulls/"+str(number):dict(number=number,state="closed",merged=True,user=owner,merged_by=owner,
+                    head=dict(sha=head,repo=scope),base=dict(ref="main",repo=scope),merge_commit_sha=merge,changed_files=1),
+                "/pulls/"+str(number)+"/files?per_page=100":[dict(filename=harness["path"],status="modified",sha=harness["sha"])],
+                "/git/trees/"+tree+"?recursive=1":dict(sha=tree,truncated=False,tree=copy.deepcopy(current)),
+            })
+            if i==0: middle=tree
+            previous,previous_tree=merge,tree
+        q.update(integrated_source=previous,integrated_tree=previous_tree)
+        for proof in q["proofs"]: proof["head"]=previous
+        api.main=previous;api.after=copy.deepcopy(current)
+        def call(path,**kw):
+            route=path.removeprefix("repos/"+repo)
+            return extra[route] if route in extra else api.call(path,**kw)
+        class Reader:
+            def call(self,path,**kw): return call(path,**kw)
+        reader=p.App03MergeEvidence(Reader(),project="APP07")
+        p.main_identity(reader,repo,q)
+        writer=p.App03MergeEvidence(Reader(),copy.deepcopy(reader.records),project="APP07")
+        p.main_identity(writer,repo,q)
+        middle_rows=extra["/git/trees/"+middle+"?recursive=1"]["tree"]
+        middle_rows[0]=dict(middle_rows[0],sha="9"*40)
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_DIFF"):
+            p.main_identity(Reader(),repo,q)
