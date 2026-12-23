@@ -1,4 +1,4 @@
-name: P07 temporary exact development UX gates
+name: P07 temporary exact PHP-FPM auto rollback
 on:
   pull_request:
     types: [synchronize]
@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
-  remaining-gates:
+  m04-live-php-fpm:
+    # One-off isolated product business test; close without merge and leave public distribution untouched.
     if: >-
       github.repository == 'llhzx2018/system-runner-public' &&
       github.actor == 'llhzx2018' &&
@@ -17,122 +18,172 @@ jobs:
       github.event.pull_request.base.ref == 'main' &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - module: M03
-            source: 3d3e9d24406177c9907bb70088b256f1c7a37cd1
-            tree: ff3dac65148b4b946726de4ffcad91e0558942fd
+    timeout-minutes: 12
     steps:
-      - name: Existing public repository verifier
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: fe58e75fc5e600ff98c328d961185360960aa3cf
           persist-credentials: false
-          path: public-verified
-      - name: Verify existing private repository identity
-        working-directory: public-verified
-        env:
-          VF_REPO: app-server-ops
-          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
-        run: python3 -B scripts/shared_test_comment_request.py --verify-p07-repository
-      - name: Existing exact governance authority
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: llhzx2018/gov-doc
-          ref: 0ab2a2213addf625e1769fd7ddf657ada910cfc6
-          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
-          persist-credentials: false
-          path: gov-verified
-      - name: Exact transient product checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: llhzx2018/app-server-ops
-          ref: ${{ matrix.source }}
-          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
-          persist-credentials: false
-          fetch-depth: 0
-          path: p07-private-gate
-      - name: Remaining original architecture and terminal UX gates
-        working-directory: p07-private-gate
+      - name: Exact M04 automatic failure rollback with real isolated PHP-FPM
         shell: bash
-        env:
-          MODULE: ${{ matrix.module }}
-          SOURCE: ${{ matrix.source }}
-          TREE: ${{ matrix.tree }}
-          PYTHONDONTWRITEBYTECODE: '1'
         run: |
           set -Eeuo pipefail
+          set +x
           umask 077
-          export HOME="$(mktemp -d "$RUNNER_TEMP/p07-home.XXXXXX")"
-          log="$(mktemp "$RUNNER_TEMP/p07-gate.XXXXXX")"
-          trap 'rm -f -- "$log"; rm -rf -- "$HOME"' EXIT
-          base=a86a696fce8751e845917a006619a6cffb792d9c
-          original=829d4fb55d7b06e2dd1397d673cc7a502a1ea83a
-          old=5a9fd0d1cfdc485f9709586f191689f9e47a3415
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          test "$(git rev-parse HEAD^{tree})" = "$TREE"
-          test "$(git rev-parse "$SOURCE^")" = "$original"
-          test "$(git merge-base "$base" "$SOURCE")" = "$old"
-          test "$(git diff --name-only "$original" "$SOURCE")" = $'lib/package_core.py\nlib/package_mysql_verify.py'
-          test "$(git -C "$GITHUB_WORKSPACE/gov-verified" rev-parse HEAD)" = 0ab2a2213addf625e1769fd7ddf657ada910cfc6
-          test "$(git rev-parse "$base:.github/checks/code_architecture.json")" = a1dabe03ab4cdfeb621e292b1e355ab9bd11447c
-          test -z "$(git status --porcelain)"
-          echo P07_M03_REFACTORED_SOURCE_TREE=PASS
-          python3 -B - <<'PY'
-          import subprocess
-          from pathlib import Path
-          original = subprocess.check_output(["git","show","829d4fb55d7b06e2dd1397d673cc7a502a1ea83a:lib/package_core.py"], text=True)
-          start = original.index("    # The checksum index describes files on disk")
-          end = original.index("\n    return {", start)
-          block = original[start:end]
-          helper = Path("lib/package_mysql_verify.py").read_text()
-          assert block in helper
-          core = Path("lib/package_core.py").read_text()
-          assert core == (original[:start]+"    failures.extend(verify_mysql_payloads(package_dir, actual_paths))\n"+original[end:]).replace("import zlib\n","").replace("import inventory\n","import inventory\nfrom package_mysql_verify import verify_mysql_payloads\n")
-          before = subprocess.check_output(["git","show","a86a696fce8751e845917a006619a6cffb792d9c:lib/package_core.py"], text=True)
-          assert len(core.splitlines()) <= len(before.splitlines())
-          print("P07_M03_ORIGINAL_SQL_VALIDATION_PRESERVED=PASS")
-          PY
-          git config --local user.email 'machine-proof@example.invalid'
-          git config --local user.name 'Disposable machine proof'
-          git -c core.hooksPath=/dev/null checkout --detach "$base" >"$log" 2>&1
-          git -c core.hooksPath=/dev/null merge --no-ff --no-edit "$SOURCE" >"$log" 2>&1
-          test "$(git rev-parse HEAD^1)" = "$base"
-          test "$(git rev-parse HEAD^2)" = "$SOURCE"
-          test "$(git diff --name-only "$base" HEAD | wc -l)" -eq 6
-          test "$(git diff --name-only "$base" HEAD)" = "$(git diff --name-only "$old" "$SOURCE")"
-          git diff --name-only -z "$base" HEAD | while IFS= read -r -d '' file; do
-            test "$(git ls-tree HEAD -- "$file" | cut -f1)" = "$(git ls-tree "$SOURCE" -- "$file" | cut -f1)"
-          done
-          printf 'P07_M03_INTEGRATION_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
-          phase() {
-            local label="$1"
-            shift
-            if timeout 150 "$@" >"$log" 2>&1; then
-              printf 'P07_M03_%s=PASS\n' "$label"
-            else
-              printf 'P07_M03_%s=FAIL\n' "$label"
-              grep -oE 'PROJECT_ARCHITECTURE=BLOCKED:[A-Z_]+|^(FAIL|ERROR): test_[A-Za-z0-9_]+' "$log" | head -n 8 || true
-              return 1
+          test "$(git hash-object packages/p07-system-care/0.1.0-ux4/lib/resource_apply.py)" = 0eef659e7a7edc0395a1e680cdaf77521bb3aa59
+          test "$(git hash-object packages/p07-system-care/0.1.0-ux4/lib/resource_profile.py)" = 370e709c032f99c817916e1ba04ed440cceaa4d4
+          test "$(git hash-object packages/p07-system-care/0.1.0-ux4/lib/resource_calibrations.py)" = a0e5bf76d77d7e7ad979b61ac57a4c524f8a8ae1
+          command -v docker
+          image=php:8.4-fpm
+          if ! docker image inspect "$image" >/dev/null 2>&1; then
+            timeout 240 docker pull --quiet "$image" >/dev/null
+          fi
+          owned="$(mktemp -d /tmp/p07-m04-fpm-XXXXXXXX)"
+          chmod 0755 "$owned"
+          export P07_FPM_OWNED="$owned" P07_FPM_CONTAINER="p07-m04-fpm-$GITHUB_RUN_ID"
+          cleanup() {
+            docker rm -f -v "$P07_FPM_CONTAINER" >/dev/null 2>&1 || true
+            if [[ -d "$P07_FPM_OWNED" && "$P07_FPM_OWNED" == /tmp/p07-m04-fpm-* ]]; then
+              sudo -n rm -rf -- "$P07_FPM_OWNED"
             fi
           }
-          phase ARCHITECTURE python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root "$GITHUB_WORKSPACE/gov-verified" --base-sha "$base" --head-sha "$(git rev-parse HEAD)" --git-root .
-          phase MOVED_BACKUP_CHECK python3 -B -m unittest discover -s tests -p 'test_backup.py' -k mysql_manifest_payload_and_complete_gzip_integrity -v
-          test -z "$(git status --porcelain)"
-          echo P07_M03_REMAINING_GATE=PASS
-      - name: Erase only temporary private checkouts
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$GITHUB_WORKSPACE"
-          test "$GITHUB_WORKSPACE" != /
-          for name in gov-verified p07-private-gate; do
-            test ! -L "$GITHUB_WORKSPACE/$name"
-            rm -rf -- "$GITHUB_WORKSPACE/$name"
-            test ! -e "$GITHUB_WORKSPACE/$name"
-          done
-          echo P07_PRIVATE_CHECKOUT_CLEANUP=PASS
+          trap cleanup EXIT
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          root=Path(os.environ["P07_FPM_OWNED"])
+          mysql=root/"etc/mysql/mysql.conf.d/mysqld.cnf"
+          pool=root/"etc/php/8.4/fpm/pool.d/www.conf"
+          mysql.parent.mkdir(parents=True)
+          pool.parent.mkdir(parents=True)
+          mysql.write_text("[mysqld]\ninnodb_buffer_pool_size = 128M\nmax_connections = 40\n"
+                           "tmp_table_size = 16M\nmax_heap_table_size = 16M\n"
+                           "table_open_cache = 500\n")
+          pool.write_text("[www]\nuser = www-data\ngroup = www-data\nlisten = 127.0.0.1:9000\n"
+                          "pm = static\npm.max_children = 8\npm.max_requests = 100\n")
+          (root/"php-fpm.conf").write_text("[global]\ndaemonize = no\npid = /tmp/php-fpm.pid\n"
+                                          "error_log = /tmp/php-fpm-test.log\n"
+                                          "include = /testroot/etc/php/8.4/fpm/pool.d/*.conf\n")
+          # CI umask 077 created intermediate parents 0700; php-fpm workers
+          # cannot traverse those run-owned paths. Permit read-only traversal.
+          for p in (mysql.parent,pool.parent,root):
+              cur=p
+              while cur != root.parent:
+                  cur.chmod(0o755)
+                  if cur==root: break
+                  cur=cur.parent
+          for p in (mysql,pool,root/"php-fpm.conf"): p.chmod(0o644)
+          PY
+          docker run --pull=never -d --name "$P07_FPM_CONTAINER" \
+            --label "vf-p07-fpm-proof=$GITHUB_RUN_ID" --network none --read-only --user 0:0 \
+            --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --security-opt=no-new-privileges \
+            --memory 256m --memory-swap 256m --cpus 0.75 --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m \
+            --mount "type=bind,src=$owned,dst=/testroot,readonly" \
+            "$image" php-fpm -F -y /testroot/php-fpm.conf >/dev/null
+          sleep 2
+          docker logs --tail 35 "$P07_FPM_CONTAINER" 2>&1 | sed -E "s#(/home/runner/[^ ]+)#[WORKSPACE]#g"
+          test "$(docker inspect --format "{{.State.Running}}" "$P07_FPM_CONTAINER")" = true
+          sudo -n env "P07_FPM_CONTAINER=$P07_FPM_CONTAINER" "P07_FPM_OWNED=$P07_FPM_OWNED" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+          import hashlib, importlib.util, json, os, subprocess, time
+          from pathlib import Path
+          from unittest.mock import patch
+          name = os.environ["P07_FPM_CONTAINER"]
+          root = Path(os.environ["P07_FPM_OWNED"])
+          assert root.parent == Path("/tmp") and root.name.startswith("p07-m04-fpm-") and root.resolve() == root and root.is_dir()
+          assert name.startswith("p07-m04-fpm-") and os.geteuid() == 0
+          def exec_in(*args, check=True):
+              return subprocess.run(["docker", "exec", name, *args], check=check,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+          def expect_workers(n):
+              for _ in range(100):
+                  r = exec_in("cat", "/proc/1/task/1/children", check=False)
+                  if r.returncode == 0 and len(r.stdout.split()) == n:
+                      return
+                  time.sleep(.2)
+              raise AssertionError("ACTUAL_PHP_WORKER_COUNT_MISMATCH")
+          security = subprocess.check_output(["docker", "inspect", "--format",
+              "{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.HostConfig.Privileged}}|{{.HostConfig.PidsLimit}}|{{.Config.User}}", name],
+              text=True, timeout=10).strip()
+          assert security == "none|true|false|64|0:0"
+          expect_workers(8)
+          lib = Path("packages/p07-system-care/0.1.0-ux4/lib")
+          spec = importlib.util.spec_from_file_location("resource_apply", lib/"resource_apply.py")
+          assert spec and spec.loader
+          ra = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(ra)
+          mysql = root/"etc/mysql/mysql.conf.d/mysqld.cnf"
+          pool = root/"etc/php/8.4/fpm/pool.d/www.conf"
+          originals = {p: p.read_bytes() for p in (mysql, pool)}
+          snap = {
+              "cpu_count":1, "memory_mib":2048, "swap_mib":2048, "load1":0.1,
+              "php_pool_count":1, "php_worker_rss_mib_p75":140, "mysql_rss_mib":400,
+              "cloudpanel_present":True, "mysql_present":True, "mysql_flavor":"mysql",
+              "php_active_versions":["8.4"], "php_referenced_versions":["8.4"],
+              "php_referenced_pools":[{"version":"8.4", "pool":"www", "file":"/etc/php/8.4/fpm/pool.d/www.conf"}]}
+          runtime = {"innodb_buffer_pool_size":128*1024*1024, "max_connections":40,
+              "tmp_table_size":16*1024*1024, "max_heap_table_size":16*1024*1024,
+              "table_open_cache":500, "version":"8.4.0", "version_comment":"fixture", "max_used_connections":1}
+          original_runtime = dict(runtime)
+          real_plan, real_apply = ra.build_plan, ra._apply_plan_files
+          plan = real_plan(snap, ra.rp.recommend(snap,"balanced"), root=root)
+          assert plan["eligible"] and len(plan["php_changes"]) == 1
+          assert plan["php_changes"][0]["current"] == 8 and plan["php_changes"][0]["effective"] == 2
+          assert not any(x["change"] for x in plan["mysql_changes"])
+          def owned_plan(snapshot, recommendation):
+              return real_plan(snapshot, recommendation, root=root)
+          def owned_apply(plan, *, root, backup_dir):
+              assert root == Path("/") and backup_dir.parent == owned/"backup"
+              return real_apply(plan, root=owned, backup_dir=backup_dir)
+          owned = root
+          reloads = []
+          def validate_php(versions):
+              assert list(versions) == ["8.4"]
+              exec_in("php-fpm", "-t", "-y", "/testroot/php-fpm.conf")
+          def restart_php(versions):
+              assert list(versions) == ["8.4"]
+              subprocess.run(["docker", "restart", name], check=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, timeout=20)
+              current = ra._php_current_max_children(pool)
+              expect_workers(current)
+              reloads.append(current)
+          def verify_services(versions):
+              assert list(versions) == ["8.4"]
+              expect_workers(ra._php_current_max_children(pool))
+          def fixture_set(cmd, env, values):
+              assert all(int(v) == original_runtime[k] for k,v in values.items())
+          def inject_origin_failure(pools):
+              assert reloads == [2]
+              expect_workers(2)
+              states = list((owned/"backup").glob("*/state.json"))
+              assert len(states) == 1 and json.loads(states[0].read_text())["status"] == "RUNTIME_APPLIED"
+              print("P07_M04_REAL_PHP_FAILURE_AFTER_RUNTIME_APPLIED=PASS", flush=True)
+              raise ra.ApplyFailed("INJECTED_ISOLATED_ORIGIN_FAILURE")
+          with patch.object(ra.rp,"detect_snapshot",return_value=snap), patch.multiple(ra,
+              BACKUP_ROOT=owned/"backup", build_plan=owned_plan, _apply_plan_files=owned_apply,
+              _mysql_client=lambda: ([], {}), _mysql_runtime_state=lambda cmd, env: dict(runtime),
+              _set_mysql_globals=fixture_set, _validate_mysql=lambda: None, _validate_php=validate_php,
+              _reload_php=restart_php, _verify_services=verify_services, _origin_smoke=inject_origin_failure):
+              try:
+                  ra.production_apply("balanced", ra.APPLY_TOKEN, require_tty=False)
+              except ra.ApplyFailed as exc:
+                  assert str(exc) == "INJECTED_ISOLATED_ORIGIN_FAILURE"
+              else:
+                  raise AssertionError("FAULT_WAS_NOT_PROPAGATED")
+          # No harness manual restore: the original production_apply exception handler must have restored these.
+          assert reloads == [2,8], reloads
+          expect_workers(8)
+          assert all(p.read_bytes() == b for p,b in originals.items())
+          assert all(hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(b).digest() for p,b in originals.items())
+          states = list((owned/"backup").glob("*/state.json"))
+          assert len(states) == 1 and json.loads(states[0].read_text())["status"] == "APPLY_ROLLED_BACK"
+          assert runtime == original_runtime
+          print("P07_M04_ACTUAL_PHP_AUTO_ROLLBACK_EIGHT_WORKERS_EXACT_BYTES_STATE=PASS",flush=True)
+          print("P07_M04_SCOPE=REAL_ISOLATED_PHP_FPM_RESTART_WITH_SYNTHETIC_MYSQL_CLOUDPANEL_AND_FAULT_ADAPTERS",flush=True)
+          PY
+          docker rm -f -v "$P07_FPM_CONTAINER" >/dev/null
+          test -z "$(docker ps -aq --filter "name=^/$P07_FPM_CONTAINER$")"
+          cleanup
+          test ! -e "$P07_FPM_OWNED"
+          trap - EXIT
+          echo P07_M04_OWNED_CLEANUP=PASS
