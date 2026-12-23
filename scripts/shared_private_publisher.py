@@ -1738,6 +1738,17 @@ def app07_recovery_witness(q, old_jobs, new_jobs, raw):
          and {file_name(a): a for a in row["assets"]} == assets(q), "APP07_RECOVERY_BYTES")
 
 
+def sys02_consumer_lines(raw):
+    # GitHub CLI can prepend job/step display labels to timestamped records.
+    need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "SYS02_CONSUMER_LOG")
+    lines = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        m = re.fullmatch(r"(?:native-heavy\t[^\t]+\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
+        if m:
+            lines.append(re.sub(r"\x1b\[[0-9;]+m", "", m.group(1)).strip(" \t"))
+    return lines
+
+
 def sys02_consumer_proof(api, q, repo, proof, run, job):
     consumer_repo = scope(api, "APP08")
     need(run.get("event") == "issue_comment" and run.get("head_branch") == "main" and
@@ -1755,8 +1766,9 @@ def sys02_consumer_proof(api, q, repo, proof, run, job):
         owning = tree_entry(api, repo, q["tree"], "update-core/php/src/" + name)
         consumer = tree_entry(api, consumer_repo, q["consumer_tree"], "vendor/" + name)
         need(owning["sha"] == consumer["sha"], "SYS02_CONSUMER_BYTES")
-    raw = get(api, consumer_repo, "/actions/jobs/" + str(proof["job"]) + "/logs", binary=True)
-    lines = app06_job_lines(raw)
+    # Select the existing exact-attempt reader before the request; never fallback.
+    raw = exact_history_log(consumer_repo, proof["run"], proof["job"])
+    lines = sys02_consumer_lines(raw)
     markers = ("VF_NATIVE_SOURCE=" + q["consumer_source"], "VF_NATIVE_TREE=" + q["consumer_tree"],
                "P12_LIVE_ORIGINAL_FULL=PASS", "P12_LIVE_ORIGINAL_INSTALL=PASS",
                "P12_LIVE_EXACT_CONFIRMATION_OVERLAY=PASS", "P12_LIVE_READ_AUTH_AND_SENTINEL=PASS",
@@ -2370,8 +2382,8 @@ DEV03_RESUME_REASONS = {
 def exact_history_log(repo, run, job):
     # Reuse the reviewed exact-attempt job-log reader. No direct REST log
     # fallback, no credential switch, no second request on any error.
-    need(repo in (REPO, profile("DEV01")[0]) and pos(run) and pos(job), "DEV01_HISTORY_SCOPE")
-    prefix = "DEV03" if repo == REPO else "DEV01"
+    need(repo in (REPO, profile("DEV01")[0], profile("APP08")[0]) and pos(run) and pos(job), "DEV01_HISTORY_SCOPE")
+    prefix = "SYS02" if repo == profile("APP08")[0] else ("DEV03" if repo == REPO else "DEV01")
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "GH_TOKEN") if k in os.environ}
     env.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", NO_COLOR="1")
     need(bool(env.get("GH_TOKEN")), "CREDENTIAL_MISSING")
