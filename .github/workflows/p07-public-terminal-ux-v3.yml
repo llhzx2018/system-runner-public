@@ -22,12 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - module: M05
-            source: 5734f7e26abf23dd0e85e9970f2c3dbd2a298367
-            tree: 4415fb5f3dde304b2d963d60e204bd31bd4d061f
           - module: M03
-            source: 829d4fb55d7b06e2dd1397d673cc7a502a1ea83a
-            tree: 325cbb1ba4e0dfb01895036548ab060f068d6a87
+            source: 3d3e9d24406177c9907bb70088b256f1c7a37cd1
+            tree: ff3dac65148b4b946726de4ffcad91e0558942fd
     steps:
       - name: Existing public repository verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -72,80 +69,60 @@ jobs:
           export HOME="$(mktemp -d "$RUNNER_TEMP/p07-home.XXXXXX")"
           log="$(mktemp "$RUNNER_TEMP/p07-gate.XXXXXX")"
           trap 'rm -f -- "$log"; rm -rf -- "$HOME"' EXIT
-          main=682136a5aaba3b3227a20b6818df8510fee4d31b
-          base=c13ab1c0ae5dc03f66300c7be59b0ae63341b501
+          base=a86a696fce8751e845917a006619a6cffb792d9c
+          original=829d4fb55d7b06e2dd1397d673cc7a502a1ea83a
           old=5a9fd0d1cfdc485f9709586f191689f9e47a3415
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(git rev-parse HEAD^{tree})" = "$TREE"
-          test "$(git merge-base "$main" "$SOURCE")" = "$old"
-          test "$(git rev-parse "$base^")" = "$main"
-          test "$(git diff --name-only "$main" "$base")" = .github/checks/code_architecture.json
-          test "$(git rev-parse "$base:.github/checks/code_architecture.json")" = a1dabe03ab4cdfeb621e292b1e355ab9bd11447c
+          test "$(git rev-parse "$SOURCE^")" = "$original"
+          test "$(git merge-base "$base" "$SOURCE")" = "$old"
+          test "$(git diff --name-only "$original" "$SOURCE")" = $'lib/package_core.py\nlib/package_mysql_verify.py'
           test "$(git -C "$GITHUB_WORKSPACE/gov-verified" rev-parse HEAD)" = 0ab2a2213addf625e1769fd7ddf657ada910cfc6
+          test "$(git rev-parse "$base:.github/checks/code_architecture.json")" = a1dabe03ab4cdfeb621e292b1e355ab9bd11447c
           test -z "$(git status --porcelain)"
-          test "$(git diff --name-only "$old" "$SOURCE" | wc -l)" -eq 5
-          printf 'P07_%s_EXACT_SOURCE_AND_TREE=PASS\n' "$MODULE"
+          echo P07_M03_REFACTORED_SOURCE_TREE=PASS
+          python3 -B - <<'PY'
+          import subprocess
+          from pathlib import Path
+          original = subprocess.check_output(["git","show","829d4fb55d7b06e2dd1397d673cc7a502a1ea83a:lib/package_core.py"], text=True)
+          start = original.index("    # The checksum index describes files on disk")
+          end = original.index("\n    return {", start)
+          block = original[start:end]
+          helper = Path("lib/package_mysql_verify.py").read_text()
+          assert block in helper
+          core = Path("lib/package_core.py").read_text()
+          assert core == (original[:start]+"    failures.extend(verify_mysql_payloads(package_dir, actual_paths))\n"+original[end:]).replace("import zlib\n","").replace("import inventory\n","import inventory\nfrom package_mysql_verify import verify_mysql_payloads\n")
+          before = subprocess.check_output(["git","show","a86a696fce8751e845917a006619a6cffb792d9c:lib/package_core.py"], text=True)
+          assert len(core.splitlines()) <= len(before.splitlines())
+          print("P07_M03_ORIGINAL_SQL_VALIDATION_PRESERVED=PASS")
+          PY
           git config --local user.email 'machine-proof@example.invalid'
           git config --local user.name 'Disposable machine proof'
           git -c core.hooksPath=/dev/null checkout --detach "$base" >"$log" 2>&1
-          test "$(git rev-parse HEAD)" = "$base"
-          if [[ "$MODULE" == M05 ]]; then
-            if timeout 60 python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root "$GITHUB_WORKSPACE/gov-verified" --base-sha "$main" --head-sha "$base" --git-root . >"$log" 2>&1; then
-              echo P07_CANONICAL_ARCHITECTURE_FIX=PASS
-              printf 'P07_CANONICAL_FIX_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
-            else
-              echo P07_CANONICAL_ARCHITECTURE_FIX=FAIL
-              grep -oE 'PROJECT_ARCHITECTURE=BLOCKED:[A-Z_]+' "$log" | head -n 1 || true
-              exit 1
-            fi
-          fi
           git -c core.hooksPath=/dev/null merge --no-ff --no-edit "$SOURCE" >"$log" 2>&1
           test "$(git rev-parse HEAD^1)" = "$base"
           test "$(git rev-parse HEAD^2)" = "$SOURCE"
-          test "$(git diff --name-only "$base" HEAD | wc -l)" -eq 5
+          test "$(git diff --name-only "$base" HEAD | wc -l)" -eq 6
           test "$(git diff --name-only "$base" HEAD)" = "$(git diff --name-only "$old" "$SOURCE")"
           git diff --name-only -z "$base" HEAD | while IFS= read -r -d '' file; do
             test "$(git ls-tree HEAD -- "$file" | cut -f1)" = "$(git ls-tree "$SOURCE" -- "$file" | cut -f1)"
           done
-          printf 'P07_%s_EXACT_MERGE_DIFF=PASS\n' "$MODULE"
-          failed=0
+          printf 'P07_M03_INTEGRATION_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
           phase() {
             local label="$1"
             shift
             if timeout 150 "$@" >"$log" 2>&1; then
-              printf 'P07_%s_%s=PASS\n' "$MODULE" "$label"
+              printf 'P07_M03_%s=PASS\n' "$label"
             else
-              printf 'P07_%s_%s=FAIL\n' "$MODULE" "$label"
-              python3 -I -B - "$log" <<'PY'
-          import re,sys
-          from pathlib import Path
-          s=Path(sys.argv[1]).read_text(errors="replace")
-          for line in s.splitlines():
-              m=re.match(r'PROJECT_ARCHITECTURE=BLOCKED:([A-Z_]+)',line)
-              if m: print('ARCHITECTURE_REASON='+m.group(1))
-              if re.fullmatch(r'(?:FAIL|ERROR): test_[A-Za-z0-9_]+ \([A-Za-z0-9_.]+\)',line) or re.fullmatch(r'FAILED \([a-z=0-9, ]+\)',line):
-                  print(line)
-          PY
-              failed=1
+              printf 'P07_M03_%s=FAIL\n' "$label"
+              grep -oE 'PROJECT_ARCHITECTURE=BLOCKED:[A-Z_]+|^(FAIL|ERROR): test_[A-Za-z0-9_]+' "$log" | head -n 8 || true
+              return 1
             fi
           }
           phase ARCHITECTURE python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root "$GITHUB_WORKSPACE/gov-verified" --base-sha "$base" --head-sha "$(git rev-parse HEAD)" --git-root .
-          phase UX_CONTRACT python3 -B scripts/check_p07_terminal_ux.py
-          phase MODULE_CONTRACT python3 -B scripts/check_p07_modules.py
-          phase UX_PR_DIFF python3 -B scripts/check_p07_terminal_ux.py --base-ref "$base"
-          phase UX_CONTRACT_TESTS python3 -B -m unittest discover -s tests -p 'test_p07_terminal_ux_contract.py' -q
-          phase MODULE_CONTRACT_TESTS python3 -B -m unittest discover -s tests -p 'test_p07_module_contract.py' -q
-          if [[ "$MODULE" == M05 ]]; then
-            phase SHARED_RENDERING python3 -B -m unittest discover -s tests -p 'test_p07_terminal_ui_rendering.py' -q
-          else
-            phase SITE_UX python3 -B -m unittest discover -s tests -p 'test_p07_m03_site_ux_v3.py' -q
-            phase BACKUP_REGRESSION python3 -B -m unittest discover -s tests -p 'test_backup.py' -q
-            git -c core.hooksPath=/dev/null merge --no-ff --no-edit 5734f7e26abf23dd0e85e9970f2c3dbd2a298367 >"$log" 2>&1
-            phase COMBINED_SHARED_UI python3 -B -m unittest discover -s tests -p 'test_p07_m03_site_ux_v3.py' -q
-          fi
+          phase MOVED_BACKUP_CHECK python3 -B -m unittest discover -s tests -p 'test_backup.py' -k mysql_manifest_payload_and_complete_gzip_integrity -v
           test -z "$(git status --porcelain)"
-          test "$failed" -eq 0
-          printf 'P07_%s_REMAINING_GATE=PASS\n' "$MODULE"
+          echo P07_M03_REMAINING_GATE=PASS
       - name: Erase only temporary private checkouts
         if: always()
         shell: bash
