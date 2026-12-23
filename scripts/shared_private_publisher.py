@@ -1,6 +1,7 @@
 """Common private retained-original release transport; no product build or update."""
 import base64
 import contextlib
+from contextvars import ContextVar
 import datetime as dt
 import hashlib
 import io
@@ -522,38 +523,76 @@ def api_denial_endpoint(path):
         suffix = route[len(prefix):]
         if suffix in ("", "/releases", "/git/refs", "/git/ref/heads/main", "/branches/main"):
             return prefix + suffix
-        for shape in (r"/releases/[0-9]+", r"/releases/tags/[A-Za-z0-9_.-]+",
-                      r"/git/ref/tags/[A-Za-z0-9_.-]+", r"/git/commits/[0-9a-f]{40}"):
+        for shape, template in (
+                (r"/releases/[0-9]+", "/releases/:redacted"),
+                (r"/releases/[0-9]+/assets", "/releases/:redacted/assets"),
+                (r"/releases/assets/[0-9]+", "/releases/assets/:redacted"),
+                (r"/releases/tags/[A-Za-z0-9_.-]+", "/releases/tags/:redacted"),
+                (r"/git/ref/tags/[A-Za-z0-9_.-]+", "/git/ref/tags/:redacted"),
+                (r"/git/commits/[0-9a-f]{40}", "/git/commits/:redacted"),
+                (r"/actions/jobs/[0-9]+/logs", "/actions/jobs/:redacted/logs")):
             if re.fullmatch(shape, suffix):
-                return prefix + "/" + suffix.split("/")[1] + "/:redacted"
+                return prefix + template
         return prefix + "/:redacted"
     return "REDACTED"
 
 
 def api_denial_reason(stderr, body=b""):
-    """Classify GitHub's refusal using static vocabulary, never echo its body."""
-    lowered = (stderr[:8192] + b"\n" + body[:8192]).lower()
+    """Use only reported error messages, never arbitrary response fields."""
+    messages = []
+    if len(body) <= 8192:
+        try:
+            obj = load(body)
+            if isinstance(obj, dict) and isinstance(obj.get("message"), str):
+                messages.append(obj["message"].lower())
+        except (ValueError, UnicodeError):
+            pass
+    # gh emits the GitHub message on a single prefixed error line. Ignore
+    # unrelated captured stderr such as warnings or request data.
+    for pattern in (rb"^gh: ([^\r\n]{1,2048}) \(HTTP [1-5][0-9]{2}\)\r?$",
+                    rb"^(?:gh: )?HTTP [1-5][0-9]{2}: ([^\r\n]{1,2048})\r?$"):
+        for msg in re.findall(pattern, stderr[:8192], re.MULTILINE):
+            messages.append(msg.decode("utf-8", errors="replace").lower())
+    reasons = set()
     for phrase, reason in (
-        (b"resource not accessible by personal access token", "PAT_PERMISSION_DENIED"),
-        (b"resource not accessible by integration", "INTEGRATION_PERMISSION_DENIED"),
-        (b"workflow scope", "WORKFLOW_SCOPE_REQUIRED"),
-        (b"secondary rate limit", "SECONDARY_RATE_LIMIT"),
-        (b"abuse detection", "SECONDARY_RATE_LIMIT"),
-        (b"api rate limit exceeded", "PRIMARY_RATE_LIMIT"),
-        (b"rate limit exceeded", "RATE_LIMIT"),
-        (b"saml", "SSO_AUTHORIZATION_REQUIRED"),
-        (b"must have admin rights", "ADMIN_PERMISSION_REQUIRED"),
-        (b"repository rule", "REPOSITORY_RULE_DENIED"),
-        (b"bad credentials", "INVALID_CREDENTIAL"),
+        ("resource not accessible by personal access token", "PAT_PERMISSION_DENIED"),
+        ("resource not accessible by integration", "INTEGRATION_PERMISSION_DENIED"),
+        ("workflow scope", "WORKFLOW_SCOPE_REQUIRED"),
+        ("secondary rate limit", "SECONDARY_RATE_LIMIT"),
+        ("abuse detection", "SECONDARY_RATE_LIMIT"),
+        ("api rate limit exceeded", "PRIMARY_RATE_LIMIT"),
+        ("saml enforcement", "SSO_AUTHORIZATION_REQUIRED"),
+        ("must have admin rights", "ADMIN_PERMISSION_REQUIRED"),
+        ("repository rule", "REPOSITORY_RULE_DENIED"),
+        ("bad credentials", "INVALID_CREDENTIAL"),
+        ("your account is suspended", "PLATFORM_SECURITY_DENIED"),
+        ("your account has been suspended", "PLATFORM_SECURITY_DENIED"),
+        ("your account has been flagged", "PLATFORM_SECURITY_DENIED"),
     ):
-        if phrase in lowered:
-            return reason
-    return "UNCLASSIFIED"
+        if any(phrase in msg for msg in messages):
+            reasons.add(reason)
+    if not reasons and any("rate limit exceeded" in msg for msg in messages):
+        reasons.add("RATE_LIMIT")
+    # An ambiguous or generic denial must stay unknown. These categories
+    # describe the failed operation and do not confer recovery eligibility.
+    return next(iter(reasons)) if len(reasons) == 1 else "UNCLASSIFIED"
 
 
 def api_safe_header(headers, key, pattern):
     value = headers.get(key.encode("ascii"), b"")
     return value.decode("ascii") if re.fullmatch(pattern, value) else "UNAVAILABLE"
+
+
+def api_permissions_header(headers):
+    permission = rb"(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)"
+    value = api_safe_header(headers, "x-accepted-github-permissions",
+                            permission + rb"(?:[,;] ?" + permission + rb"){0,24}")
+    # GitHub separates alternative permission sets with a semicolon. Keep
+    # that distinction without injecting the receipt's field separator.
+    return value.replace(";", "|")
+
+
+PRIVATE_DENIAL_RECEIPTS = ContextVar("private_denial_receipts", default=None)
 
 
 def api_denial_receipt(method, path, code, stderr, headers, body=b""):
@@ -565,15 +604,17 @@ def api_denial_receipt(method, path, code, stderr, headers, body=b""):
         ("HTTP", code if re.fullmatch(r"[1-5][0-9]{2}", code) else "UNKNOWN"),
         ("REASON", api_denial_reason(stderr, body)),
         ("REQUEST_ID", api_safe_header(headers, "x-github-request-id", rb"[A-Za-z0-9:-]{1,90}")),
-        ("ACCEPTED_PERMISSIONS", api_safe_header(
-            headers, "x-accepted-github-permissions",
-            rb"(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)(?:, ?(?:contents|workflows|actions|metadata|administration|issues|pull_requests|checks|deployments|statuses|packages|pages)=(?:read|write)){0,12}")),
+        ("ACCEPTED_PERMISSIONS", api_permissions_header(headers)),
         ("RATE_REMAINING", api_safe_header(headers, "x-ratelimit-remaining", rb"[0-9]{1,12}")),
         ("RATE_RESET", api_safe_header(headers, "x-ratelimit-reset", rb"[0-9]{1,16}")),
         ("RETRY_AFTER", api_safe_header(headers, "retry-after", rb"[0-9]{1,10}")),
     )
-    print("SHARED_PUBLISHER_API_DENIAL=" + ";".join(key + "=" + val for key, val in fields),
-          flush=True)
+    receipt = "SHARED_PUBLISHER_API_DENIAL=" + ";".join(key + "=" + val for key, val in fields)
+    private_receipts = PRIVATE_DENIAL_RECEIPTS.get()
+    if private_receipts is None:
+        print(receipt, flush=True)
+    else:
+        private_receipts.append(receipt)
 
 
 class API:
@@ -605,7 +646,7 @@ class API:
         frame_code, headers, body = api_response_frame(p.stdout)
         if p.returncode:
             code, _ = pages.command_failure(p.stderr)
-            if code == "UNKNOWN" and frame_code != "UNKNOWN":
+            if frame_code != "UNKNOWN":
                 code = frame_code
             if missing and method == "GET" and code == "404":
                 return None
@@ -631,6 +672,18 @@ class API:
             with urllib.request.build_opener(NoRedirect()).open(req, timeout=180) as r:
                 return load(r.read(1024 * 1024))
         except urllib.error.HTTPError as e:
+            # Capture only this response. Never retry an upload to diagnose
+            # a denial, and never print its URL, asset name or body.
+            headers = {k.lower().encode("ascii"): v.encode("ascii", errors="replace")
+                       for k, v in (e.headers.items() if e.headers else ())}
+            try:
+                body = e.read(8193)
+            except OSError:
+                body = b""
+            finally:
+                e.close()
+            api_denial_receipt("POST", "repos/" + repo + "/releases/" + str(rid) + "/assets",
+                               str(e.code), b"", headers, body)
             raise ValueError("UPLOAD_HTTP_" + str(e.code)) from None
 
 
@@ -2427,6 +2480,9 @@ def exact_history_log(repo, run, job):
                             env=env, capture_output=True, timeout=180)
     if result.returncode:
         status, kind = pages.command_failure(result.stderr)
+        if re.fullmatch(r"[45][0-9]{2}", status):
+            api_denial_receipt("GET", "repos/" + repo + "/actions/jobs/" + str(job) + "/logs",
+                               status, result.stderr, {})
         if re.fullmatch(r"2[0-9]{2}", status):
             raise ValueError("API_CLI_HTTP_2XX_NONZERO")
         if re.fullmatch(r"3[0-9]{2}", status):
@@ -3595,10 +3651,16 @@ def cli(phase):
     if "private_ticket" not in q:
         return execute_phase(phase, q, c, number)
     # No private path, hash, proof, release ID or exception detail in public logs.
+    receipts = []
+    receipt_scope = PRIVATE_DENIAL_RECEIPTS.set(receipts)
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             execute_phase(phase, q, c, number)
     except Exception as exc:
+        # The private phase suppresses all ordinary output. Only receipts
+        # constructed by the API transport can cross that boundary.
+        for receipt in receipts:
+            print(receipt, flush=True)
         reason = str(exc) if isinstance(exc, ValueError) else ""
         safe = {"PRIVATE_MAIN", "PRIVATE_PRS", "PRIVATE_MERGE", "PRIVATE_COMMENTS",
                 "PRIVATE_UNIQUE", "PRIVATE_OWNER", "PRIVATE_BINDING", "PRIVATE_DRIFT",
@@ -3656,6 +3718,8 @@ def cli(phase):
                  "DEV03_HISTORY_MARKER", "DEV03_HISTORY_INCOMPLETE", "DEV03_HISTORY_MARKER_BODY", "DEV03_HISTORY_MARKER_DUPLICATE",
                  "DEV03_HISTORY_MARKER_SEQUENCE", "DEV03_HISTORY_MARKER_RECEIPT_ORDER"}
         raise ValueError(reason if reason in safe or publisher_http_reason(reason) or re.fullmatch(r"API_HTTP_[1-5][0-9]{2}",reason) else "PRIVATE_PHASE_FAILED") from None
+    finally:
+        PRIVATE_DENIAL_RECEIPTS.reset(receipt_scope)
     # Emit a public-safe capability witness only for a newly executed,
     # successfully verified original issue. No old resume can acquire it.
     if phase == "verify" and q["action"] == "issue":

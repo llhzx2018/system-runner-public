@@ -125,6 +125,19 @@ a new control commit, ticket or authorization does not erase a prior refusal,
 and no denied request may be replayed or transferred. No credential or workflow
 changes, automatic recovery, or additional release permission.
 
+Independently admitted future executions retain a public-safe API denial
+receipt from the failed operation itself, including the classified reported
+reason, redacted endpoint shape, response request ID and allowlisted accepted
+permission sets when available. Private ticket output stays suppressed except
+for this transport-generated receipt and the existing fixed phase result.
+The accepted permission header describes the endpoint requirements; alternative
+sets are separated by `|` in the receipt. Explicit credential-permission,
+account-security, repository-policy and rate-limit messages are separate
+categories. An unclassified 403 is evidence of that operation's refusal only.
+No receipt authorizes retry, credential substitution or recovery of an
+earlier refused request. No raw response, private object ID, asset name,
+query or credential may enter the public log.
+
 SYS02 independent PHP Update Core modules use this same Publisher only through a
 private ticket bound to the exact owning main merge. The module VERSION and
 `update-core-php-v` tag namespace are independent of the repository root version

@@ -426,6 +426,88 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
         self.assertIn("REASON=PAT_PERMISSION_DENIED", output)
         self.assertNotIn("private-response-token", output)
 
+    def test_denial_reason_distinguishes_security_policy_limits_and_unknown(self):
+        for message, reason in (
+                ("Resource not accessible by integration", "INTEGRATION_PERMISSION_DENIED"),
+                ("Your account has been suspended.", "PLATFORM_SECURITY_DENIED"),
+                ("Resource protected by organization SAML enforcement.", "SSO_AUTHORIZATION_REQUIRED"),
+                ("You have exceeded a secondary rate limit.", "SECONDARY_RATE_LIMIT"),
+                ("API rate limit exceeded for private-identifier.", "PRIMARY_RATE_LIMIT"),
+                ("Forbidden", "UNCLASSIFIED")):
+            with self.subTest(message=message):
+                body = json.dumps({"message": message, "unrelated":
+                    "Resource not accessible by personal access token"}).encode()
+                self.assertEqual(p.api_denial_reason(b"", body), reason)
+        self.assertEqual(p.api_denial_reason(
+            b"gh: Resource not accessible by personal access token (HTTP 403)",
+            b'{"message":"Your account is suspended."}'), "UNCLASSIFIED")
+        self.assertEqual(p.api_denial_reason(
+            b"warning: resource not accessible by personal access token", b"{}"), "UNCLASSIFIED")
+        self.assertEqual(p.api_denial_reason(
+            b"HTTP 403: Resource not accessible by personal access token"), "PAT_PERMISSION_DENIED")
+
+    def test_permission_alternatives_are_preserved_without_receipt_injection(self):
+        response = (b"HTTP/2 403 Forbidden\r\n"
+                    b"x-accepted-github-permissions: pull_requests=read,contents=read; issues=read,contents=read\r\n\r\n"
+                    b'{"message":"Forbidden"}')
+        error, invoke, printer = self.run_api(1, response, b"gh: HTTP 404")
+        self.assertEqual(str(error), "API_HTTP_403")
+        self.assertEqual(invoke.call_count, 1)
+        output = " ".join(str(c) for c in printer.call_args_list)
+        self.assertIn("ACCEPTED_PERMISSIONS=pull_requests=read,contents=read| issues=read,contents=read", output)
+        self.assertIn("REASON=UNCLASSIFIED", output)
+        self.assertEqual(p.api_permissions_header({
+            b"x-accepted-github-permissions": b"contents=read;SECRET=private"}), "UNAVAILABLE")
+
+    def test_private_phase_keeps_only_transport_constructed_denial_receipt(self):
+        q = dict(action="resume", project="APP07", private_ticket="9"*32, control=H)
+        response = (b"HTTP/2 403 Forbidden\r\n"
+                    b"x-accepted-github-permissions: contents=write\r\n"
+                    b"x-github-request-id: AB:CD:12\r\n\r\n"
+                    b'{"message":"Resource not accessible by personal access token",'
+                    b'"private":"private-payload"}')
+        completed = p.subprocess.CompletedProcess(["gh"], 1, response, b"gh: HTTP 403")
+        def denied(*args):
+            print("SHARED_PUBLISHER_API_DENIAL=untrusted-private-output")
+            p.publisher_operation("DRAFT_DIRECT", p.API().call,
+                                  "repos/llhzx2018/app-start-new/releases/123456789?private=value")
+        stream = io.StringIO()
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret", "GITHUB_EVENT_PATH": "event.json"}), \
+             patch.object(p.Path, "read_bytes", return_value=b"{}"), \
+             patch.object(p, "context", return_value=(q, {}, 1)), \
+             patch.object(p, "execute_phase", side_effect=denied), \
+             patch.object(p.subprocess, "run", return_value=completed) as invoke, \
+             patch.object(p.os, "umask"), p.contextlib.redirect_stdout(stream), \
+             p.contextlib.redirect_stderr(stream), \
+             self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_DIRECT_API_HTTP_403$"):
+            p.cli("resume")
+        output = stream.getvalue()
+        self.assertEqual(output.count("SHARED_PUBLISHER_API_DENIAL="), 1)
+        self.assertIn("REASON=PAT_PERMISSION_DENIED", output)
+        self.assertIn("ACCEPTED_PERMISSIONS=contents=write", output)
+        self.assertIn("ENDPOINT=repos/llhzx2018/app-start-new/releases/:redacted", output)
+        for forbidden in ("untrusted-private-output", "123456789", "private=value",
+                          "private-payload", "synthetic-secret"):
+            self.assertNotIn(forbidden, output)
+        self.assertEqual(invoke.call_count, 1)
+        self.assertIsNone(p.PRIVATE_DENIAL_RECEIPTS.get())
+
+    def test_upload_denial_preserves_safe_evidence_without_retry(self):
+        error = p.urllib.error.HTTPError("https://uploads.github.com/private?asset=secret", 403, "Forbidden",
+            {"X-Accepted-GitHub-Permissions": "contents=write"},
+            io.BytesIO(b'{"message":"Your account has been suspended.","private":"private-body"}'))
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-secret"}), \
+             patch.object(p.urllib.request, "build_opener") as opener, patch("builtins.print") as printer:
+            opener.return_value.open.side_effect = error
+            with self.assertRaisesRegex(ValueError, "^UPLOAD_HTTP_403$"):
+                p.API().upload("llhzx2018/app-start-new", 123456789, "private-asset", b"private-zip")
+        self.assertEqual(opener.return_value.open.call_count, 1)
+        output = " ".join(str(c) for c in printer.call_args_list)
+        self.assertIn("REASON=PLATFORM_SECURITY_DENIED", output)
+        self.assertIn("ACCEPTED_PERMISSIONS=contents=write", output)
+        for forbidden in ("private-asset", "private-body", "private-zip", "123456789", "synthetic-secret"):
+            self.assertNotIn(forbidden, output)
+
     def test_success_body_and_binary_are_unchanged(self):
         obj, invoke, printer = self.run_api(
             0, b'HTTP/2.0 200 OK\r\nx-github-request-id: ABCD\r\n\r\n{"ok":true}')
