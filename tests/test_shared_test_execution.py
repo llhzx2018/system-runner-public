@@ -149,6 +149,27 @@ class SharedExecutionTests(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertEqual(r.reason, "REPORT_INCONSISTENT_OR_MISSING")
 
+    def test_all_skipped_junit_is_not_pass_but_executed_cases_are(self):
+        fixtures = (
+            ("<testcase name='a'><skipped/></testcase>", 1, 1, "REPORT_ALL_SKIPPED"),
+            ("<testcase name='a'/><testcase name='b'><skipped/></testcase>", 2, 1, "EXIT_ZERO"),
+            ("<testcase name='a'/>", 1, 0, "EXIT_ZERO"),
+        )
+        for index, (cases, total, skipped, expected) in enumerate(fixtures):
+            with self.subTest(index=index):
+                path = self.root / f"report-{index}.xml"
+                xml = "<testsuite>" + cases + "</testsuite>"
+                r = self.run_phase(
+                    f"from pathlib import Path; Path({path.name!r}).write_text({xml!r})",
+                    junit=path,
+                )
+                self.assertEqual(r.exit_code, 0)
+                self.assertEqual(r.reason, expected)
+                self.assertEqual(r.ok, expected == "EXIT_ZERO")
+                self.assertEqual((r.report["status"], r.report["cases"],
+                                  r.report["skipped"], r.report["failed"]),
+                                 ("REPORT_OBSERVED", total, skipped, 0))
+
     def test_timeout_is_not_test_pass(self):
         r = self.run_phase("import time; time.sleep(30)", timeout=1)
         self.assertFalse(r.ok)
