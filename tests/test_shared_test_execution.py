@@ -61,8 +61,6 @@ class SharedExecutionTests(unittest.TestCase):
         cache.parent.mkdir(parents=True)
         cache.write_bytes(raw)
         archive = self.root / "core.zip"
-        target = self.root / "wp"
-        target.mkdir()
         # The CI temp root is under sticky /tmp, which the real cache
         # authority rejects. Mock only its directory metadata for this fixture.
         original_lstat = Path.lstat
@@ -84,6 +82,17 @@ class SharedExecutionTests(unittest.TestCase):
                 self.assertEqual(cache.read_bytes(), raw)
                 with self.assertRaises(FileExistsError):
                     cached_wordpress_core(home, copy)
+            cache.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "WP_CORE_ARCHIVE_SCOPE"):
+                cached_wordpress_core(home, archive)
+            cache.chmod(0o600)
+            alternate = cache.with_name("alternate.zip")
+            cache.rename(alternate)
+            cache.symlink_to(alternate)
+            with self.assertRaises(OSError):
+                cached_wordpress_core(home, archive)
+            cache.unlink()
+            alternate.rename(cache)
             cache.write_bytes(raw + b"changed")
             with self.assertRaisesRegex(ValueError, "WP_CORE_ARCHIVE_DIGEST"):
                 cached_wordpress_core(home, archive)
