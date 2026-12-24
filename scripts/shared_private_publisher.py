@@ -1446,11 +1446,18 @@ def main_identity(api, repo, q):
              "INTEGRATION_DIFF_NOT_ADDITION")
 
 
-def tree_entry(api, repo, tree, path):
+def tree_entry(api, repo, tree, path, *, tree_cache=None):
     parts = path.split("/")
     for i, part in enumerate(parts):
-        row = get(api, repo, "/git/trees/" + tree)
-        need(row.get("sha") == tree and row.get("truncated") is False, "TREE_INVENTORY")
+        key = (repo, tree)
+        if tree_cache is not None and key in tree_cache:
+            row = tree_cache[key]
+        else:
+            row = get(api, repo, "/git/trees/" + tree)
+            need(row.get("sha") == tree and row.get("truncated") is False, "TREE_INVENTORY")
+            if tree_cache is not None:
+                tree_cache[key] = row
+        # Validate each path independently, even when the immutable tree is reused.
         entries = [x for x in row["tree"] if x.get("path") == part]
         need(len(entries) == 1 and match(HEX, entries[0].get("sha")), "TREE_PATH")
         x = entries[0]
@@ -1695,7 +1702,7 @@ def read_base64_shards(api, repo, inventory, a, q, emit=False):
     return raw
 
 
-def read_blob(api, repo, tree, a, q=None, emit=False):
+def read_blob(api, repo, tree, a, q=None, emit=False, *, tree_cache=None):
     # Preserve the original APP01 tree/inventory checks. Other direct Git
     # blobs keep the existing hierarchical lookup and regular-file check.
     legacy = (q is not None and q.get("project") == "APP01" and
@@ -1710,7 +1717,8 @@ def read_blob(api, repo, tree, a, q=None, emit=False):
             need(sha(raw) == a["sha256"], "ORIGINAL_SHA256")
             return raw
         return read_base64_shards(api, repo, inventory, a, q, emit)
-    row = tree_entry(api, repo, tree, a["path"])
+    row = (tree_entry(api, repo, tree, a["path"], tree_cache=tree_cache)
+           if tree_cache is not None else tree_entry(api, repo, tree, a["path"]))
     if (row["sha"] != a["blob"] or row["size"] != a["bytes"]) and segmented_zip_scope(repo, a, q):
         inventory = tree_inventory(api, repo, tree)
         need(inventory.get(a["path"]) == ("blob", row["mode"], row["sha"], row["size"]),
@@ -2679,8 +2687,13 @@ def sys02_archive(api, q, root, repo):
 
 def stage_originals(api, q, root, repo, recovery):
     """Stage retained bytes only; never read a Draft or receive another credential."""
+    # APP07 exact-history recovery reads four paths in the same immutable
+    # retained tree. Reuse only successful tree metadata inside this call
+    # and reader; no cache of blobs, refs, permissions, Drafts or proof results.
+    # A new phase or invocation always starts with fresh remote reads.
+    tree_args = {"tree_cache": {}} if recovery and app07_controlled(q) else {}
     for name, a in assets(q).items():
-        raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True)
+        raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True, **tree_args)
                if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
         write_private(root / name, raw)
     if sys02_module(q):
