@@ -217,7 +217,7 @@ def extract_wordpress_core(archive: Path, destination: Path):
             or hashlib.md5(raw).hexdigest() != _WP_CORE_MD5):
         raise ValueError("WP_CORE_ARCHIVE_DIGEST")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        seen, total = set(), 0
+        seen, files, total = set(), set(), 0
         for item in z.infolist():
             parts = tuple(item.filename.rstrip("/").split("/"))
             mode = item.external_attr >> 16
@@ -227,11 +227,13 @@ def extract_wordpress_core(archive: Path, destination: Path):
                     or (len(parts) == 1 and not item.is_dir())):
                 raise ValueError("WP_CORE_ZIP_SCOPE")
             seen.add(parts)
+            if not item.is_dir():
+                files.add(parts)
             total += item.file_size
             if len(seen) > 40000 or total > 400 * 1024 * 1024:
                 raise ValueError("WP_CORE_ZIP_LIMIT")
         if not {("wordpress", "wp-load.php"),
-                ("wordpress", "wp-includes", "version.php")} <= seen:
+                ("wordpress", "wp-includes", "version.php")} <= files:
             raise ValueError("WP_CORE_ZIP_CONTENT")
         for item in z.infolist():
             target = destination.joinpath(*item.filename.rstrip("/").split("/")[1:])
