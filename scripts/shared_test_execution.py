@@ -6,7 +6,12 @@ not dispatch jobs, choose authorization, run shell text, or change the host.
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import shutil
+import zipfile
+from contextlib import contextmanager
 import os
 import re
 import selectors
@@ -142,6 +147,102 @@ def _stop_group(proc: subprocess.Popen) -> None:
         except ProcessLookupError:
             pass
     proc.wait(timeout=5)
+
+
+@contextmanager
+def trusted_service(argv, env, cwd, logfile):
+    """Use the existing process-group cleanup for admitted local services."""
+    with logfile.open("xb") as log:
+        proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True, shell=False)
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None or _group_exists(proc.pid):
+                _stop_group(proc)
+            if _group_exists(proc.pid):
+                raise ValueError("SERVICE_GROUP_REMAINS")
+
+
+# The upstream release digest is fixed by the existing APP101/102 contract.
+# No downloader, dependency installer, or new cache is introduced.
+_WP_CORE_LIMIT = 80 * 1024 * 1024
+_WP_CORE_SHA1 = "d7d004a092a4e8f2b28dc8f4089a11fea9a38807"
+_WP_CORE_MD5 = "b3cd3d168311b48027527aacdee447fe"
+
+
+def _wp_verified_bytes(path: Path) -> bytes:
+    for parent in path.parents:
+        st = parent.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or st.st_mode & 0o022):
+            raise ValueError("WP_CORE_CACHE_SCOPE")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or st.st_mode & 0o022 or st.st_nlink != 1
+                or not 0 < st.st_size <= _WP_CORE_LIMIT):
+            raise ValueError("WP_CORE_ARCHIVE_SCOPE")
+        raw = f.read(_WP_CORE_LIMIT + 1)
+    if (len(raw) != st.st_size or hashlib.sha1(raw).hexdigest() != _WP_CORE_SHA1
+            or hashlib.md5(raw).hexdigest() != _WP_CORE_MD5):
+        raise ValueError("WP_CORE_ARCHIVE_DIGEST")
+    return raw
+
+
+def cached_wordpress_core(home: Path, archive: Path) -> tuple[int, str]:
+    """Read the existing WP-CLI cache, never download or overwrite anything."""
+    if not home.is_absolute() or ".." in home.parts:
+        raise ValueError("WP_CORE_CACHE_SCOPE")
+    cache = home / ".wp-cli/cache/core/wordpress-7.1.5-en_US.zip"
+    if not os.path.lexists(cache):
+        raise ValueError("WP_CORE_CACHE_MISS_RECOVERY_REQUIRED")
+    raw = _wp_verified_bytes(cache)
+    with archive.open("xb") as out:
+        out.write(raw)
+    return len(raw), hashlib.sha256(raw).hexdigest()
+
+
+def extract_wordpress_core(archive: Path, destination: Path):
+    """Extract the verified official ZIP into a fresh caller-owned directory."""
+    st = destination.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+            or st.st_mode & 0o022 or any(destination.iterdir())):
+        raise ValueError("WP_CORE_DESTINATION")
+    # Workspaces may be under sticky /tmp; the source is the already verified
+    # private copy, not a second cache lookup. Validate the exact bytes again.
+    raw = _regular_bytes(archive, _WP_CORE_LIMIT)
+    if (hashlib.sha1(raw).hexdigest() != _WP_CORE_SHA1
+            or hashlib.md5(raw).hexdigest() != _WP_CORE_MD5):
+        raise ValueError("WP_CORE_ARCHIVE_DIGEST")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        seen, files, total = set(), set(), 0
+        for item in z.infolist():
+            parts = tuple(item.filename.rstrip("/").split("/"))
+            mode = item.external_attr >> 16
+            if (parts[0] != "wordpress" or any(p in ("", ".", "..") for p in parts)
+                    or "\\" in item.filename or parts in seen
+                    or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)
+                    or (len(parts) == 1 and not item.is_dir())):
+                raise ValueError("WP_CORE_ZIP_SCOPE")
+            seen.add(parts)
+            if not item.is_dir():
+                files.add(parts)
+            total += item.file_size
+            if len(seen) > 40000 or total > 400 * 1024 * 1024:
+                raise ValueError("WP_CORE_ZIP_LIMIT")
+        if not {("wordpress", "wp-load.php"),
+                ("wordpress", "wp-includes", "version.php")} <= files:
+            raise ValueError("WP_CORE_ZIP_CONTENT")
+        for item in z.infolist():
+            target = destination.joinpath(*item.filename.rstrip("/").split("/")[1:])
+            if item.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(item) as src, target.open("xb") as out:
+                    shutil.copyfileobj(src, out)
 
 
 def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],

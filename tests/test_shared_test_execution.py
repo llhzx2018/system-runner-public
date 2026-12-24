@@ -7,6 +7,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from shared_test_execution import discover_stack, run_trusted_phase
+from shared_test_execution import cached_wordpress_core, extract_wordpress_core, trusted_service
+import hashlib
+import io
+import stat
+import zipfile
+from unittest.mock import patch
 
 class SharedExecutionTests(unittest.TestCase):
     def setUp(self):
@@ -19,6 +25,101 @@ class SharedExecutionTests(unittest.TestCase):
         return run_trusted_phase([sys.executable, "-c", source],
                                  cwd=self.root, env=self.env,
                                  phase="synthetic", timeout=kwargs.pop("timeout", 5), **kwargs)
+
+    def test_trusted_service_reuses_process_cleanup_on_exception(self):
+        with self.assertRaisesRegex(RuntimeError, "consumer failed"):
+            with trusted_service([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 self.env, self.root, self.root / "service.log") as proc:
+                self.assertIsNone(proc.poll())
+                raise RuntimeError("consumer failed")
+        self.assertIsNotNone(proc.poll())
+        with self.assertRaises(FileNotFoundError):
+            with trusted_service(["/not-a-real-executable"], self.env, self.root,
+                                 self.root / "missing.log"):
+                self.fail("unexpected service")
+
+    def wp_zip(self, extra=None):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("wordpress/wp-load.php", "<?php // fixture")
+            z.writestr("wordpress/wp-includes/version.php", "<?php // fixture")
+            if extra is not None:
+                z.writestr(extra, "untrusted")
+        return out.getvalue()
+
+    def wp_pins(self, raw):
+        return patch.multiple("shared_test_execution",
+                              _WP_CORE_SHA1=hashlib.sha1(raw).hexdigest(),
+                              _WP_CORE_MD5=hashlib.md5(raw).hexdigest())
+
+    def test_wordpress_cache_and_extraction_consumer_contract(self):
+        # Use a synthetic archive and a private temporary tree. No real
+        # download, WP install or existing consumer cache is touched.
+        raw = self.wp_zip()
+        home = self.root / "home"
+        cache = home / ".wp-cli/cache/core/wordpress-7.1.5-en_US.zip"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(raw)
+        archive = self.root / "core.zip"
+        # The CI temp root is under sticky /tmp, which the real cache
+        # authority rejects. Mock only its directory metadata for this fixture.
+        original_lstat = Path.lstat
+        def fixture_lstat(path):
+            st = original_lstat(path)
+            if path == Path("/tmp"):
+                return type("Dir", (), {"st_mode": stat.S_IFDIR | 0o755,
+                                       "st_uid": 0})()
+            return st
+        with self.wp_pins(raw), patch.object(Path, "lstat", fixture_lstat):
+            for consumer in ("APP101", "APP102"):
+                copy = self.root / (consumer + ".zip")
+                dest = self.root / consumer
+                dest.mkdir()
+                self.assertEqual(cached_wordpress_core(home, copy),
+                                 (len(raw), hashlib.sha256(raw).hexdigest()))
+                extract_wordpress_core(copy, dest)
+                self.assertEqual((dest / "wp-load.php").read_bytes(), b"<?php // fixture")
+                self.assertEqual(cache.read_bytes(), raw)
+                with self.assertRaises(FileExistsError):
+                    cached_wordpress_core(home, copy)
+            cache.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "WP_CORE_ARCHIVE_SCOPE"):
+                cached_wordpress_core(home, archive)
+            cache.chmod(0o600)
+            alternate = cache.with_name("alternate.zip")
+            cache.rename(alternate)
+            cache.symlink_to(alternate)
+            with self.assertRaises(OSError):
+                cached_wordpress_core(home, archive)
+            cache.unlink()
+            alternate.rename(cache)
+            cache.write_bytes(raw + b"changed")
+            with self.assertRaisesRegex(ValueError, "WP_CORE_ARCHIVE_DIGEST"):
+                cached_wordpress_core(home, archive)
+            self.assertFalse(archive.exists())
+            cache.unlink()
+            with self.assertRaisesRegex(ValueError, "WP_CORE_CACHE_MISS"):
+                cached_wordpress_core(home, archive)
+        self.assertFalse(archive.exists())
+
+    def test_wordpress_zip_scope_and_destination_fail_closed(self):
+        for n, extra in enumerate(("wordpress/../escape", "wordpress/wp-load.php/",
+                                   "outside/file", "wordpress/back\\\\slash")):
+            raw = self.wp_zip(extra)
+            archive = self.root / (str(n) + ".zip")
+            archive.write_bytes(raw)
+            dest = self.root / ("target" + str(n))
+            dest.mkdir()
+            with self.wp_pins(raw), self.assertRaisesRegex(ValueError, "WP_CORE_ZIP_SCOPE"):
+                extract_wordpress_core(archive, dest)
+            self.assertEqual(list(dest.iterdir()), [])
+        archive = self.root / "clean.zip"
+        raw = self.wp_zip()
+        archive.write_bytes(raw)
+        (dest / "existing").write_text("preserve")
+        with self.wp_pins(raw), self.assertRaisesRegex(ValueError, "WP_CORE_DESTINATION"):
+            extract_wordpress_core(archive, dest)
+        self.assertEqual((dest / "existing").read_text(), "preserve")
 
     def test_real_process_and_explicit_environment(self):
         r = self.run_phase("import os; assert 'GITHUB_TOKEN' not in os.environ; print('raw-private')")
