@@ -3590,11 +3590,9 @@ class App07ControlledPublisherTests(unittest.TestCase):
             # must never turn an invalid second path into an accepted original.
             calls.clear()
             with patch.dict(entries[1], mode="120000"), tempfile.TemporaryDirectory() as d:
-                with self.assertRaisesRegex(ValueError, "REGULAR_GIT_FILE"):
+                with self.assertRaisesRegex(ValueError, "DEV03_RESUME_READ_ORIGINAL_ASSERTION"):
                     p.stage_originals(reader, q, Path(d), repo, True)
-                self.assertEqual(calls[:2], paths)
-                self.assertEqual(calls.count(paths[0]), 1)
-                self.assertEqual(calls.count(paths[1]), 1)
+                self.assertEqual(calls, paths + ["/git/blobs/"+q["assets"][0]["blob"]])
                 self.assertEqual(gov.call_count, 1)
                 self.assertEqual(main.call_count, 1)
 
