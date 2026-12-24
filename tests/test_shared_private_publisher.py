@@ -3526,6 +3526,78 @@ if __name__ == "__main__":
 
 
 class App07ControlledPublisherTests(unittest.TestCase):
+    def test_history_stage_reuses_only_immutable_tree_metadata(self):
+        q = self.request("issue")
+        q.update(action="resume", resume_release_id=812,
+                 resume_issue=dict(run=80, job=81, head=q["control"]), control="0"*40)
+        repo = p.profile("APP07")[0]
+        payloads = {n: ("synthetic-original-" + n).encode()
+                    for n in p.names("APP07", q["version"]) if n.endswith(".zip")}
+        receipt = dict(status="QUALIFIED_ORIGINAL_PREPUBLICATION_NOT_ISSUED",
+                       project="P01_STARTNEW", canonical_project="APP07",
+                       source_sha=q["source"], tree_sha=q["tree"], version=q["version"],
+                       run=p.app07_owning_proofs(q)[0]["run"], full_install_3db=True,
+                       legacy_transaction_success_and_rollback=False,
+                       local_candidate_transaction_success_and_rollback=True,
+                       permanent_remote_apply="SEPARATE_REQUIRED", formal_release=False,
+                       production_authorized=False, migration_authorized=False,
+                       from_version="0.1.5", from_source_sha="9"*40,
+                       assets={n: dict(bytes=len(b), sha256=p.sha(b))
+                               for n, b in payloads.items()})
+        payloads["SHA256SUMS"] = "".join(p.sha(b) + "  " + n + "\n"
+                                        for n, b in sorted(payloads.items())).encode()
+        payloads["RELEASE_PROVENANCE.json"] = json.dumps(receipt).encode()
+        q["assets"] = [dict(path="private-hold/"+n, blob=p.blob(b),
+                            bytes=len(b), sha256=p.sha(b))
+                       for n, b in sorted(payloads.items())]
+        p.validate(p.PREFIX + json.dumps(q), private=True)
+        folder = "7"*40
+        entries = [dict(path=n, sha=p.blob(b), type="blob", mode="100644", size=len(b))
+                   for n, b in sorted(payloads.items())]
+        blobs = {p.blob(b): b for b in payloads.values()}
+        paths = ["/git/trees/"+q["hold_tree"], "/git/trees/"+folder]
+        calls = []
+        def read(path, **kw):
+            self.assertEqual(kw, {})
+            self.assertTrue(path.startswith("repos/"+repo))
+            route = path.removeprefix("repos/"+repo)
+            calls.append(route)
+            if route == paths[0]:
+                return dict(sha=q["hold_tree"], truncated=False, tree=[
+                    dict(path="private-hold", sha=folder, type="tree", mode="040000")])
+            if route == paths[1]:
+                return dict(sha=folder, truncated=False, tree=copy.deepcopy(entries))
+            if route.startswith("/git/blobs/"):
+                digest = route.rsplit("/", 1)[1]
+                raw = blobs[digest]
+                return dict(sha=digest, size=len(raw), encoding="base64",
+                            content=p.base64.b64encode(raw).decode())
+            raise AssertionError(route)
+        class Reader:
+            def call(self, path, **kw):
+                return read(path, **kw)
+        reader = Reader()
+        with patch.object(p, "main_is") as gov, patch.object(p, "main_identity") as main:
+            with tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                p.stage_originals(reader, q, root, repo, True)
+                self.assertEqual(calls, paths + ["/git/blobs/"+a["blob"] for a in q["assets"]])
+                self.assertEqual({n: (root/n).read_bytes() for n in payloads}, payloads)
+                p.staged_original_bytes(q, root)
+                gov.assert_called_once_with(reader, p.GOV, q["gov"])
+                main.assert_called_once_with(reader, repo, q)
+            # New call must observe a fresh tree, and cached directory metadata
+            # must never turn an invalid second path into an accepted original.
+            calls.clear()
+            with patch.dict(entries[1], mode="120000"), tempfile.TemporaryDirectory() as d:
+                with self.assertRaisesRegex(ValueError, "REGULAR_GIT_FILE"):
+                    p.stage_originals(reader, q, Path(d), repo, True)
+                self.assertEqual(calls[:2], paths)
+                self.assertEqual(calls.count(paths[0]), 1)
+                self.assertEqual(calls.count(paths[1]), 1)
+                self.assertEqual(gov.call_count, 1)
+                self.assertEqual(main.call_count, 1)
+
     def test_controlled_draft_resume_requires_exact_prior_issue_and_verify(self):
         old=self.request("issue")
         prior=old["control"]
