@@ -253,6 +253,30 @@ def app07_owning_proofs(q):
     return [product, retain]
 
 
+APP102_PRODUCT_STEP = "Build exact version and run native WordPress upgrade"
+APP102_RETAIN_STEP = "Retain qualified originals and verify remote bytes"
+
+
+def app102_regular(q):
+    # Future normal version merges only. Do not extend historical recovery.
+    v = q.get("version")
+    return (q.get("project") == "APP102"
+            and match(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", v)
+            and tuple(map(int, v.split("."))) > (1, 21, 1121)
+            and "integrated_source" in q and "reviewed_control" not in q
+            and q.get("action") in ("verify", "issue"))
+
+
+def app102_owning_parent(q):
+    refs = [v for v in q["proofs"] if v["repo"] == "OWNING"]
+    need(len(refs) == 2 and {v["step"] for v in refs} ==
+         {APP102_PRODUCT_STEP, APP102_RETAIN_STEP} and
+         len({v["job"] for v in refs}) == 2 and
+         len({v["run"] for v in refs}) == len({v["head"] for v in refs}) == 1 and
+         all(v["attempt"] == 1 for v in refs), "APP102_OWNING_PROOFS")
+    return refs[0]["head"]
+
+
 def dev03_dual(q):
     return (q.get("project") == "DEV03" and "integrated_source" in q
             and "reviewed_control" not in q and
@@ -408,6 +432,9 @@ def validate(body, *, private=False):
                  or ((q["action"]=="issue" or history_resume) and len(refs)==1
                      and refs[0]["head"]==(q["resume_issue"]["head"] if history_resume else q["control"])),
                  "DEV01_RECOVERY_VERIFY_REQUIRED")
+    if app102_regular(q):
+        need(private, "APP102_PRIVATE_REQUIRED")
+        app102_owning_parent(q)
     if app07_controlled(q):
         need(private, "APP07_PRIVATE_REQUIRED")
         app07_owning_proofs(q)
@@ -1332,6 +1359,13 @@ def main_identity(api, repo, q):
         need(len(parents) == 2 and parents[1] == q["source"]
              and match(HEX, parents[0]) and parents[0] not in (q["source"], integrated_source),
              "DEV02_PRODUCT_PARENTS")
+    app102_same_tree = (repo == profile("APP102")[0] and app102_regular(q)
+                        and integrated_tree == q["tree"])
+    if app102_same_tree:
+        parent = app102_owning_parent(q)
+        need(parent not in (q["source"], integrated_source) and
+             [v.get("sha") for v in integrated_commit.get("parents", [])] ==
+             [parent, q["source"]], "APP102_PRODUCT_PARENTS")
     app03_regular = repo == profile("APP03")[0] and app03_adjacent_merge(q)
     if app03_regular:
         parent = app03_owning_parent(q)
@@ -1361,7 +1395,7 @@ def main_identity(api, repo, q):
                  and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == product["head"],
                  "DEV03_CONTROL_ANCESTRY")
     app07_regular = app07_controlled(q) and repo == profile("APP07")[0]
-    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or dev03_regular or app07_regular or
+    need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or dev03_regular or app07_regular or app102_same_tree or
          (reviewed and q["project"] in ("APP03", "DEV01") and repo == profile(q["project"])[0]),
          "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
@@ -1380,7 +1414,7 @@ def main_identity(api, repo, q):
     # non-truncated complete tree inventory and zero changed blobs.
     # This is integration identity only, NEVER machine/hold/release admission.
     if ((q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"])
-            or app06_regular_same_tree or app03_regular or dev02_regular_same_tree):
+            or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or app102_same_tree):
         need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
         return
     if dev03_regular:
@@ -2030,8 +2064,9 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "SYS02")
-         and ticket["action"] in ("verify", "issue", "resume") and
+         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "SYS02", "APP102")
+         and ticket["action"] in ("verify", "issue", "resume")
+         and (ticket["project"] != "APP102" or ticket["action"] in ("verify", "issue")) and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -2074,6 +2109,7 @@ def private_request(api, ticket, event, *, historical=False):
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
     binding = (q["source"] == main if ticket["project"]=="SYS02" else
+               q["source"] == pr["head"]["sha"] and app102_regular(q) and q["integrated_tree"] == q["tree"] if ticket["project"]=="APP102" else
                q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
                q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
                app07_controlled(q) if ticket["project"]=="APP07" else
@@ -3712,6 +3748,9 @@ def cli(phase):
                 "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF",
                 "DEV01_RECOVERY_VERIFY_REQUIRED", "DEV01_RECOVERY_VERIFY_RUN",
                 "DEV01_RECOVERY_VERIFY_IDENTITY", "DEV01_RECOVERY_BROWSER_REPORT",
+                "APP102_PRIVATE_REQUIRED", "APP102_OWNING_PROOFS", "APP102_PRODUCT_PARENTS",
+                "INTEGRATION_MODE_NOT_ADOPTED", "INTEGRATION_IDENTICAL_TREE_INVENTORY",
+                "ORIGINAL_SOURCE_NOT_MERGED", "INTEGRATION_DIFF_TRUNCATED",
                 "APP07_PRIVATE_REQUIRED", "APP07_OWNING_PROOFS", "APP07_VERIFICATION",
                 "APP07_CONTROL_MODE", "APP07_HOLD_PARENT", "APP07_HOLD_REF", "APP07_MACHINE_PROOF",
                 "APP07_ORIGINAL_PROVENANCE", "APP07_ORIGINAL_SUMS",
