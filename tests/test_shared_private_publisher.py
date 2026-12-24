@@ -106,7 +106,7 @@ class PrivateRequestTests(unittest.TestCase):
 
     def test_app102_private_normal_merge_ticket_only(self):
         q=req("APP102","1.21.1200")
-        q.update(action="verify",source="c"*40,integrated_source=H,integrated_tree=q["tree"],
+        q.update(action="verify",source="c"*40,hold="7"*40,integrated_source=H,integrated_tree=q["tree"],
                  proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=p.APP102_PRODUCT_STEP),
                          dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP)])
         ticket={k:q[k] for k in ("action","control","project")}
