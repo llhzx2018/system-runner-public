@@ -537,7 +537,7 @@ def api_denial_endpoint(path):
     return "REDACTED"
 
 
-def api_denial_reason(stderr, body=b""):
+def api_denial_reason(stderr, body=b"", *, status=None):
     """Use only reported error messages, never arbitrary response fields."""
     messages = []
     if len(body) <= 8192:
@@ -549,10 +549,13 @@ def api_denial_reason(stderr, body=b""):
             pass
     # gh emits the GitHub message on a single prefixed error line. Ignore
     # unrelated captured stderr such as warnings or request data.
-    for pattern in (rb"^gh: ([^\r\n]{1,2048}) \(HTTP [1-5][0-9]{2}\)\r?$",
-                    rb"^(?:gh: )?HTTP [1-5][0-9]{2}: ([^\r\n]{1,2048})\r?$"):
-        for msg in re.findall(pattern, stderr[:8192], re.MULTILINE):
-            messages.append(msg.decode("utf-8", errors="replace").lower())
+    for pattern, status_first in (
+            (rb"^gh: ([^\r\n]{1,2048}) \(HTTP ([1-5][0-9]{2})\)\r?$", False),
+            (rb"^(?:gh: )?HTTP ([1-5][0-9]{2}): ([^\r\n]{1,2048})\r?$", True)):
+        for first, second in re.findall(pattern, stderr[:8192], re.MULTILINE):
+            reported, msg = (first, second) if status_first else (second, first)
+            if status is None or reported.decode("ascii") == status:
+                messages.append(msg.decode("utf-8", errors="replace").lower())
     reasons = set()
     for phrase, reason in (
         ("resource not accessible by personal access token", "PAT_PERMISSION_DENIED"),
@@ -595,14 +598,15 @@ def api_permissions_header(headers):
 PRIVATE_DENIAL_RECEIPTS = ContextVar("private_denial_receipts", default=None)
 
 
-def api_denial_receipt(method, path, code, stderr, headers, body=b""):
+def api_denial_receipt(method, path, code, stderr, headers, body=b"", *, status_source="CLI_REPORTED"):
     """Public-safe metadata only: no token, request/response body, URL query or ZIP."""
     safe_method = method if method in ("GET", "POST", "PATCH", "PUT", "DELETE") else "OTHER"
     fields = (
         ("METHOD", safe_method),
         ("ENDPOINT", api_denial_endpoint(path)),
         ("HTTP", code if re.fullmatch(r"[1-5][0-9]{2}", code) else "UNKNOWN"),
-        ("REASON", api_denial_reason(stderr, body)),
+        ("HTTP_SOURCE", status_source if status_source in ("RESPONSE_FRAME", "HTTP_RESPONSE", "CLI_REPORTED") else "UNKNOWN"),
+        ("REASON", api_denial_reason(stderr, body, status=code)),
         ("REQUEST_ID", api_safe_header(headers, "x-github-request-id", rb"[A-Za-z0-9:-]{1,90}")),
         ("ACCEPTED_PERMISSIONS", api_permissions_header(headers)),
         ("RATE_REMAINING", api_safe_header(headers, "x-ratelimit-remaining", rb"[0-9]{1,12}")),
@@ -644,17 +648,24 @@ class API:
         p = subprocess.run(args, input=None if data is None else json.dumps(data).encode(),
                            env=env, capture_output=True, timeout=180)
         frame_code, headers, body = api_response_frame(p.stdout)
-        if p.returncode:
+        # A successful CLI exit cannot override an explicit non-success
+        # HTTP frame. Only a framed 404 may satisfy a missing-object read;
+        # an unframed CLI message is not proof of absence.
+        framed_failure = frame_code != "UNKNOWN" and not re.fullmatch(r"2[0-9]{2}", frame_code)
+        if p.returncode or framed_failure:
             code, _ = pages.command_failure(p.stderr)
             if frame_code != "UNKNOWN":
                 code = frame_code
-            if missing and method == "GET" and code == "404":
+            if missing and method == "GET" and frame_code == "404" and p.returncode:
                 return None
-            api_denial_receipt(method, path, code, p.stderr, headers, body)
+            api_denial_receipt(method, path, code, p.stderr, headers, body,
+                               status_source="RESPONSE_FRAME" if frame_code != "UNKNOWN" else "CLI_REPORTED")
             if re.fullmatch(r"2[0-9]{2}", code):
                 raise ValueError("API_CLI_HTTP_2XX_NONZERO")
             if re.fullmatch(r"3[0-9]{2}", code):
-                raise ValueError("API_CLI_HTTP_REDIRECT_NONZERO")
+                if p.returncode:
+                    raise ValueError("API_CLI_HTTP_REDIRECT_NONZERO")
+                raise ValueError("API_HTTP_" + code)
             if code == "415" and job_log:
                 # A fixed category is safe even in private-ticket output.
                 # Do not retry, switch transport, or expose raw response data.
@@ -683,7 +694,7 @@ class API:
             finally:
                 e.close()
             api_denial_receipt("POST", "repos/" + repo + "/releases/" + str(rid) + "/assets",
-                               str(e.code), b"", headers, body)
+                               str(e.code), b"", headers, body, status_source="HTTP_RESPONSE")
             raise ValueError("UPLOAD_HTTP_" + str(e.code)) from None
 
 
