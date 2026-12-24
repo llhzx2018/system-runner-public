@@ -329,6 +329,9 @@ def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],
         if proc.returncode == 0:
             if junit is not None and (not report or report.get("status") != "REPORT_OBSERVED" or report.get("failed", 0)):
                 reason = "REPORT_INCONSISTENT_OR_MISSING"
+            elif junit is not None and report["cases"] == report["skipped"]:
+                # A successful command with no executed test case is not proof.
+                reason = "REPORT_ALL_SKIPPED"
             else:
                 reason = "EXIT_ZERO"
         elif report and report.get("failed", 0):
