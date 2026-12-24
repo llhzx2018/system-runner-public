@@ -601,6 +601,60 @@ class ApiDenialDiagnosticsTests(unittest.TestCase):
                                            missing=True))
             self.assertFalse(printer.called)
 
+    def test_response_status_cannot_be_overridden_by_cli_success(self):
+        path = "repos/llhzx2018/app-start-new/releases/123"
+        for code in (301, 401, 403, 404, 429, 500):
+            for binary in (False, True):
+                frame = ("HTTP/2 " + str(code) + " Response\r\n\r\n").encode() + b'{"private":"not-a-success"}'
+                completed = p.subprocess.CompletedProcess([], 0, frame, b"")
+                with self.subTest(code=code, binary=binary), \
+                     patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-only"}), \
+                     patch.object(p.subprocess, "run", return_value=completed) as invoke, \
+                     patch("builtins.print") as printer, \
+                     self.assertRaisesRegex(ValueError, "^API_HTTP_" + str(code) + "$"):
+                    p.ReadOnly().call(path, binary=binary, missing=True)
+                self.assertEqual(invoke.call_count, 1)
+                self.assertIn("HTTP_SOURCE=RESPONSE_FRAME", str(printer.call_args_list))
+                self.assertNotIn("not-a-success", str(printer.call_args_list))
+                self.assertNotIn("/123", str(printer.call_args_list))
+
+    def test_unframed_cli_404_is_not_missing_object_proof(self):
+        completed = p.subprocess.CompletedProcess([], 1, b"", b"gh: HTTP 404")
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-only"}), \
+             patch.object(p.subprocess, "run", return_value=completed) as invoke, \
+             patch("builtins.print") as printer, \
+             self.assertRaisesRegex(ValueError, "^API_HTTP_404$"):
+            p.ReadOnly().call("repos/llhzx2018/app-start-new/git/ref/tags/synthetic",
+                              missing=True)
+        self.assertEqual(invoke.call_count, 1)
+        self.assertIn("HTTP_SOURCE=CLI_REPORTED", str(printer.call_args_list))
+
+    def test_denial_reason_matches_response_status_and_readonly_never_mutates(self):
+        frame = b'HTTP/2 403 Forbidden\r\n\r\n{"message":"Forbidden"}'
+        completed = p.subprocess.CompletedProcess([], 1, frame,
+            b"gh: Bad credentials (HTTP 401)\nHTTP 401: Bad credentials")
+        with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-only"}), \
+             patch.object(p.subprocess, "run", return_value=completed) as invoke, \
+             patch("builtins.print") as printer:
+            reader = p.ReadOnly()
+            for method in ("POST", "PATCH", "PUT", "DELETE"):
+                with self.assertRaisesRegex(ValueError, "READ_ONLY_OPERATION"):
+                    reader.call("repos/llhzx2018/app-start-new/releases/123", method=method)
+            with self.assertRaisesRegex(ValueError, "READ_ONLY_OPERATION"):
+                reader.call("repos/llhzx2018/app-start-new/releases/123", data={})
+            with self.assertRaisesRegex(ValueError, "READ_ONLY_OPERATION"):
+                reader.upload("synthetic", 123, "synthetic", b"")
+            self.assertFalse(invoke.called)
+            with self.assertRaisesRegex(ValueError, "^PUBLISHER_DRAFT_DIRECT_API_HTTP_403$"):
+                p.publisher_operation("DRAFT_DIRECT", reader.call,
+                                      "repos/llhzx2018/app-start-new/releases/123")
+            self.assertEqual(invoke.call_count, 1)
+            self.assertIn("HTTP_SOURCE=RESPONSE_FRAME", str(printer.call_args_list))
+            self.assertIn("REASON=UNCLASSIFIED", str(printer.call_args_list))
+            self.assertNotIn("INVALID_CREDENTIAL", str(printer.call_args_list))
+        self.assertEqual(p.api_denial_reason(b"HTTP 403: Resource not accessible by integration",
+                                             status="403"), "INTEGRATION_PERMISSION_DENIED")
+
     def test_endpoint_diagnostic_never_prints_request_queries_or_private_paths(self):
         self.assertEqual(p.api_denial_endpoint(
             "repos/llhzx2018/app-cloud/releases?token=private-value"),
