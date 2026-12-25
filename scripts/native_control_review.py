@@ -93,6 +93,7 @@ APP101_PROFILES = {
     423: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     424: {APP101_FLOW: "modified"},
     425: {APP101_FLOW: "modified"},
+    426: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -151,6 +152,16 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
+    if pr==426:
+        need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
+        pattern=r'(need\(rev\(root,main\+":tests/app101-mobile-theme-browser\.py"\)=="\s*)[0-9a-f]{40}("\s*,\s*"MOBILE_TEST_IDENTITY"\))'
+        def normalized(step):
+            need(isinstance(step.get("run"),str) and len(re.findall(pattern,step["run"]))==1,"CONTROL_MOBILE_HELPER_PIN")
+            return re.sub(pattern,lambda m:m[1]+"PIN"+m[2],step["run"])
+        need(normalized(steps[4])==normalized(next_steps[4]),"CONTROL_MOBILE_HELPER_PIN")
+        next_steps[4]["run"]=steps[4]["run"]
+        need(expected==candidate,"CONTROL_PRESERVE_EXISTING")
+        return before,after
     if pr in (424,425):
         need(len(steps)==len(next_steps)==6 and
              steps[3]["name"]=="Read exact issued APP103 dependency with existing private read capability" and
@@ -195,7 +206,7 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    count = (3,3) if meta["pr"] in (424,425) else (2,3 if meta["pr"]==423 else 2)
+    count = (3,3) if meta["pr"] in (424,425,426) else (2,3 if meta["pr"]==423 else 2)
     need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
     if meta["pr"]==424:
         # Only fixed stage labels, stdlib error types and the error handler
@@ -275,13 +286,38 @@ def app101_review(root, gov, env, meta, git_bytes):
              a.handlers[0].name==b.handlers[0].name,"CONTROL_NATIVE_READ_SCOPE")
         # The independently authenticated private review binds the exact
         # transport, bounded single storage redirect and error handling.
-    if meta["pr"] in (423,424,425):
+    if meta["pr"]==426:
+        # Bind the one changed helper pin to the exact reviewed private blob.
+        # Preserve all other workflow bytes and all other test functions.
+        old_helper=git_bytes(root,"show",base+":"+APP101_MOBILE)
+        old_blob=hashlib.sha1(b"blob "+str(len(old_helper)).encode()+b"\0"+old_helper).hexdigest().encode()
+        need(old_flow.count(old_blob)==1 and
+             checked(APP101_FLOW)==old_flow.replace(old_blob,blobs[APP101_MOBILE].encode()),
+             "CONTROL_MOBILE_HELPER_PIN")
+        old=ast.parse(old_helper); new=ast.parse(checked(APP101_MOBILE))
+        def provider(tree):
+            nodes=[x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=="run_provider"]
+            need(len(nodes)==1,"CONTROL_PROVIDER_FIXTURE")
+            return nodes[0]
+        def dump(nodes): return [ast.dump(x) for x in nodes]
+        a,b=provider(old),provider(new)
+        need(dump([x for x in old.body if x is not a])==dump([x for x in new.body if x is not b]) and
+             ast.dump(a.args)==ast.dump(b.args),"CONTROL_PROVIDER_FIXTURE")
+        def code_index(fn):
+            rows=[i for i,x in enumerate(fn.body) if isinstance(x,ast.Assign) and
+                  len(x.targets)==1 and isinstance(x.targets[0],ast.Name) and x.targets[0].id=="code"]
+            need(bool(rows),"CONTROL_PROVIDER_FIXTURE")
+            return rows[0]
+        i,j=code_index(a),code_index(b)
+        need(dump(a.body[:i])==dump(b.body[:j]) and
+             dump(a.body[i+3:])==dump(b.body[j+6:]),"CONTROL_PROVIDER_FIXTURE")
+    if meta["pr"] in (423,424,425,426):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
         # issued asset; never put that private content in Public evidence.
         imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
-        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"]==425 else set())
+        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426) else set())
         need(len(imports)==1 and {n.name for n in imports[0].names}==names,"CONTROL_RUNTIME_INPUTS")
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
         def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""
