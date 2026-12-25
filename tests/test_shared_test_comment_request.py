@@ -276,6 +276,17 @@ class TestOwnerCommentGateway(unittest.TestCase):
             for pr in (424,425):
                 with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),pr)
 
+        # A Provider fixture successor may update only the pinned helper.
+        prior["jobs"]["native"]["steps"][4]["run"]='need(rev(root,main+":tests/app101-mobile-theme-browser.py")=="'+"a"*40+'","MOBILE_TEST_IDENTITY")'
+        good=copy.deepcopy(prior)
+        good["jobs"]["native"]["steps"][4]["run"]=prior["jobs"]["native"]["steps"][4]["run"].replace("a"*40,"b"*40)
+        app101_surface(dump(prior),dump(good),426)
+        for index in (0,3,5):
+            bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][index]["run"]="changed"
+            with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),426)
+        bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="\nchanged"
+        with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),426)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch
