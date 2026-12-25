@@ -95,6 +95,7 @@ APP101_PROFILES = {
     425: {APP101_FLOW: "modified"},
     426: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     427: {APP101_FLOW: "modified"},
+    428: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -153,6 +154,22 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
+    if pr==428:
+        need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
+        old_run,new_run=steps[4]["run"],next_steps[4]["run"]
+        replacements=(
+            ("9745bdcc99a3b6e46098386cbf7d574569f58e0c","254c4bc4f8eac3dc3b18f6a2cd9bbb46d9dac9f8"),
+            ('for tool in ("player","checker","embed") for width in (390,768,1440)]',
+             'for tool in (("embed",) if mode=="provider-live" else ("player","checker","embed")) for width in (390,768,1440)]'),
+            ("331<=sites[-1]<=379","368<=sites[-1]<=426"),
+        )
+        for old_text,new_text in replacements:
+            need(old_run.count(old_text)==1,"CONTROL_EMBED_FIXTURE_SCOPE")
+            old_run=old_run.replace(old_text,new_text)
+        need(old_run==new_run,"CONTROL_EMBED_FIXTURE_SCOPE")
+        next_steps[4]["run"]=steps[4]["run"]
+        need(expected==candidate,"CONTROL_PRESERVE_EXISTING")
+        return before,after
     if pr==427:
         need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
         old_run,new_run=steps[4]["run"],next_steps[4]["run"]
@@ -222,7 +239,7 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    count = (3,3) if meta["pr"] in (424,425,426,427) else (2,3 if meta["pr"]==423 else 2)
+    count = (3,3) if meta["pr"] in (424,425,426,427,428) else (2,3 if meta["pr"]==423 else 2)
     need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
     if meta["pr"]==424:
         # Only fixed stage labels, stdlib error types and the error handler
@@ -338,13 +355,33 @@ def app101_review(root, gov, env, meta, git_bytes):
              "CONTROL_BROWSER_RECEIPT_IDENTITY")
         need(ast.dump(old_trees[0])==ast.dump(new_trees[0]) and
              ast.dump(old_trees[1])==ast.dump(new_trees[1]),"CONTROL_PRESERVE_EXISTING")
-    if meta["pr"] in (423,424,425,426,427):
+    if meta["pr"]==428:
+        # Bind only the reviewed helper and workflow, keep admission and
+        # original asset transport byte-equivalent. Parse the helper only.
+        need((base,meta["head"],meta["tree"],blobs[APP101_FLOW],blobs[APP101_MOBILE])==
+             ("458e7cd84a91915053cd70566ba869038ffb4ab9",
+              "911583d0b2de5b77299c2d064958ee56eeb41ada",
+              "c33c5549bc619fc41c37995bde93e12106197d51",
+              "3814b5674ddb1adc53294148c0da75ec5acc08bb",
+              "254c4bc4f8eac3dc3b18f6a2cd9bbb46d9dac9f8"),
+             "CONTROL_EMBED_FIXTURE_IDENTITY")
+        need(ast.dump(old_trees[0])==ast.dump(new_trees[0]) and
+             ast.dump(old_trees[1])==ast.dump(new_trees[1]),"CONTROL_PRESERVE_EXISTING")
+        old_helper=ast.parse(git_bytes(root,"show",base+":"+APP101_MOBILE))
+        new_helper=ast.parse(checked(APP101_MOBILE))
+        changed={"provider_page","provider_capture","provider_request_allowed","provider_browser","run_provider"}
+        extra={"provider_embed_request"}
+        old_funcs={f.name:ast.dump(f) for f in old_helper.body if isinstance(f,ast.FunctionDef)}
+        new_funcs={f.name:ast.dump(f) for f in new_helper.body if isinstance(f,ast.FunctionDef)}
+        need(set(new_funcs)==set(old_funcs)|extra and all(old_funcs[k]==new_funcs[k] for k in old_funcs if k not in changed),
+             "CONTROL_EMBED_FIXTURE_SCOPE")
+    if meta["pr"] in (423,424,425,426,427,428):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
         # issued asset; never put that private content in Public evidence.
         imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
-        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426,427) else set())
+        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426,427,428) else set())
         need(len(imports)==1 and {n.name for n in imports[0].names}==names,"CONTROL_RUNTIME_INPUTS")
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
         def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""
