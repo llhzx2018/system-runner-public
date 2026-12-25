@@ -301,6 +301,17 @@ class TestOwnerCommentGateway(unittest.TestCase):
         bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="changed\n"
         with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),427)
 
+        # The exact Embed fixture successor keeps all nonfixture controls.
+        prior["jobs"]["native"]["steps"][4]["run"]='9745bdcc99a3b6e46098386cbf7d574569f58e0c\nfor tool in ("player","checker","embed") for width in (390,768,1440)]\n331<=sites[-1]<=379\n'
+        good=copy.deepcopy(prior)
+        good["jobs"]["native"]["steps"][4]["run"]=prior["jobs"]["native"]["steps"][4]["run"].replace("9745bdcc99a3b6e46098386cbf7d574569f58e0c","254c4bc4f8eac3dc3b18f6a2cd9bbb46d9dac9f8").replace('for tool in ("player","checker","embed") for width in (390,768,1440)]','for tool in (("embed",) if mode=="provider-live" else ("player","checker","embed")) for width in (390,768,1440)]').replace("331<=sites[-1]<=379","368<=sites[-1]<=426")
+        app101_surface(dump(prior),dump(good),428)
+        for index in (0,3,5):
+            bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][index]["run"]="changed"
+            with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),428)
+        bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="changed\n"
+        with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),428)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch
