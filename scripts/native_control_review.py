@@ -83,12 +83,14 @@ APP101_FLOW = ".github/workflows/s01-static-modernization-contract.yml"
 APP101_SEO = "tests/app101-seo-output.py"
 APP101_SEO_TEST = "tests/test_seo_output.py"
 APP101_SEARCH = "tests/app101-static-search-capture.py"
+APP101_MOBILE = "tests/app101-mobile-theme-browser.py"
 # Only the exact owning control PRs authorized for this maintenance. A new
 # successor HEAD needs fresh live-base and authenticated private review evidence.
 APP101_PROFILES = {
     420: {APP101_FLOW: "modified", APP101_SEO: "modified", APP101_SEO_TEST: "modified"},
     421: {APP101_FLOW: "modified", APP101_SEARCH: "added"},
     422: {APP101_FLOW: "modified", APP101_SEARCH: "modified"},
+    423: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -147,11 +149,20 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
+    if pr == 423:
+        need(len(next_steps)==6,"CONTROL_PHASES")
+        reader=next_steps.pop(3)
+        need(set(reader)=={"name","if","env","working-directory","shell","run"} and
+             reader["name"]=="Read exact issued APP103 dependency with existing private read capability" and
+             reader["if"]=="steps.admit.outputs.profile == 'app101-mobile-theme-browser'" and
+             reader["env"]=={"GH_TOKEN":"$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}"} and
+             reader["working-directory"]=="vf-app101-native-"+"$"+"{{ github.run_id }}" and
+             reader["shell"]=="bash" and isinstance(reader["run"],str),"CONTROL_RUNTIME_INPUTS")
     need(len(steps) == len(next_steps) == 5 and steps[0].get("id") == "admit" and
          steps[0].get("env") == {"GH_TOKEN": "$"+"{{ github.token }}"} and
          steps[-1].get("if") == "always() && steps.admit.outputs.admitted == 'yes'" and
          "APP101_NATIVE_CLEANUP=PASS" in steps[-1]["run"], "CONTROL_PHASES")
-    for index in ((0,3) if pr in (421,422) else (3,)):
+    for index in ((0,3) if pr in (421,422,423) else (3,)):
         need(isinstance(next_steps[index].get("run"), str) and
              next_steps[index].get("shell") == "bash", "CONTROL_PHASES")
         next_steps[index]["run"] = steps[index]["run"]
@@ -175,7 +186,25 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    need(len(old_trees) == len(new_trees) == 2, "CONTROL_PYTHON_COVERAGE")
+    need(len(old_trees)==2 and len(new_trees)==(3 if meta["pr"]==423 else 2),"CONTROL_PYTHON_COVERAGE")
+    if meta["pr"]==423:
+        tree=new_trees[1]
+        # Only the fixed reviewed public ReadOnly transport may read the
+        # dependency. The private review binds every actual byte and exact
+        # issued asset; never put that private content in Public evidence.
+        imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
+        need(len(imports)==1 and {n.name for n in imports[0].names}=={"ReadOnly","get"},"CONTROL_RUNTIME_INPUTS")
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
+        def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""
+        def shape(n):
+            return (len(n.args),literal(n.args[2]) if len(n.args)==3 else "",
+                    [(k.arg,k.value.value if isinstance(k.value,ast.Constant) else None) for k in n.keywords])
+        shapes=[shape(n) for n in calls]
+        need(len(shapes)==3 and (2,"",[]) in shapes and
+             sum(n==3 and re.fullmatch(r"/releases/[1-9][0-9]*",p) is not None and not kw for n,p,kw in shapes)==1 and
+             sum(n==3 and re.fullmatch(r"/releases/assets/[1-9][0-9]*",p) is not None and kw==[("binary",True)] for n,p,kw in shapes)==1,
+             "CONTROL_READ_ONLY")
+        need(not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr in {"upload","call"} for n in ast.walk(tree)),"CONTROL_READ_ONLY")
     def lock(trees):
         found = [ast.dump(f) for tree in trees for f in tree.body
                  if isinstance(f, ast.FunctionDef) and f.name == "heavy_lock"]

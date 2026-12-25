@@ -239,19 +239,21 @@ class TestOwnerCommentGateway(unittest.TestCase):
         old={"on":{"issue_comment":{"types":["created"]}},"permissions":{"contents":"read"},
              "jobs":{"native":job,"static-source-contract":{"steps":[{"run":"true"}]}}}
         dump=lambda x:yaml.safe_dump(x).encode()
-        for pr in (420,421,422):
+        for pr in (420,421,422,423):
             good=copy.deepcopy(old);native=good["jobs"]["native"]
             native["steps"][3]["run"]="reviewed product"
             if pr==421:
                 native["if"]=owner[:-1]+" || (github.event.issue.number == 378 && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser')))"
                 native["steps"][0]["run"]="reviewed admission"
-            elif pr==422:
+            elif pr in (422,423):
                 native["steps"][0]["run"]="reviewed integrated source identity"
+            if pr==423:
+                native["steps"].insert(3,{"name":"Read exact issued APP103 dependency with existing private read capability","if":"steps.admit.outputs.profile == 'app101-mobile-theme-browser'","env":{"GH_TOKEN":"$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}"},"working-directory":"vf-app101-native-"+"$"+"{{ github.run_id }}","shell":"bash","run":"reviewed read-only dependency"})
             app101_surface(dump(old),dump(good),pr)
             for mutation in (
                 lambda x:x["jobs"]["native"].update({"if":x["jobs"]["native"]["if"].replace("OWNER && ","")}),
                 lambda x:x["jobs"]["native"]["steps"][1].update({"uses":"arbitrary"}),
-                lambda x:x["jobs"]["native"]["steps"][4].update({"run":"no cleanup"}),
+                lambda x:x["jobs"]["native"]["steps"][-1].update({"run":"no cleanup"}),
                 lambda x:x["jobs"]["native"]["steps"][3].update({"env":{"TOKEN":"unexpected"}}),
                 lambda x:x["jobs"]["static-source-contract"]["steps"][0].update({"run":"changed"}),
                 lambda x:x["permissions"].update({"contents":"write"})):
