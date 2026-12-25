@@ -58,8 +58,16 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(api("GET", app102), {"status":"ahead"})
         self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+app102)
         self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
+        app101 = path.replace("app-cloud", "app-wp-theme")
+        self.assertEqual(api("GET", app101), {"status":"ahead"})
+        self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+app101)
+        self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
         api.opener.reset_mock()
         for method, candidate, payload in (
+            ("POST", app101, None), ("GET", app101, {}),
+            ("GET", app101.replace("...", "/../"), None),
+            ("GET", app101.replace("app-wp-theme", "vf-tools-theme"), None),
+            ("GET", app101.replace("?per_page=1", "?per_page=100"), None),
             ("POST", app102, None), ("GET", app102, {}),
             ("GET", app102.replace("...", "/../"), None),
             ("GET", app102.replace("app-wp-ops", "vf-tools-ops"), None),

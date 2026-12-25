@@ -189,6 +189,73 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
                 metadata(Mock(side_effect=[files[:1],[review]]),APP102_REPO,source,tree)
 
+    def test_app101_native_control_review_scope(self):
+        from native_control_review import APP101_REPO, APP101_PROFILES, app101_review_marker, metadata
+        from unittest.mock import Mock, patch
+        base, source, tree = ("a"*40, "b"*40, "c"*40)
+        job = request()
+        job.update(project="APP101", test_id="native-control-review", kind="lint", timeout_seconds=600)
+        job["source"].update(repo="llhzx2018/"+APP101_REPO, sha=source, tree_sha=tree)
+        e = event(job)
+        e["sender"] = {"id":211045687}
+        e["comment"].update(author_association="OWNER",created_at="fixture",updated_at="fixture")
+        e["comment"]["user"]["id"] = 211045687
+        self.assertEqual(admit(e)["repo"], APP101_REPO)
+        for change in ({"project":"S01"}, {"test_id":"git-integrity"}, {"kind":"build"},
+                       {"privacy":"PRIVATE_EVIDENCE"}, {"timeout_seconds":601}):
+            bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
+            with self.assertRaises(InvalidTask): admit(bad)
+        for pr, paths in APP101_PROFILES.items():
+            blobs={p:format(i+10,"040x") for i,p in enumerate(sorted(paths))}
+            meta=dict(base=base,head=source,tree=tree,paths=sorted(paths),pr=pr)
+            files=[dict(filename=p,status=status,sha=blobs[p]) for p,status in paths.items()]
+            marker=app101_review_marker(meta,blobs)
+            review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login=OWNER),
+                        author_association="OWNER",submitted_at="fixture",body=marker)
+            with patch("native_control_review.control_metadata",return_value=meta):
+                self.assertEqual(metadata(Mock(side_effect=[files,[review]]),APP101_REPO,source,tree)
+                                 ["reviewed_blobs"],blobs)
+                for bad in ([],[review,review],[dict(review,commit_id=base)],
+                            [dict(review,body=marker.replace(tree,base))],
+                            [dict(review,state="APPROVED")]):
+                    with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                        metadata(Mock(side_effect=[files,bad]),APP101_REPO,source,tree)
+                with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+                    metadata(Mock(side_effect=[files[:1],[review]]),APP101_REPO,source,tree)
+            with patch("native_control_review.control_metadata",return_value=dict(meta,pr=999)):
+                with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+                    metadata(Mock(),APP101_REPO,source,tree)
+
+    def test_app101_native_surface_preserves_read_only_gates(self):
+        import yaml
+        from native_control_review import app101_surface
+        owner = "OWNER && (OLD || (github.event.issue.number == 385 && endsWith(github.event.comment.body, ' TEST=app101-mobile-theme-browser')))"
+        job = {"if": owner, "runs-on":["vf-s01-c01"], "timeout-minutes":90,
+               "permissions":{"contents":"read","pull-requests":"read"},
+               "steps":[{"id":"admit","env":{"GH_TOKEN":"$"+"{{ github.token }}"},"shell":"bash","run":"true"},
+                        {"uses":"actions/checkout@fixture"},{"uses":"actions/checkout@fixture"},
+                        {"shell":"bash","run":"true"},
+                        {"if":"always() && steps.admit.outputs.admitted == 'yes'","shell":"bash","run":"echo APP101_NATIVE_CLEANUP=PASS"}]}
+        old={"on":{"issue_comment":{"types":["created"]}},"permissions":{"contents":"read"},
+             "jobs":{"native":job,"static-source-contract":{"steps":[{"run":"true"}]}}}
+        dump=lambda x:yaml.safe_dump(x).encode()
+        for pr in (420,421):
+            good=copy.deepcopy(old);native=good["jobs"]["native"]
+            native["steps"][3]["run"]="reviewed product"
+            if pr==421:
+                native["if"]=owner[:-1]+" || (github.event.issue.number == 378 && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser')))"
+                native["steps"][0]["run"]="reviewed admission"
+            app101_surface(dump(old),dump(good),pr)
+            for mutation in (
+                lambda x:x["jobs"]["native"].update({"if":x["jobs"]["native"]["if"].replace("OWNER && ","")}),
+                lambda x:x["jobs"]["native"]["steps"][1].update({"uses":"arbitrary"}),
+                lambda x:x["jobs"]["native"]["steps"][4].update({"run":"no cleanup"}),
+                lambda x:x["jobs"]["native"]["steps"][3].update({"env":{"TOKEN":"unexpected"}}),
+                lambda x:x["jobs"]["static-source-contract"]["steps"][0].update({"run":"changed"}),
+                lambda x:x["permissions"].update({"contents":"write"})):
+                bad=copy.deepcopy(good);mutation(bad)
+                with self.assertRaises(ValueError): app101_surface(dump(old),dump(bad),pr)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch

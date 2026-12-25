@@ -38,6 +38,7 @@ PROJECT_REPOS = {
     "DEV03": {"dev-wordpress"},
     "WEB01": {"site-web"},
     "APP102": {"app-wp-ops"},
+    "APP101": {"app-wp-theme"},
 }
 
 
