@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from p04_control_review import metadata as control_metadata, need, GOV, OID, OWNER
 
-# These two reviewed control candidates are the only initial admitted scopes.
+# Existing reviewed control scopes. APP102 binds two private reviewed blobs.
 PROFILES = {
     "dev-wordpress": (1486357369, ".github/workflows/asset-checks.yml", "native", "vf-d03", "dev03-native-ui", 10,
         "1aa18be7e135f81b786544d83f9a3c16165b4ff2", "b5bf4b3d208e14b541b9b7c90166c444fc7b0db4",
@@ -44,7 +44,44 @@ def reviewed_blob(api, meta, path):
     return blob
 
 
+APP102_REPO = "app-wp-ops"
+APP102_ID = 1332776051
+APP102_FLOW = ".github/workflows/app102-native-acceptance.yml"
+APP102_TEST = "tests/unit/test_s01_static_modernization.py"
+APP102_PATHS = {APP102_FLOW, APP102_TEST}
+
+
+def app102_reviewed_blobs(api, meta):
+    # Private Owner source review, not a candidate-supplied approval or PASS.
+    root = "/repos/llhzx2018/" + APP102_REPO + "/pulls/" + str(meta["pr"])
+    files = api("GET", root + "/files?per_page=100")
+    need(isinstance(files, list) and len(files) == 2 and
+         {f.get("filename") for f in files} == APP102_PATHS and
+         all(f.get("status") == "modified" and
+             re.fullmatch(r"[0-9a-f]{40}", f.get("sha") or "") for f in files),
+         "CONTROL_DIFF")
+    blobs = {f["filename"]: f["sha"] for f in files}
+    marker = ("VF-APP102-CONTROL-SOURCE-REVIEW-V1 BASE=" + meta["base"] +
+              " SOURCE=" + meta["head"] + " TREE=" + meta["tree"] +
+              " WORKFLOW=" + blobs[APP102_FLOW] + " TEST=" + blobs[APP102_TEST])
+    reviews = api("GET", root + "/reviews?per_page=100")
+    need(isinstance(reviews, list) and len(reviews) < 100, "CONTROL_REVIEW_INVENTORY")
+    matches = [r for r in reviews if r.get("state") == "COMMENTED" and
+               r.get("commit_id") == meta["head"] and
+               r.get("user", {}).get("id") == OID and
+               r.get("user", {}).get("login") == OWNER and
+               r.get("author_association") == "OWNER" and r.get("submitted_at") and
+               isinstance(r.get("body"), str) and r["body"].splitlines()[:1] == [marker]]
+    need(len(matches) == 1, "CONTROL_SOURCE_REVIEW")
+    return blobs
+
+
 def metadata(api, repo, source, tree):
+    if repo == APP102_REPO:
+        meta = control_metadata(api, source, tree,
+                                profile=("llhzx2018/" + repo, APP102_ID, APP102_PATHS))
+        need(set(meta["paths"]) == APP102_PATHS, "CONTROL_DIFF")
+        return dict(meta, repo=repo, reviewed_blobs=app102_reviewed_blobs(api, meta))
     need(repo in PROFILES, "CONTROL_PROFILE")
     rid, path, _, _, _, pr, frozen, exact_tree, _ = PROFILES[repo]
     historical=(source,tree)==(frozen,exact_tree)
@@ -203,9 +240,132 @@ def check_workflow(old, new, repo, root, env, *, reviewed=None):
     except (SyntaxError, yaml.YAMLError) as exc:
         raise ValueError("CONTROL_SYNTAX") from None
 
+def app102_surface(old, new):
+    """Preserve the actual parsed YAML surface, including shared aliases."""
+    import copy
+    import yaml
+    before, after = yaml.safe_load(old), yaml.safe_load(new)
+    need(set(before["jobs"]) == set(after["jobs"]) == {"native", "retain"} and
+         before["jobs"]["retain"] == after["jobs"]["retain"], "CONTROL_PRESERVE_EXISTING")
+    need(before["permissions"] == after["permissions"] ==
+         {"contents": "read", "pull-requests": "read"} and
+         before.get(True, before.get("on")) == after.get(True, after.get("on")) ==
+         {"issue_comment": {"types": ["created"]}}, "CONTROL_READ_ONLY")
+    expected, candidate = copy.deepcopy(before), copy.deepcopy(after)
+    prior, current = expected["jobs"]["native"], candidate["jobs"]["native"]
+    need(prior["runs-on"] == current["runs-on"] == ["vf-s01-c02"] and
+         prior["timeout-minutes"] == current["timeout-minutes"] == 90 and
+         not current.get("permissions") and not current.get("environment"), "CONTROL_RUNNER")
+    # Only append the maintenance test choice; all prior owner/ref guards survive.
+    suffix = "endsWith(github.event.comment.body, ' TEST=app102-issued-channel'))"
+    extension = suffix[:-1] + " ||\n endsWith(github.event.comment.body, ' TEST=app102-maintenance-review'))"
+    normalize = lambda x: " ".join(x.split())
+    need(prior["if"].count(suffix) == 1 and
+         normalize(current["if"]) == normalize(prior["if"].replace(suffix, extension)),
+         "CONTROL_OWNER_GATE")
+    current["if"] = prior["if"]
+    old_steps, new_steps = prior["steps"], current["steps"]
+    need(len(old_steps) == len(new_steps) == 10, "CONTROL_PHASES")
+    for index in (4, 5, 6):
+        need("if" not in old_steps[index] and new_steps[index].pop("if", None) ==
+             "steps.admit.outputs.mode != 'maintenance'", "CONTROL_PHASES")
+    for index in (0, 8):
+        need(isinstance(new_steps[index].get("run"), str) and
+             new_steps[index].get("shell") == "bash", "CONTROL_PHASES")
+        new_steps[index]["run"] = old_steps[index]["run"]
+    need(expected == candidate, "CONTROL_PRESERVE_EXISTING")
+    return before, after
+
+
+def app102_review(root, gov, env, meta, git_bytes):
+    import time
+    import shutil
+    from shared_test_execution import run_trusted_phase
+
+    blobs = meta.get("reviewed_blobs")
+    need(isinstance(blobs, dict) and set(blobs) == APP102_PATHS, "CONTROL_SOURCE_REVIEW")
+    def checked(path):
+        raw = (root / path).read_bytes()
+        need(hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+             == blobs[path], "CONTROL_FROZEN_BLOB")
+        return raw
+    base = meta["base"]
+    old_flow = git_bytes(root, "show", base + ":" + APP102_FLOW)
+    new_flow = checked(APP102_FLOW)
+    before, after = app102_surface(old_flow, new_flow)
+    # Parse only: neither candidate workflow nor added control test runs here.
+    old_trees = syntax_blocks(before["jobs"]["native"], root, env)
+    new_trees = syntax_blocks(after["jobs"]["native"], root, env)
+    need(len(old_trees) == len(new_trees) >= 2, "CONTROL_PYTHON_COVERAGE")
+    def lock(trees):
+        found = [ast.dump(f) for tree in trees for f in tree.body
+                 if isinstance(f, ast.FunctionDef) and f.name == "heavy_lock"]
+        need(len(found) == 1, "CONTROL_LOCK_FUNCTIONS")
+        return found[0]
+    need(lock(old_trees) == lock(new_trees), "CONTROL_LOCK_BOUNDARY")
+    old_test = git_bytes(root, "show", base + ":" + APP102_TEST)
+    new_test = checked(APP102_TEST)
+    # Only a new test class is permitted; the previously reviewed addition is
+    # covered by independent existing evidence, not repeated here.
+    old_ast, new_ast = ast.parse(old_test), ast.parse(new_test)
+    added = [x for x in new_ast.body if isinstance(x, ast.ClassDef) and
+             x.name == "NativeMaintenanceAdmissionTests"]
+    need(len(added) == 1, "CONTROL_APP102_TEST_SCOPE")
+    new_ast.body.remove(added[0])
+    need(ast.dump(old_ast) == ast.dump(new_ast), "CONTROL_APP102_TEST_SCOPE")
+    print("APP102_CONTROL_SURFACE=PASS", flush=True)
+    # Exact Git diff already excludes all executable application code, build
+    # scripts, lockfile, architecture checkers and GOV authority. Use only
+    # fixed owning commands, with scrubbed environment and no raw output.
+    node, npm = shutil.which("node"), shutil.which("npm")
+    need(bool(node and npm), "CONTROL_APP102_NODE")
+    env = dict(env, PATH=str(Path(node).parent) + ":" + str(Path(npm).parent) + ":" + env["PATH"],
+               PYTHONDONTWRITEBYTECODE="1", CI="true",
+               npm_config_cache=env["HOME"] + "/npm",
+               npm_config_registry="https://registry.npmjs.org/",
+               npm_config_fetch_retries="1")
+    # Execute only the existing static test class: the new class is not imported
+    # into a process which has credentials, and its assertions are not repeated.
+    fixture = ("import sys,unittest;sys.path.insert(0,'tests/unit');"
+               "s=unittest.defaultTestLoader.loadTestsFromName("
+               "'test_s01_static_modernization.StaticFirstContractTests');"
+               "sys.exit(not unittest.TextTestRunner().run(s).wasSuccessful())")
+    phases = [
+        ("gov-contract", ["python3", "-B", ".github/checks/check_gov_doc_ci.py",
+          "--project-root", ".", "--gov-root", str(gov), "--project-id", "S01-C02",
+          "--profile", "wordpress_static", "--workflow",
+          ".github/workflows/s01-static-modernization-contract.yml", "--require-git"], 90),
+        ("gov-architecture-fixtures", ["python3", "-B", "-m", "unittest", "discover",
+          "-s", str(gov / "governance/agent"), "-p", "test_code_architecture_lint.py", "-q"], 90),
+        ("actual-git-architecture", ["python3", "-B", ".github/checks/architecture_gate.py",
+          "--manifest", ".github/checks/code_architecture.json", "--gov-root", str(gov),
+          "--git-root", ".", "--base-sha", base, "--head-sha", meta["head"]], 90),
+        ("static-source", ["python3", "-B", "scripts/check_s01_static_modernization.py",
+          "--phase", "auto"], 90),
+        ("static-fixtures", ["python3", "-B", "-c", fixture], 90),
+        ("node-version", [node, "--version"], 15),
+        ("locked-dependencies", [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], 180),
+        ("typecheck", [npm, "run", "typecheck"], 90),
+        ("build", [npm, "run", "build"], 90),
+    ]
+    deadline = time.monotonic() + 600
+    for phase, argv, timeout in phases:
+        remaining = int(deadline - time.monotonic())
+        need(remaining > 0, "CONTROL_APP102_TIMEOUT")
+        result = run_trusted_phase(argv, cwd=root, env=env, phase="app102-" + phase,
+                                   timeout=min(timeout, remaining))
+        if not result.ok:
+            print("APP102_" + phase.upper().replace("-", "_") + "=FAIL", flush=True)
+            raise ValueError("CONTROL_APP102_PHASE")
+        if phase == "node-version":
+            need(re.fullmatch(rb"v22\.\d+\.\d+\s*", result.private_output), "CONTROL_APP102_NODE")
+        print("APP102_" + phase.upper().replace("-", "_") + "=PASS", flush=True)
+
+
 def review():
     meta=json.loads(review_file().read_text())
-    repo=meta["repo"]; _,path,*_=PROFILES[repo]
+    repo=meta["repo"]
+    path=APP102_FLOW if repo==APP102_REPO else PROFILES[repo][1]
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
     with tempfile.TemporaryDirectory(prefix="vf-native-control-") as d:
         env={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":d,"TMPDIR":d,"LANG":"C.UTF-8",
@@ -216,8 +376,9 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
-        need((meta["head"],meta["tree"])==PROFILES[repo][6:8] or
-             (repo=="site-web" and isinstance(reviewed,str) and re.fullmatch(r"[0-9a-f]{40}",reviewed)),
+        need((repo==APP102_REPO and set(meta.get("reviewed_blobs",{}))==APP102_PATHS) or
+             (repo!=APP102_REPO and ((meta["head"],meta["tree"])==PROFILES[repo][6:8] or
+             (repo=="site-web" and isinstance(reviewed,str) and re.fullmatch(r"[0-9a-f]{40}",reviewed)))),
              "CONTROL_FROZEN_IDENTITY")
         need(git(root,"rev-parse","HEAD")==meta["head"] and
              git(root,"rev-parse","HEAD^{tree}")==meta["tree"],"CONTROL_CHECKOUT_SOURCE")
@@ -230,10 +391,15 @@ def review():
              "CONTROL_CHECKOUT_GOV")
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
-        need(git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])=="M\t"+path,
+        delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
+        expected={"M\t"+p for p in APP102_PATHS} if repo==APP102_REPO else {"M\t"+path}
+        need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        check_workflow(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),repo,root,env,reviewed=reviewed)
+        if repo==APP102_REPO:
+            app102_review(root,gov,env,meta,git_bytes)
+        else:
+            check_workflow(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),repo,root,env,reviewed=reviewed)
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_WORKFLOW_AND_INLINE_SYNTAX=PASS")
         print("NATIVE_CONTROL_EXACT_SOURCE="+meta["head"]+";TREE="+meta["tree"]+";BASE="+meta["base"])
@@ -252,6 +418,7 @@ def failure_code(exc):
         "CONTROL_LOCK_BOUNDARY","CONTROL_LOCK_COVERAGE","CONTROL_SYNTAX",
         "CONTROL_CHECKOUT_SOURCE","CONTROL_CHECKOUT_BASE","CONTROL_CHECKOUT_ORIGIN",
         "CONTROL_CHECKOUT_GOV","CONTROL_DIRTY_CHECKOUT","CONTROL_EXACT_DIFF",
+        "CONTROL_APP102_TEST_SCOPE","CONTROL_APP102_NODE","CONTROL_APP102_TIMEOUT","CONTROL_APP102_PHASE",
         "CONTROL_REPO","CONTROL_MAIN","CONTROL_PR_LOOKUP","CONTROL_PR_UNIQUE","CONTROL_EXACT_PR",
         "CONTROL_ANCESTRY","CONTROL_BASE_TREE","CONTROL_ONLY_DIFF","CONTROL_PR_DIFF",
         "CONTROL_REGULAR_BLOB","CONTROL_GOV_REPO","CONTROL_GOV_MAIN","CONTROL_SOURCE",
