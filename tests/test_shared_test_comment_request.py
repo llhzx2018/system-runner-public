@@ -125,6 +125,37 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad=copy.deepcopy(good);mutate(bad)
             with self.assertRaises(ValueError):check_successor_surface(old,bad,name)
 
+    def test_app102_native_surface_keeps_retention_alias_and_owner_guards(self):
+        import yaml
+        from native_control_review import app102_surface
+        job = {"if": "OWNER && (endsWith(github.event.comment.body, ' TEST=app102-issued-channel'))",
+               "runs-on": ["vf-s01-c02"], "timeout-minutes": 90,
+               "steps": [{"shell":"bash","run":"true"} for _ in range(10)]}
+        old = {"on":{"issue_comment":{"types":["created"]}},
+               "permissions":{"contents":"read","pull-requests":"read"},
+               "jobs":{"native":job,"retain":{"steps":[job["steps"][5]]}}}
+        # Independent retention step shares the script, not the mutable mapping.
+        good = copy.deepcopy(old)
+        native = good["jobs"]["native"]
+        native["steps"][5] = copy.deepcopy(native["steps"][5])
+        native["if"] = native["if"][:-1] + " || endsWith(github.event.comment.body, ' TEST=app102-maintenance-review'))"
+        for index in (4,5,6):
+            native["steps"][index]["if"] = "steps.admit.outputs.mode != 'maintenance'"
+        native["steps"][0]["run"] = "reviewed admit"
+        native["steps"][8]["run"] = "reviewed product"
+        dump = lambda x: yaml.safe_dump(x).encode()
+        app102_surface(dump(old),dump(good))
+        for change in (
+            lambda x:x["jobs"]["retain"]["steps"][0].update(
+                {"if":"steps.admit.outputs.mode != 'maintenance'"}),
+            lambda x:x["jobs"]["native"].update({"if":x["jobs"]["native"]["if"].replace("OWNER && ","")}),
+            lambda x:x["jobs"]["native"]["steps"][4].update({"uses":"arbitrary"}),
+            lambda x:x["jobs"]["native"]["steps"][9].update({"run":"no cleanup"}),
+            lambda x:x["jobs"]["native"]["steps"][0].update({"env":{"TOKEN":"unexpected"}}),
+            lambda x:x["permissions"].update({"contents":"write"})):
+            bad=copy.deepcopy(good);change(bad)
+            with self.assertRaises(ValueError): app102_surface(dump(old),dump(bad))
+
     def test_app102_native_control_private_review_and_route(self):
         from native_control_review import APP102_REPO, APP102_PATHS, APP102_FLOW, APP102_TEST, metadata
         from unittest.mock import Mock, patch

@@ -324,11 +324,14 @@ def app102_review(root, gov, env, meta, git_bytes):
                npm_config_cache=env["HOME"] + "/npm",
                npm_config_registry="https://registry.npmjs.org/",
                npm_config_fetch_retries="1")
-    # Execute only the existing static test class: the new class is not imported
-    # into a process which has credentials, and its assertions are not repeated.
-    fixture = ("import sys,unittest;sys.path.insert(0,'tests/unit');"
-               "s=unittest.defaultTestLoader.loadTestsFromName("
-               "'test_s01_static_modernization.StaticFirstContractTests');"
+    # Execute the trusted base test bytes against the candidate tree. The
+    # added candidate test class is never imported or executed here.
+    fixture = ("import sys,unittest,subprocess;"
+               "p='tests/unit/test_s01_static_modernization.py';"
+               "raw=subprocess.check_output(['git','show',sys.argv[1]+':'+p],timeout=15);"
+               "ns={'__name__':'app102_base_fixture','__file__':p};"
+               "exec(compile(raw,p,'exec'),ns);"
+               "s=unittest.defaultTestLoader.loadTestsFromTestCase(ns['StaticFirstContractTests']);"
                "sys.exit(not unittest.TextTestRunner().run(s).wasSuccessful())")
     phases = [
         ("gov-contract", ["python3", "-B", ".github/checks/check_gov_doc_ci.py",
@@ -342,7 +345,7 @@ def app102_review(root, gov, env, meta, git_bytes):
           "--git-root", ".", "--base-sha", base, "--head-sha", meta["head"]], 90),
         ("static-source", ["python3", "-B", "scripts/check_s01_static_modernization.py",
           "--phase", "auto"], 90),
-        ("static-fixtures", ["python3", "-B", "-c", fixture], 90),
+        ("static-fixtures", ["python3", "-B", "-c", fixture, base], 90),
         ("node-version", [node, "--version"], 15),
         ("locked-dependencies", [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], 180),
         ("typecheck", [npm, "run", "typecheck"], 90),
