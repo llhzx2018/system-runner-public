@@ -92,6 +92,7 @@ APP101_PROFILES = {
     422: {APP101_FLOW: "modified", APP101_SEARCH: "modified"},
     423: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     424: {APP101_FLOW: "modified"},
+    425: {APP101_FLOW: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -150,7 +151,7 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
-    if pr == 424:
+    if pr in (424,425):
         need(len(steps)==len(next_steps)==6 and
              steps[3]["name"]=="Read exact issued APP103 dependency with existing private read capability" and
              isinstance(next_steps[3].get("run"),str),"CONTROL_PHASES")
@@ -194,7 +195,7 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    count = (3,3) if meta["pr"]==424 else (2,3 if meta["pr"]==423 else 2)
+    count = (3,3) if meta["pr"] in (424,425) else (2,3 if meta["pr"]==423 else 2)
     need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
     if meta["pr"]==424:
         # Only fixed stage labels, stdlib error types and the error handler
@@ -228,13 +229,60 @@ def app101_review(root, gov, env, meta, git_bytes):
              a.handlers[0].name==b.handlers[0].name,"CONTROL_DIAGNOSTIC_SCOPE")
         # The exact private review binds the fixed exception classifier.
         # Do not execute the candidate code, or add any runtime credentials.
-    if meta["pr"] in (423,424):
+    if meta["pr"]==425:
+        # The old CLI failed before any HTTP response. This reviewed successor
+        # selects the same native GET capability without the unavailable CLI.
+        # Keep exact successful-path scope and original asset assertions.
+        import copy
+        dump=lambda nodes: [ast.dump(node) for node in nodes]
+        need(dump([old_trees[0],old_trees[2]])==dump([new_trees[0],new_trees[2]]),
+             "CONTROL_PRESERVE_EXISTING")
+        old_body,new_body=old_trees[1].body,new_trees[1].body
+        extra=[node for node in new_body if isinstance(node,ast.Import) and
+               {x.name for x in node.names}=={"urllib.error","urllib.parse","urllib.request"} and
+               all(x.asname is None for x in node.names)]
+        rest=[node for node in new_body if node not in extra]
+        need(len(extra)==1 and len(rest)==len(old_body) and
+             dump(rest[:-1])==dump(old_body[:-1]) and
+             isinstance(rest[-1],ast.Try) and isinstance(old_body[-1],ast.Try),
+             "CONTROL_NATIVE_READ_SCOPE")
+        a,b=old_body[-1],copy.deepcopy(rest[-1])
+        classes=[node for node in b.body if isinstance(node,ast.ClassDef)]
+        need(len(classes)==1 and classes[0].name=="NativeReadOnly" and
+             dump(classes[0].bases)==dump([ast.Name(id="ReadOnly",ctx=ast.Load())]) and
+             not classes[0].keywords and not classes[0].decorator_list and
+             len(classes[0].body)==1 and isinstance(classes[0].body[0],ast.FunctionDef) and
+             classes[0].body[0].name=="call","CONTROL_NATIVE_READ_SCOPE")
+        b.body.remove(classes[0])
+        imports=[node for node in b.body if isinstance(node,ast.ImportFrom) and
+                 node.module=="scripts.shared_private_publisher"]
+        need(len(imports)==1 and {(x.name,x.asname) for x in imports[0].names}==
+             {(name,None) for name in ("ReadOnly","get","NoRedirect","api_denial_receipt","load")},
+             "CONTROL_NATIVE_READ_SCOPE")
+        imports[0].names=[ast.alias(name="ReadOnly"),ast.alias(name="get")]
+        constructors=[node for node in b.body if isinstance(node,ast.Assign) and
+                      len(node.targets)==1 and isinstance(node.targets[0],ast.Name) and
+                      node.targets[0].id=="api"]
+        need(len(constructors)==1 and isinstance(constructors[0].value,ast.Call) and
+             isinstance(constructors[0].value.func,ast.Name) and
+             constructors[0].value.func.id=="NativeReadOnly" and
+             not constructors[0].value.args and not constructors[0].value.keywords,
+             "CONTROL_NATIVE_READ_SCOPE")
+        constructors[0].value.func.id="ReadOnly"
+        need(dump(a.body)==dump(b.body) and dump(a.orelse)==dump(b.orelse) and
+             dump(a.finalbody)==dump(b.finalbody) and len(a.handlers)==len(b.handlers)==1 and
+             ast.dump(a.handlers[0].type)==ast.dump(b.handlers[0].type) and
+             a.handlers[0].name==b.handlers[0].name,"CONTROL_NATIVE_READ_SCOPE")
+        # The independently authenticated private review binds the exact
+        # transport, bounded single storage redirect and error handling.
+    if meta["pr"] in (423,424,425):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
         # issued asset; never put that private content in Public evidence.
         imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
-        need(len(imports)==1 and {n.name for n in imports[0].names}=={"ReadOnly","get"},"CONTROL_RUNTIME_INPUTS")
+        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"]==425 else set())
+        need(len(imports)==1 and {n.name for n in imports[0].names}==names,"CONTROL_RUNTIME_INPUTS")
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
         def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""
         def shape(n):
