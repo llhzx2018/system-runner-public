@@ -125,6 +125,70 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad=copy.deepcopy(good);mutate(bad)
             with self.assertRaises(ValueError):check_successor_surface(old,bad,name)
 
+    def test_app102_native_surface_keeps_retention_alias_and_owner_guards(self):
+        import yaml
+        from native_control_review import app102_surface
+        job = {"if": "OWNER && (endsWith(github.event.comment.body, ' TEST=app102-issued-channel'))",
+               "runs-on": ["vf-s01-c02"], "timeout-minutes": 90,
+               "steps": [{"shell":"bash","run":"true"} for _ in range(10)]}
+        old = {"on":{"issue_comment":{"types":["created"]}},
+               "permissions":{"contents":"read","pull-requests":"read"},
+               "jobs":{"native":job,"retain":{"steps":[job["steps"][5]]}}}
+        # Independent retention step shares the script, not the mutable mapping.
+        good = copy.deepcopy(old)
+        native = good["jobs"]["native"]
+        native["steps"][5] = copy.deepcopy(native["steps"][5])
+        native["if"] = native["if"][:-1] + " || endsWith(github.event.comment.body, ' TEST=app102-maintenance-review'))"
+        for index in (4,5,6):
+            native["steps"][index]["if"] = "steps.admit.outputs.mode != 'maintenance'"
+        native["steps"][0]["run"] = "reviewed admit"
+        native["steps"][8]["run"] = "reviewed product"
+        dump = lambda x: yaml.safe_dump(x).encode()
+        app102_surface(dump(old),dump(good))
+        for change in (
+            lambda x:x["jobs"]["retain"]["steps"][0].update(
+                {"if":"steps.admit.outputs.mode != 'maintenance'"}),
+            lambda x:x["jobs"]["native"].update({"if":x["jobs"]["native"]["if"].replace("OWNER && ","")}),
+            lambda x:x["jobs"]["native"]["steps"][4].update({"uses":"arbitrary"}),
+            lambda x:x["jobs"]["native"]["steps"][9].update({"run":"no cleanup"}),
+            lambda x:x["jobs"]["native"]["steps"][0].update({"env":{"TOKEN":"unexpected"}}),
+            lambda x:x["permissions"].update({"contents":"write"})):
+            bad=copy.deepcopy(good);change(bad)
+            with self.assertRaises(ValueError): app102_surface(dump(old),dump(bad))
+
+    def test_app102_native_control_private_review_and_route(self):
+        from native_control_review import APP102_REPO, APP102_PATHS, APP102_FLOW, APP102_TEST, metadata
+        from unittest.mock import Mock, patch
+        base, source, tree, workflow, test = ("a"*40, "b"*40, "c"*40, "d"*40, "e"*40)
+        job = request()
+        job.update(project="APP102", test_id="native-control-review", kind="lint", timeout_seconds=600)
+        job["source"].update(repo="llhzx2018/"+APP102_REPO, sha=source, tree_sha=tree)
+        e = event(job)
+        e["sender"] = {"id":211045687}
+        e["comment"].update(author_association="OWNER",created_at="fixture",updated_at="fixture")
+        e["comment"]["user"]["id"] = 211045687
+        self.assertEqual(admit(e)["repo"], APP102_REPO)
+        for change in ({"project":"S01"}, {"test_id":"git-integrity"}, {"kind":"build"},
+                       {"privacy":"PRIVATE_EVIDENCE"}, {"timeout_seconds":601}):
+            bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
+            with self.assertRaises(InvalidTask): admit(bad)
+        meta=dict(base=base,head=source,tree=tree,paths=sorted(APP102_PATHS),pr=12)
+        files=[dict(filename=APP102_FLOW,status="modified",sha=workflow),
+               dict(filename=APP102_TEST,status="modified",sha=test)]
+        marker=(f"VF-APP102-CONTROL-SOURCE-REVIEW-V1 BASE={base} SOURCE={source} "
+                f"TREE={tree} WORKFLOW={workflow} TEST={test}")
+        review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login=OWNER),
+                    author_association="OWNER",submitted_at="fixture",body=marker)
+        with patch("native_control_review.control_metadata",return_value=meta):
+            self.assertEqual(metadata(Mock(side_effect=[files,[review]]),APP102_REPO,source,tree)
+                             ["reviewed_blobs"],{APP102_FLOW:workflow,APP102_TEST:test})
+            for bad in ([],[review,review],[dict(review,commit_id=base)],
+                        [dict(review,body=marker.replace(test,base))]):
+                with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                    metadata(Mock(side_effect=[files,bad]),APP102_REPO,source,tree)
+            with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+                metadata(Mock(side_effect=[files[:1],[review]]),APP102_REPO,source,tree)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch
