@@ -221,7 +221,7 @@ class TestOwnerCommentGateway(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
                         metadata(Mock(side_effect=[files,bad]),APP101_REPO,source,tree)
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
-                    metadata(Mock(side_effect=[files[:1],[review]]),APP101_REPO,source,tree)
+                    metadata(Mock(side_effect=[files[:-1],[review]]),APP101_REPO,source,tree)
             with patch("native_control_review.control_metadata",return_value=dict(meta,pr=999)):
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
                     metadata(Mock(),APP101_REPO,source,tree)
@@ -259,6 +259,21 @@ class TestOwnerCommentGateway(unittest.TestCase):
                 lambda x:x["permissions"].update({"contents":"write"})):
                 bad=copy.deepcopy(good);mutation(bad)
                 with self.assertRaises(ValueError): app101_surface(dump(old),dump(bad),pr)
+
+        # The successor is a diagnostics-only edit to the existing reader.
+        prior=copy.deepcopy(old)
+        prior["jobs"]["native"]["steps"].insert(3,{"name":"Read exact issued APP103 dependency with existing private read capability","if":"steps.admit.outputs.profile == 'app101-mobile-theme-browser'","env":{"GH_TOKEN":"$"+"{{ secrets.VF_PRIVATE_READ_TOKEN }}"},"working-directory":"vf-app101-native-"+"$"+"{{ github.run_id }}","shell":"bash","run":"reviewed read-only dependency"})
+        good=copy.deepcopy(prior)
+        good["jobs"]["native"]["steps"][3]["run"]="reviewed diagnostics-only change"
+        app101_surface(dump(prior),dump(good),424)
+        for mutation in (
+            lambda x:x["jobs"]["native"]["steps"][0].update({"run":"changed admission"}),
+            lambda x:x["jobs"]["native"]["steps"][3].update({"env":{"TOKEN":"unexpected"}}),
+            lambda x:x["jobs"]["native"]["steps"][4].update({"run":"changed product"}),
+            lambda x:x["jobs"]["native"]["steps"][-1].update({"run":"no cleanup"}),
+            lambda x:x["permissions"].update({"contents":"write"})):
+            bad=copy.deepcopy(good);mutation(bad)
+            with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),424)
 
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
