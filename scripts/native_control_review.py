@@ -94,6 +94,7 @@ APP101_PROFILES = {
     424: {APP101_FLOW: "modified"},
     425: {APP101_FLOW: "modified"},
     426: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    427: {APP101_FLOW: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -152,6 +153,21 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
+    if pr==427:
+        need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
+        old_run,new_run=steps[4]["run"],next_steps[4]["run"]
+        start='        if name in ("app101-provider-live","app101-provider-static") and not result.ok:\n'
+        end='        need(result.ok,"PHASE_"+name)\n        return result\n'
+        need(isinstance(old_run,str) and isinstance(new_run,str) and
+             old_run.count(end)==1 and new_run.count(end)==1 and
+             old_run.count(start)==0 and new_run.count(start)==1,
+             "CONTROL_BROWSER_RECEIPT_SCOPE")
+        first=new_run.index(start); last=new_run.index(end)
+        need(first<last and new_run[:first]+new_run[last:]==old_run,
+             "CONTROL_BROWSER_RECEIPT_SCOPE")
+        next_steps[4]["run"]=old_run
+        need(expected==candidate,"CONTROL_PRESERVE_EXISTING")
+        return before,after
     if pr==426:
         need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
         pattern=r'(need\(rev\(root,main\+":tests/app101-mobile-theme-browser\.py"\)=="\s*)[0-9a-f]{40}("\s*,\s*"MOBILE_TEST_IDENTITY"\))'
@@ -206,7 +222,7 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    count = (3,3) if meta["pr"] in (424,425,426) else (2,3 if meta["pr"]==423 else 2)
+    count = (3,3) if meta["pr"] in (424,425,426,427) else (2,3 if meta["pr"]==423 else 2)
     need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
     if meta["pr"]==424:
         # Only fixed stage labels, stdlib error types and the error handler
@@ -311,13 +327,24 @@ def app101_review(root, gov, env, meta, git_bytes):
         i,j=code_index(a),code_index(b)
         need(dump(a.body[:i])==dump(b.body[:j]) and
              dump(a.body[i+3:])==dump(b.body[j+6:]),"CONTROL_PROVIDER_FIXTURE")
-    if meta["pr"] in (423,424,425,426):
+    if meta["pr"]==427:
+        # Exact source-reviewed receipt only. Do not generalize the new scope
+        # to arbitrary failure handlers or execute candidate code.
+        need((base,meta["head"],meta["tree"],blobs[APP101_FLOW])==
+             ("0595c1d746d39847a3b2a64f656a0bc415659565",
+              "ac262b4f4c2d02d190a715e40519ff826cf0e11a",
+              "365fd5093d66b25ca6afcb525eac49b89a699189",
+              "0ca9b4d359a69b28ef9f3591bbf6aec176c92045"),
+             "CONTROL_BROWSER_RECEIPT_IDENTITY")
+        need(ast.dump(old_trees[0])==ast.dump(new_trees[0]) and
+             ast.dump(old_trees[1])==ast.dump(new_trees[1]),"CONTROL_PRESERVE_EXISTING")
+    if meta["pr"] in (423,424,425,426,427):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
         # issued asset; never put that private content in Public evidence.
         imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
-        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426) else set())
+        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426,427) else set())
         need(len(imports)==1 and {n.name for n in imports[0].names}==names,"CONTROL_RUNTIME_INPUTS")
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
         def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""

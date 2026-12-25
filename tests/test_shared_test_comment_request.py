@@ -287,6 +287,20 @@ class TestOwnerCommentGateway(unittest.TestCase):
         bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="\nchanged"
         with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),426)
 
+        # Exact receipt insertion preserves the existing hard failure.
+        prior["jobs"]["native"]["steps"][4]["run"]='        need(result.ok,"PHASE_"+name)\n        return result\n'
+        good=copy.deepcopy(prior)
+        start='        if name in ("app101-provider-live","app101-provider-static") and not result.ok:\n'
+        good["jobs"]["native"]["steps"][4]["run"]=start+"            print('fixed receipt')\n"+prior["jobs"]["native"]["steps"][4]["run"]
+        app101_surface(dump(prior),dump(good),427)
+        for index in (0,3,5):
+            bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][index]["run"]="changed"
+            with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),427)
+        bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]=bad["jobs"]["native"]["steps"][4]["run"].replace("need(result.ok","need(True")
+        with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),427)
+        bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="changed\n"
+        with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),427)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch
