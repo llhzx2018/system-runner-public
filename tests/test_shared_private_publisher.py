@@ -104,14 +104,14 @@ class PrivateRequestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"PRIVATE_UNIQUE"):
             p.private_request(self,self.ticket,self.event)
 
-    def test_app102_private_normal_merge_ticket_only(self):
-        q=req("APP102","1.21.1200")
+    def _wordpress_private_normal_merge_ticket_only(self, project, version, product_step, previous):
+        q=req(project,version)
         q.update(action="verify",source="c"*40,hold="7"*40,integrated_source=H,integrated_tree=q["tree"],
-                 proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=p.APP102_PRODUCT_STEP),
+                 proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=product_step),
                          dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP)])
         ticket={k:q[k] for k in ("action","control","project")}
         ticket["private_ticket"]="9"*32
-        repo,rid,_,_=p.profile("APP102")
+        repo,rid,_,_=p.profile(project)
         self.repo=repo
         rr=dict(id=rid,full_name=repo,private=True,default_branch="main")
         self.pr["base"]["repo"]=rr
@@ -124,9 +124,32 @@ class PrivateRequestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"PRIVATE_TICKET"):
             p.public_input(p.PREFIX+json.dumps(dict(ticket,action="resume")))
         for bad in (dict(q,source="9"*40),dict(q,integrated_tree="3"*40),
-                    dict(q,integrated_source="9"*40),dict(q,version="1.21.1121")):
+                    dict(q,integrated_source="9"*40),dict(q,version=previous)):
             with patch.dict(self.row,body="VF-S03-PRIVATE-V1 "+"9"*32+"\n"+p.PREFIX+json.dumps(bad)), self.assertRaises(ValueError):
                 p.private_request(self,ticket,self.event)
+
+    def test_app102_private_normal_merge_ticket_only(self):
+        self._wordpress_private_normal_merge_ticket_only("APP102", "1.21.1200", p.APP102_PRODUCT_STEP, "1.21.1121")
+
+    def test_app103_private_normal_merge_ticket_only(self):
+        self._wordpress_private_normal_merge_ticket_only("APP103", "1.25.107", p.APP103_PRODUCT_STEP, "1.25.106")
+
+    def test_app103_future_versions_require_private_normal_merge(self):
+        q = req("APP103", "1.25.107")
+        with self.assertRaisesRegex(ValueError, "APP103_NORMAL_MERGE_REQUIRED"):
+            parse(q)
+        q.update(action="verify", integrated_source="2"*40, integrated_tree=q["tree"],
+                 proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=p.APP103_PRODUCT_STEP),
+                         dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP)])
+        with self.assertRaisesRegex(ValueError, "APP103_PRIVATE_REQUIRED"):
+            parse(q)
+        with self.assertRaisesRegex(ValueError, "APP103_NORMAL_MERGE_REQUIRED"):
+            p.validate(p.PREFIX+json.dumps(dict(q,version="1.26.0")), private=True)
+        for change in (dict(head="9"*40),dict(run=99),dict(job=11),dict(attempt=2),dict(step=p.APP102_PRODUCT_STEP)):
+            bad=copy.deepcopy(q)
+            bad["proofs"][0 if "step" in change else 1].update(change)
+            with self.assertRaisesRegex(ValueError,"APP103_OWNING_PROOFS"):
+                p.validate(p.PREFIX+json.dumps(bad),private=True)
 
     def test_recheck_binds_private_approval_and_blocks_drift(self):
         self.event["id"]=12
@@ -1246,8 +1269,8 @@ class IntegratedIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "INTEGRATION_IDENTICAL_TREE_INVENTORY"):
                 p.main_identity(IntegrationAPI(q), repo, q)
 
-    def test_app102_future_normal_merge_same_tree(self):
-        repo = p.profile("APP102")[0]
+    def _wordpress_future_normal_merge_same_tree(self, project, versions, product_step, previous):
+        repo = p.profile(project)[0]
         class Merged(IntegrationAPI):
             def __init__(self, q):
                 super().__init__(q)
@@ -1258,13 +1281,13 @@ class IntegratedIdentityTests(unittest.TestCase):
                 if path.endswith("/git/commits/" + self.q["integrated_source"]):
                     row["parents"] = self.parents
                 return row
-        for version in ("1.21.1122", "1.21.1200", "2.0.0"):
-            q = req("APP102", version)
+        for version in versions:
+            q = req(project, version)
             q.update(action="verify", integrated_source="2"*40, integrated_tree=q["tree"],
-                     proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=p.APP102_PRODUCT_STEP),
+                     proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=product_step),
                              dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP)])
             self.assertEqual(p.validate(p.PREFIX+json.dumps(q), private=True), q)
-            with self.assertRaisesRegex(ValueError, "APP102_PRIVATE_REQUIRED"):
+            with self.assertRaisesRegex(ValueError, project+"_PRIVATE_REQUIRED"):
                 parse(q)
             p.main_identity(Merged(q), repo, q)
             for field, value, reason in (
@@ -1273,17 +1296,17 @@ class IntegratedIdentityTests(unittest.TestCase):
                 ("merge_base", "9"*40, "ORIGINAL_SOURCE_NOT_MERGED"),
                 ("truncated", True, "INTEGRATION_DIFF_TRUNCATED"),
                 ("main", "9"*40, "MAIN_DRIFT"),
-                ("parents", [{"sha":"8"*40}, {"sha":"9"*40}], "APP102_PRODUCT_PARENTS"),
-                ("parents", [{"sha":"9"*40}, {"sha":q["source"]}], "APP102_PRODUCT_PARENTS"),
-                ("parents", [{"sha":q["source"]}], "APP102_PRODUCT_PARENTS"),
-                ("parents", [{"sha":q["source"]}, {"sha":"8"*40}], "APP102_PRODUCT_PARENTS"),
+                ("parents", [{"sha":"8"*40}, {"sha":"9"*40}], project+"_PRODUCT_PARENTS"),
+                ("parents", [{"sha":"9"*40}, {"sha":q["source"]}], project+"_PRODUCT_PARENTS"),
+                ("parents", [{"sha":q["source"]}], project+"_PRODUCT_PARENTS"),
+                ("parents", [{"sha":q["source"]}, {"sha":"8"*40}], project+"_PRODUCT_PARENTS"),
             ):
                 api = Merged(q)
                 setattr(api, field, value)
                 with self.subTest(version=version,field=field), self.assertRaisesRegex(ValueError,reason):
                     p.main_identity(api,repo,q)
         for bad, other in ((dict(q,integrated_tree="3"*40),repo),
-                           (dict(q,version="1.21.1121"),repo),
+                           (dict(q,version=previous),repo),
                            (dict(q,action="resume"),repo),
                            (dict(q,reviewed_control={"unexpected":"request"}),repo),
                            (q,"llhzx2018/other")):
@@ -1292,13 +1315,19 @@ class IntegratedIdentityTests(unittest.TestCase):
         for change in (dict(head="9"*40),dict(run=99),dict(job=11),dict(attempt=2),dict(step="other")):
             bad=copy.deepcopy(q)
             bad["proofs"][1].update(change)
-            with self.assertRaisesRegex(ValueError,"APP102_OWNING_PROOFS"):
+            with self.assertRaisesRegex(ValueError,project+"_OWNING_PROOFS"):
                 p.main_identity(Merged(bad),repo,bad)
         with patch.object(p,"tree_inventory",side_effect=[
                 {"VERSION":("blob","100644","a"*40,7)},
                 {"VERSION":("blob","100644","b"*40,7)}]):
             with self.assertRaisesRegex(ValueError,"INTEGRATION_IDENTICAL_TREE_INVENTORY"):
                 p.main_identity(Merged(q),repo,q)
+
+    def test_app102_future_normal_merge_same_tree(self):
+        self._wordpress_future_normal_merge_same_tree("APP102", ("1.21.1122", "1.21.1200", "2.0.0"), p.APP102_PRODUCT_STEP, "1.21.1121")
+
+    def test_app103_future_normal_merge_same_tree(self):
+        self._wordpress_future_normal_merge_same_tree("APP103", ("1.25.107", "1.25.999"), p.APP103_PRODUCT_STEP, "1.25.106")
 
     def test_dev02_regular_merge_preserves_exact_original_and_tree(self):
         repo = p.profile("DEV02")[0]
