@@ -76,7 +76,142 @@ def app102_reviewed_blobs(api, meta):
     return blobs
 
 
+
+APP101_REPO = "app-wp-theme"
+APP101_ID = 1332775599
+APP101_FLOW = ".github/workflows/s01-static-modernization-contract.yml"
+APP101_SEO = "tests/app101-seo-output.py"
+APP101_SEO_TEST = "tests/test_seo_output.py"
+APP101_SEARCH = "tests/app101-static-search-capture.py"
+# Only the two owning control PRs authorized for this maintenance. A new
+# successor HEAD needs fresh live-base and authenticated private review evidence.
+APP101_PROFILES = {
+    420: {APP101_FLOW: "modified", APP101_SEO: "modified", APP101_SEO_TEST: "modified"},
+    421: {APP101_FLOW: "modified", APP101_SEARCH: "added"},
+}
+APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
+
+
+def app101_review_marker(meta, blobs):
+    return ("VF-APP101-CONTROL-SOURCE-REVIEW-V1 BASE=" + meta["base"] +
+            " SOURCE=" + meta["head"] + " TREE=" + meta["tree"] +
+            " BLOBS=" + ",".join(p + ":" + blobs[p] for p in sorted(blobs)))
+
+
+def app101_reviewed_blobs(api, meta):
+    expected = APP101_PROFILES.get(meta["pr"])
+    need(expected is not None and set(meta["paths"]) == set(expected), "CONTROL_DIFF")
+    root = "/repos/llhzx2018/" + APP101_REPO + "/pulls/" + str(meta["pr"])
+    files = api("GET", root + "/files?per_page=100")
+    need(isinstance(files, list) and len(files) == len(expected) and
+         {f.get("filename") for f in files} == set(expected) and
+         all(f.get("status") == expected[f["filename"]] and
+             re.fullmatch(r"[0-9a-f]{40}", f.get("sha") or "") for f in files),
+         "CONTROL_DIFF")
+    blobs = {f["filename"]: f["sha"] for f in files}
+    marker = app101_review_marker(meta, blobs)
+    reviews = api("GET", root + "/reviews?per_page=100")
+    need(isinstance(reviews, list) and len(reviews) < 100, "CONTROL_REVIEW_INVENTORY")
+    matches = [r for r in reviews if r.get("state") == "COMMENTED" and
+               r.get("commit_id") == meta["head"] and
+               r.get("user", {}).get("id") == OID and
+               r.get("user", {}).get("login") == OWNER and
+               r.get("author_association") == "OWNER" and r.get("submitted_at") and
+               isinstance(r.get("body"), str) and r["body"].splitlines()[:1] == [marker]]
+    need(len(matches) == 1, "CONTROL_SOURCE_REVIEW")
+    return blobs
+
+
+def app101_surface(old, new, pr):
+    """Parse only; preserve all jobs, triggers, permissions, checkout and cleanup."""
+    import copy
+    import yaml
+    need(pr in APP101_PROFILES, "CONTROL_PROFILE")
+    before, after = yaml.safe_load(old), yaml.safe_load(new)
+    need(set(before["jobs"]) == set(after["jobs"]) == {"native", "static-source-contract"}
+         and before["permissions"] == after["permissions"] == {"contents": "read"},
+         "CONTROL_READ_ONLY")
+    expected, candidate = copy.deepcopy(before), copy.deepcopy(after)
+    prior, current = expected["jobs"]["native"], candidate["jobs"]["native"]
+    need(prior["runs-on"] == current["runs-on"] == ["vf-s01-c01"] and
+         prior["timeout-minutes"] == current["timeout-minutes"] == 90 and
+         prior["permissions"] == current["permissions"] == {"contents":"read","pull-requests":"read"}
+         and not current.get("environment"), "CONTROL_RUNNER")
+    suffix = "endsWith(github.event.comment.body, ' TEST=app101-mobile-theme-browser')))"
+    extension = suffix[:-1] + " || (github.event.issue.number == 378 && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser')))"
+    normalize = lambda x: " ".join(x.split())
+    if pr == 421:
+        need(prior["if"].count(suffix) == 1 and
+             normalize(current["if"]) == normalize(prior["if"].replace(suffix, extension)),
+             "CONTROL_OWNER_GATE")
+        current["if"] = prior["if"]
+    steps, next_steps = prior["steps"], current["steps"]
+    need(len(steps) == len(next_steps) == 5 and steps[0].get("id") == "admit" and
+         steps[0].get("env") == {"GH_TOKEN": "$"+"{{ github.token }}"} and
+         steps[-1].get("if") == "always() && steps.admit.outputs.admitted == 'yes'" and
+         "APP101_NATIVE_CLEANUP=PASS" in steps[-1]["run"], "CONTROL_PHASES")
+    for index in ((0,3) if pr == 421 else (3,)):
+        need(isinstance(next_steps[index].get("run"), str) and
+             next_steps[index].get("shell") == "bash", "CONTROL_PHASES")
+        next_steps[index]["run"] = steps[index]["run"]
+    need(expected == candidate, "CONTROL_PRESERVE_EXISTING")
+    return before, after
+
+
+def app101_review(root, gov, env, meta, git_bytes):
+    from shared_test_execution import run_trusted_phase
+    blobs = meta.get("reviewed_blobs")
+    expected = APP101_PROFILES.get(meta["pr"])
+    need(expected is not None and isinstance(blobs, dict) and
+         set(blobs) == set(expected), "CONTROL_SOURCE_REVIEW")
+    def checked(path):
+        raw = (root / path).read_bytes()
+        need(hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+             == blobs[path], "CONTROL_FROZEN_BLOB")
+        return raw
+    base = meta["base"]
+    old_flow = git_bytes(root, "show", base + ":" + APP101_FLOW)
+    before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
+    old_trees = syntax_blocks(before["jobs"]["native"], root, env)
+    new_trees = syntax_blocks(after["jobs"]["native"], root, env)
+    need(len(old_trees) == len(new_trees) == 2, "CONTROL_PYTHON_COVERAGE")
+    def lock(trees):
+        found = [ast.dump(f) for tree in trees for f in tree.body
+                 if isinstance(f, ast.FunctionDef) and f.name == "heavy_lock"]
+        need(len(found) == 1, "CONTROL_LOCK_FUNCTIONS")
+        return found[0]
+    need(lock(old_trees) == lock(new_trees), "CONTROL_LOCK_BOUNDARY")
+    # Scope is independently byte-bound by private Owner review. Only parse
+    # changed helpers, never import or execute them on this review runner.
+    for path in expected:
+        if path != APP101_FLOW:
+            compile(checked(path), "<control-helper>", "exec")
+    print("APP101_CONTROL_SURFACE=PASS", flush=True)
+    # Existing owning checks remain byte-identical by full Git inventory.
+    # Reuse fixed architecture and static source commands; no candidate
+    # workflow execution, product installation, new dependencies or credentials.
+    env = dict(env, PYTHONDONTWRITEBYTECODE="1", CI="true")
+    phases = [
+        ("gov-contract", ["python3", "-B", ".github/checks/check_gov_doc_ci.py",
+          "--project-root", ".", "--gov-root", str(gov), "--project-id", "S01-C01",
+          "--profile", "wordpress_static", "--workflow", APP101_FLOW, "--require-git"]),
+        ("actual-git-architecture", ["python3", "-B", ".github/checks/architecture_gate.py",
+          "--manifest", ".github/checks/code_architecture.json", "--gov-root", str(gov),
+          "--git-root", ".", "--base-sha", base, "--head-sha", meta["head"]]),
+        ("static-source", ["python3", "-B", "scripts/check_s01_static_modernization.py",
+          "--phase", "auto"]),
+    ]
+    for phase, argv in phases:
+        result = run_trusted_phase(argv, cwd=root, env=env, phase="app101-" + phase, timeout=90)
+        need(result.ok, "CONTROL_APP101_PHASE")
+        print("APP101_" + phase.upper().replace("-", "_") + "=PASS", flush=True)
+
+
 def metadata(api, repo, source, tree):
+    if repo == APP101_REPO:
+        meta = control_metadata(api, source, tree,
+                                profile=("llhzx2018/" + repo, APP101_ID, APP101_PATHS))
+        return dict(meta, repo=repo, reviewed_blobs=app101_reviewed_blobs(api, meta))
     if repo == APP102_REPO:
         meta = control_metadata(api, source, tree,
                                 profile=("llhzx2018/" + repo, APP102_ID, APP102_PATHS))
@@ -368,7 +503,7 @@ def app102_review(root, gov, env, meta, git_bytes):
 def review():
     meta=json.loads(review_file().read_text())
     repo=meta["repo"]
-    path=APP102_FLOW if repo==APP102_REPO else PROFILES[repo][1]
+    path=APP101_FLOW if repo==APP101_REPO else (APP102_FLOW if repo==APP102_REPO else PROFILES[repo][1])
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
     with tempfile.TemporaryDirectory(prefix="vf-native-control-") as d:
         env={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":d,"TMPDIR":d,"LANG":"C.UTF-8",
@@ -379,8 +514,10 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
-        need((repo==APP102_REPO and set(meta.get("reviewed_blobs",{}))==APP102_PATHS) or
-             (repo!=APP102_REPO and ((meta["head"],meta["tree"])==PROFILES[repo][6:8] or
+        need((repo==APP101_REPO and meta.get("pr") in APP101_PROFILES and
+              set(meta.get("reviewed_blobs",{}))==set(APP101_PROFILES[meta["pr"]])) or
+             (repo==APP102_REPO and set(meta.get("reviewed_blobs",{}))==APP102_PATHS) or
+             (repo not in {APP101_REPO,APP102_REPO} and ((meta["head"],meta["tree"])==PROFILES[repo][6:8] or
              (repo=="site-web" and isinstance(reviewed,str) and re.fullmatch(r"[0-9a-f]{40}",reviewed)))),
              "CONTROL_FROZEN_IDENTITY")
         need(git(root,"rev-parse","HEAD")==meta["head"] and
@@ -395,11 +532,16 @@ def review():
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
-        expected={"M\t"+p for p in APP102_PATHS} if repo==APP102_REPO else {"M\t"+path}
+        if repo==APP101_REPO:
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP101_PROFILES[meta["pr"]].items()}
+        else:
+            expected={"M\t"+p for p in APP102_PATHS} if repo==APP102_REPO else {"M\t"+path}
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        if repo==APP102_REPO:
+        if repo==APP101_REPO:
+            app101_review(root,gov,env,meta,git_bytes)
+        elif repo==APP102_REPO:
             app102_review(root,gov,env,meta,git_bytes)
         else:
             check_workflow(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),repo,root,env,reviewed=reviewed)
@@ -421,7 +563,7 @@ def failure_code(exc):
         "CONTROL_LOCK_BOUNDARY","CONTROL_LOCK_COVERAGE","CONTROL_SYNTAX",
         "CONTROL_CHECKOUT_SOURCE","CONTROL_CHECKOUT_BASE","CONTROL_CHECKOUT_ORIGIN",
         "CONTROL_CHECKOUT_GOV","CONTROL_DIRTY_CHECKOUT","CONTROL_EXACT_DIFF",
-        "CONTROL_APP102_TEST_SCOPE","CONTROL_APP102_NODE","CONTROL_APP102_TIMEOUT","CONTROL_APP102_PHASE",
+        "CONTROL_APP102_TEST_SCOPE","CONTROL_APP102_NODE","CONTROL_APP102_TIMEOUT","CONTROL_APP102_PHASE","CONTROL_APP101_PHASE",
         "CONTROL_REPO","CONTROL_MAIN","CONTROL_PR_LOOKUP","CONTROL_PR_UNIQUE","CONTROL_EXACT_PR",
         "CONTROL_ANCESTRY","CONTROL_BASE_TREE","CONTROL_ONLY_DIFF","CONTROL_PR_DIFF",
         "CONTROL_REGULAR_BLOB","CONTROL_GOV_REPO","CONTROL_GOV_MAIN","CONTROL_SOURCE",
