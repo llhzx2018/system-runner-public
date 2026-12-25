@@ -91,6 +91,7 @@ APP101_PROFILES = {
     421: {APP101_FLOW: "modified", APP101_SEARCH: "added"},
     422: {APP101_FLOW: "modified", APP101_SEARCH: "modified"},
     423: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    424: {APP101_FLOW: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -149,6 +150,13 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
+    if pr == 424:
+        need(len(steps)==len(next_steps)==6 and
+             steps[3]["name"]=="Read exact issued APP103 dependency with existing private read capability" and
+             isinstance(next_steps[3].get("run"),str),"CONTROL_PHASES")
+        next_steps[3]["run"]=steps[3]["run"]
+        need(expected==candidate,"CONTROL_PRESERVE_EXISTING")
+        return before,after
     if pr == 423:
         need(len(next_steps)==6,"CONTROL_PHASES")
         reader=next_steps.pop(3)
@@ -186,8 +194,41 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    need(len(old_trees)==2 and len(new_trees)==(3 if meta["pr"]==423 else 2),"CONTROL_PYTHON_COVERAGE")
-    if meta["pr"]==423:
+    count = (3,3) if meta["pr"]==424 else (2,3 if meta["pr"]==423 else 2)
+    need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
+    if meta["pr"]==424:
+        # Only fixed stage labels, stdlib error types and the error handler
+        # may differ. Preserve every successful-path assertion and GET.
+        dump=lambda nodes: [ast.dump(node) for node in nodes]
+        need(dump([old_trees[0],old_trees[2]])==dump([new_trees[0],new_trees[2]]),
+             "CONTROL_PRESERVE_EXISTING")
+        old_body,new_body=old_trees[1].body,new_trees[1].body
+        stages=("WORK_SCOPE","READER_IDENTITY","READER_IMPORT","ISOLATED_HOME",
+                "REPOSITORY_READ","RELEASE_READ","ASSET_READ","ASSET_INTEGRITY","ASSET_LOCAL_READBACK")
+        def is_stage(n):
+            return isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="stage"
+        def label(n):
+            need(isinstance(n.value,ast.Constant) and n.value.value in stages,"CONTROL_STAGE_LABEL")
+            return n.value.value
+        filtered=[n for n in new_body if not is_stage(n)]
+        need(len(old_body)==len(filtered)==4 and
+             isinstance(old_body[-1],ast.Try) and isinstance(filtered[-1],ast.Try),
+             "CONTROL_DIAGNOSTIC_SCOPE")
+        need(isinstance(old_body[0],ast.Import) and isinstance(filtered[0],ast.Import) and
+             {(x.name,x.asname) for x in filtered[0].names}==
+             {(x.name,x.asname) for x in old_body[0].names}|{("json",None),("re",None)} and
+             dump(old_body[1:3])==dump(filtered[1:3]),"CONTROL_DIAGNOSTIC_SCOPE")
+        a,b=old_body[-1],filtered[-1]
+        need(tuple(label(n) for n in new_body if is_stage(n))+
+             tuple(label(n) for n in b.body if is_stage(n))==stages and
+             dump(a.body)==dump([n for n in b.body if not is_stage(n)]) and
+             dump(a.orelse)==dump(b.orelse) and dump(a.finalbody)==dump(b.finalbody) and
+             len(a.handlers)==len(b.handlers)==1 and
+             ast.dump(a.handlers[0].type)==ast.dump(b.handlers[0].type) and
+             a.handlers[0].name==b.handlers[0].name,"CONTROL_DIAGNOSTIC_SCOPE")
+        # The exact private review binds the fixed exception classifier.
+        # Do not execute the candidate code, or add any runtime credentials.
+    if meta["pr"] in (423,424):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
