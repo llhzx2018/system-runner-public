@@ -96,6 +96,7 @@ APP101_PROFILES = {
     426: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     427: {APP101_FLOW: "modified"},
     428: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    429: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -154,6 +155,21 @@ def app101_surface(old, new, pr):
              "CONTROL_OWNER_GATE")
         current["if"] = prior["if"]
     steps, next_steps = prior["steps"], current["steps"]
+    if pr==429:
+        need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
+        old_run,new_run=steps[4]["run"],next_steps[4]["run"]
+        replacements=(
+            ("254c4bc4f8eac3dc3b18f6a2cd9bbb46d9dac9f8","ff332ce816d4df9ea3fd91b207da5c761db703d1"),
+            ("and re.fullmatch(rb\"ValueError: PROVIDER_[A-Z_]+\",line) and line[12:].decode(\"ascii\") in allowed]","and (line[12:].decode(\"ascii\",errors=\"replace\") in allowed or re.fullmatch(rb\"ValueError: PROVIDER_BROWSER_RUNTIME_N[01]_H[01]_P[01]_J[01]_NET_(?:NONE|METHOD|ORIGIN|FAVICON|ROUTE|DEMO|JS|CSS|OTHER)_HTTP_(?:NONE|FAVICON|ROUTE|DEMO|JS|CSS|OTHER)_ERR_(?:NONE|TYPEERROR|REFERENCEERROR|SYNTAXERROR|RANGEERROR|OTHER)\",line))]"),
+            ("368<=sites[-1]<=426","368<=sites[-1]<=457"),
+        )
+        for old_text,new_text in replacements:
+            need(old_run.count(old_text)==1,"CONTROL_RUNTIME_ASSERTION_SCOPE")
+            old_run=old_run.replace(old_text,new_text)
+        need(old_run==new_run,"CONTROL_RUNTIME_ASSERTION_SCOPE")
+        next_steps[4]["run"]=steps[4]["run"]
+        need(expected==candidate,"CONTROL_PRESERVE_EXISTING")
+        return before,after
     if pr==428:
         need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
         old_run,new_run=steps[4]["run"],next_steps[4]["run"]
@@ -239,7 +255,7 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    count = (3,3) if meta["pr"] in (424,425,426,427,428) else (2,3 if meta["pr"]==423 else 2)
+    count = (3,3) if meta["pr"] in (424,425,426,427,428,429) else (2,3 if meta["pr"]==423 else 2)
     need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
     if meta["pr"]==424:
         # Only fixed stage labels, stdlib error types and the error handler
@@ -375,13 +391,29 @@ def app101_review(root, gov, env, meta, git_bytes):
         new_funcs={f.name:ast.dump(f) for f in new_helper.body if isinstance(f,ast.FunctionDef)}
         need(set(new_funcs)==set(old_funcs)|extra and all(old_funcs[k]==new_funcs[k] for k in old_funcs if k not in changed),
              "CONTROL_EMBED_FIXTURE_SCOPE")
-    if meta["pr"] in (423,424,425,426,427,428):
+    if meta["pr"]==429:
+        need((base,meta["head"],meta["tree"],blobs[APP101_FLOW],blobs[APP101_MOBILE])==
+             ("a63fc00d15a5322577b7ff92b89ccfb726dbdca7",
+              "4c0df08b197075bc63d9a28e6bef7979f35d617b",
+              "11d65d2910ba29b3aeb756551da8ddfcf05db6d7",
+              "9d97974e61969d98fd91c3685e941f01270ce73f",
+              "ff332ce816d4df9ea3fd91b207da5c761db703d1"),
+             "CONTROL_RUNTIME_ASSERTION_IDENTITY")
+        need(ast.dump(old_trees[0])==ast.dump(new_trees[0]) and
+             ast.dump(old_trees[1])==ast.dump(new_trees[1]),"CONTROL_PRESERVE_EXISTING")
+        a=ast.parse(git_bytes(root,"show",base+":"+APP101_MOBILE))
+        b=ast.parse(checked(APP101_MOBILE))
+        def outside_browser(tree):
+            return [ast.dump(node) for node in tree.body
+                    if not (isinstance(node,ast.FunctionDef) and node.name=="provider_browser")]
+        need(outside_browser(a)==outside_browser(b),"CONTROL_RUNTIME_ASSERTION_SCOPE")
+    if meta["pr"] in (423,424,425,426,427,428,429):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
         # issued asset; never put that private content in Public evidence.
         imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
-        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426,427,428) else set())
+        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426,427,428,429) else set())
         need(len(imports)==1 and {n.name for n in imports[0].names}==names,"CONTROL_RUNTIME_INPUTS")
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
         def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""

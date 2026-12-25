@@ -312,6 +312,19 @@ class TestOwnerCommentGateway(unittest.TestCase):
         bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="changed\n"
         with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),428)
 
+        # The exact assertion split preserves all workflow bytes except the reviewed replacements.
+        old_clause="and re.fullmatch(rb\"ValueError: PROVIDER_[A-Z_]+\",line) and line[12:].decode(\"ascii\") in allowed]"
+        new_clause="and (line[12:].decode(\"ascii\",errors=\"replace\") in allowed or re.fullmatch(rb\"ValueError: PROVIDER_BROWSER_RUNTIME_N[01]_H[01]_P[01]_J[01]_NET_(?:NONE|METHOD|ORIGIN|FAVICON|ROUTE|DEMO|JS|CSS|OTHER)_HTTP_(?:NONE|FAVICON|ROUTE|DEMO|JS|CSS|OTHER)_ERR_(?:NONE|TYPEERROR|REFERENCEERROR|SYNTAXERROR|RANGEERROR|OTHER)\",line))]"
+        prior["jobs"]["native"]["steps"][4]["run"]="254c4bc4f8eac3dc3b18f6a2cd9bbb46d9dac9f8\n"+old_clause+"\n368<=sites[-1]<=426\n"
+        good=copy.deepcopy(prior)
+        good["jobs"]["native"]["steps"][4]["run"]=prior["jobs"]["native"]["steps"][4]["run"].replace("254c4bc4f8eac3dc3b18f6a2cd9bbb46d9dac9f8","ff332ce816d4df9ea3fd91b207da5c761db703d1").replace(old_clause,new_clause).replace("368<=sites[-1]<=426","368<=sites[-1]<=457")
+        app101_surface(dump(prior),dump(good),429)
+        for index in (0,3,5):
+            bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][index]["run"]="changed"
+            with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),429)
+        bad=copy.deepcopy(good);bad["jobs"]["native"]["steps"][4]["run"]+="changed\n"
+        with self.assertRaises(ValueError): app101_surface(dump(prior),dump(bad),429)
+
     def test_native_control_fixed_profiles(self):
         from native_control_review import PROFILES, metadata
         from unittest.mock import Mock, patch
