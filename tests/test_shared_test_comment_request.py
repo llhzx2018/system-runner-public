@@ -239,12 +239,14 @@ class TestOwnerCommentGateway(unittest.TestCase):
         old={"on":{"issue_comment":{"types":["created"]}},"permissions":{"contents":"read"},
              "jobs":{"native":job,"static-source-contract":{"steps":[{"run":"true"}]}}}
         dump=lambda x:yaml.safe_dump(x).encode()
-        for pr in (420,421):
+        for pr in (420,421,422):
             good=copy.deepcopy(old);native=good["jobs"]["native"]
             native["steps"][3]["run"]="reviewed product"
             if pr==421:
                 native["if"]=owner[:-1]+" || (github.event.issue.number == 378 && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser')))"
                 native["steps"][0]["run"]="reviewed admission"
+            elif pr==422:
+                native["steps"][0]["run"]="reviewed integrated source identity"
             app101_surface(dump(old),dump(good),pr)
             for mutation in (
                 lambda x:x["jobs"]["native"].update({"if":x["jobs"]["native"]["if"].replace("OWNER && ","")}),

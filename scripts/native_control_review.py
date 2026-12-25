@@ -83,11 +83,12 @@ APP101_FLOW = ".github/workflows/s01-static-modernization-contract.yml"
 APP101_SEO = "tests/app101-seo-output.py"
 APP101_SEO_TEST = "tests/test_seo_output.py"
 APP101_SEARCH = "tests/app101-static-search-capture.py"
-# Only the two owning control PRs authorized for this maintenance. A new
+# Only the exact owning control PRs authorized for this maintenance. A new
 # successor HEAD needs fresh live-base and authenticated private review evidence.
 APP101_PROFILES = {
     420: {APP101_FLOW: "modified", APP101_SEO: "modified", APP101_SEO_TEST: "modified"},
     421: {APP101_FLOW: "modified", APP101_SEARCH: "added"},
+    422: {APP101_FLOW: "modified", APP101_SEARCH: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -150,7 +151,7 @@ def app101_surface(old, new, pr):
          steps[0].get("env") == {"GH_TOKEN": "$"+"{{ github.token }}"} and
          steps[-1].get("if") == "always() && steps.admit.outputs.admitted == 'yes'" and
          "APP101_NATIVE_CLEANUP=PASS" in steps[-1]["run"], "CONTROL_PHASES")
-    for index in ((0,3) if pr == 421 else (3,)):
+    for index in ((0,3) if pr in (421,422) else (3,)):
         need(isinstance(next_steps[index].get("run"), str) and
              next_steps[index].get("shell") == "bash", "CONTROL_PHASES")
         next_steps[index]["run"] = steps[index]["run"]
