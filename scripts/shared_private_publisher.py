@@ -444,7 +444,7 @@ def validate(body, *, private=False):
                  or ((q["action"]=="issue" or history_resume) and len(refs)==1
                      and refs[0]["head"]==(q["resume_issue"]["head"] if history_resume else q["control"])),
                  "DEV01_RECOVERY_VERIFY_REQUIRED")
-    if app103_successor(q):
+    if q["project"] == "APP103" and "integrated_source" in q:
         need(wordpress_regular(q), "APP103_NORMAL_MERGE_REQUIRED")
     if wordpress_regular(q):
         need(private, q["project"] + "_PRIVATE_REQUIRED")

@@ -136,19 +136,21 @@ class PrivateRequestTests(unittest.TestCase):
 
     def test_app103_future_versions_require_private_normal_merge(self):
         q = req("APP103", "1.25.107")
-        with self.assertRaisesRegex(ValueError, "APP103_NORMAL_MERGE_REQUIRED"):
-            parse(q)
+        # Preserve the previously supported generic exact-main schema. Its
+        # separate authorization is not granted by this structural parse.
+        self.assertEqual(parse(q), q)
         q.update(action="verify", integrated_source="2"*40, integrated_tree=q["tree"],
                  proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=p.APP103_PRODUCT_STEP),
                          dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP)])
         with self.assertRaisesRegex(ValueError, "APP103_PRIVATE_REQUIRED"):
             parse(q)
         with self.assertRaisesRegex(ValueError, "APP103_NORMAL_MERGE_REQUIRED"):
-            p.validate(p.PREFIX+json.dumps(dict(q,version="1.26.0")), private=True)
+            p.validate(p.PREFIX+json.dumps(dict(q,version="1.26.0",assets=req("APP103","1.26.0")["assets"])), private=True)
         for change in (dict(head="9"*40),dict(run=99),dict(job=11),dict(attempt=2),dict(step=p.APP102_PRODUCT_STEP)):
             bad=copy.deepcopy(q)
             bad["proofs"][0 if "step" in change else 1].update(change)
-            with self.assertRaisesRegex(ValueError,"APP103_OWNING_PROOFS"):
+            reason = "DUPLICATE_PROOF" if "job" in change else "APP103_OWNING_PROOFS"
+            with self.assertRaisesRegex(ValueError,reason):
                 p.validate(p.PREFIX+json.dumps(bad),private=True)
 
     def test_recheck_binds_private_approval_and_blocks_drift(self):
