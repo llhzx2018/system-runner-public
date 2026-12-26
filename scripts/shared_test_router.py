@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 SCHEMA = "vf-shared-test-job/v1"
-PROJECTS = {"P11", "P12", "P07", "P08", "S01", "GOV01", "DEV02", "P04", "DEV01", "DEV03", "WEB01", "APP102", "APP101"}
+PROJECTS = {"P11", "P12", "P07", "P08", "S01", "GOV01", "DEV02", "P04", "DEV01", "DEV03", "WEB01", "APP102", "APP101", "APP103"}
 KINDS = {"lint", "unit", "build", "integration", "install_restore"}
 PRIVACY = {"PUBLIC_SAFE", "PRIVATE_SOURCE", "PRIVATE_EVIDENCE"}
 PROFILES = {"light", "normal", "heavy"}
@@ -93,8 +93,8 @@ def validate(job: object) -> dict:
                 or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "normal"
                 or job["kind"] != "build" or job["timeout_seconds"] > 1100):
             raise InvalidTask("DEV01_PAGE_REVIEW_SCOPE")
-    if job["project"] in {"DEV03", "WEB01", "APP102", "APP101"} or job["test_id"] == "native-control-review":
-        repos = {"DEV03": "llhzx2018/dev-wordpress", "WEB01": "llhzx2018/site-web", "APP102": "llhzx2018/app-wp-ops", "APP101": "llhzx2018/app-wp-theme"}
+    if job["project"] in {"DEV03", "WEB01", "APP102", "APP101", "APP103"} or job["test_id"] == "native-control-review":
+        repos = {"DEV03": "llhzx2018/dev-wordpress", "WEB01": "llhzx2018/site-web", "APP102": "llhzx2018/app-wp-ops", "APP101": "llhzx2018/app-wp-theme", "APP103": "llhzx2018/app-wp-m3u8"}
         if (repos.get(job["project"]) != source["repo"] or source["tree_sha"] is None
                 or job["test_id"] != "native-control-review" or job["kind"] != "lint"
                 or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"

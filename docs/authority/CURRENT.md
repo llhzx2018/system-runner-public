@@ -103,6 +103,10 @@ The existing `native-control-review` entry retains APP101 control exceptions #42
 
 APP101, APP102 and WEB01 use one PR file listing verified against both full Git trees. The authenticated private Owner source-review COMMENT must still bind current main, Source, Tree and all changed blobs for each reviewed successor. The listing stays local to metadata validation. Product tests, merge and release remain separate.
 
+For S01-C01/C02/C03 the same Owner-only review also covers changes to the three existing routing files (`AGENTS.md`, `VF_PROJECT.json`, `docs/authority/CURRENT.md`). An accompanying workflow edit may only apply the audited product delta filter to its existing main drift comparison. Only modifications of ordinary 100644 files at both ends are eligible. All product, candidate, checkout, identity and safety checks remain active. The private COMMENT binds the component, live base, source, tree and each reviewed blob. Run the existing owning architecture fixtures, GOV bridge, Git delta and static checks after validating the exact change. APP103 is limited to this routing scope.
+
+Once APP102 maintenance is present, preserve the full job including admission and retention. The existing paired workflow/test review can verify direct reuse of the unchanged archive functions in place of runtime workflow text execution. Changed workflow and fixture code is parsed only. No product build or deployment rights are granted by this review.
+
 ## Shared retained-original Private software Publisher
 
 The reviewed protected main admits one reusable exact Owner request comment on
