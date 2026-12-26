@@ -41,10 +41,10 @@ def lease(privacy="PUBLIC_SAFE",profile="light"):
 class BridgeTest(unittest.TestCase):
     def test_reviewed_native_projects_reach_only_their_exact_compare(self):
         from unittest.mock import MagicMock
-        from native_control_review import PROFILES, S01, failure_code
+        from native_control_review import PROFILES, S01, UPDATES, failure_code
         from shared_test_router import NATIVE_REPOS
         from shared_test_comment_request import PROJECT_REPOS
-        self.assertEqual(set(NATIVE_REPOS.values()), set(PROFILES) | set(S01))
+        self.assertEqual(set(NATIVE_REPOS.values()), set(PROFILES) | set(S01) | {UPDATES})
         api = GithubApiHTTPS("synthetic")
         api.opener = MagicMock()
         response = api.opener.open.return_value.__enter__.return_value

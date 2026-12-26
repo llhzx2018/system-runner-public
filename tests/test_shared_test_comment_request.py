@@ -68,6 +68,28 @@ class TestOwnerCommentGateway(unittest.TestCase):
                 for a,b in ((base,other),(other,base)):
                     self.assertEqual(product_delta(git,root,a,b,change), change)
 
+    def test_separate_execution_surfaces(self):
+        from native_control_review import (S01, UPDATES, APP101_FLOW, APP101_REPO,
+            MANIFEST_PROGRAMS, channel_path, execution_scope, channel_surface, static_surface)
+        self.assertTrue(execution_scope(UPDATES, set(MANIFEST_PROGRAMS)))
+        self.assertFalse(execution_scope(UPDATES, set(MANIFEST_PROGRAMS) | {"projects/change.json"}))
+        for repo, (_, component, flow, _) in S01.items():
+            self.assertTrue(execution_scope(repo, {flow, APP101_FLOW}))
+            self.assertFalse(execution_scope(repo, {flow, APP101_FLOW, "VERSION"}))
+            self.assertEqual(execution_scope(repo, {channel_path(component)}), repo != APP101_REPO)
+        old = {True: {"push": {"branches": ["main"]}, "pull_request": None},
+               "jobs": {"static-source-contract": {}, "native": {"if": "original"}}}
+        static_surface(old, None)
+        self.assertIsNone(old[True]["pull_request"])
+        self.assertEqual(old["jobs"]["native"], {"if": "original"})
+        old = 'for rel,pin in (("scripts/check_manifest_contract.py","' + "a"*40 + '"),):\n    v=file(rel,base)'
+        current = old.replace("rel,pin", "rel,ref,pin").replace("a"*40, "b"*40+'","'+"c"*40).replace("rel,base", "rel,ref")
+        channel_surface(old, current)
+        for bad in (current + "\npass", current.replace("rel,ref)", "rel,base)"),
+                    current.replace("b"*40, "main")):
+            with self.assertRaises(ValueError):
+                channel_surface(old, bad)
+
     def test_s01_routing_exact_review_and_isolated_guard(self):
         import inspect, textwrap
         from unittest.mock import Mock, patch

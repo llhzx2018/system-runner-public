@@ -14,6 +14,72 @@ import stat
 import zipfile
 from unittest.mock import patch
 
+@unittest.skipUnless(sys.platform == "linux", "Linux flock")
+class HeavyLockTests(unittest.TestCase):
+    def setUp(self):
+        import shared_test_lock as lock
+        from contextlib import ExitStack
+        self.lock = lock
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.queue = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.tickets = self.queue / "tickets"
+        for folder in (self.tickets, self.queue / "locks"):
+            folder.mkdir(mode=0o700)
+        self.host = self.queue / "host.lock"
+        self.host.touch(mode=0o600)
+        stack.enter_context(patch.dict(os.environ, GITHUB_RUN_ID="901"))
+        stack.enter_context(patch.object(lock, "GLOBAL", self.host))
+        stack.enter_context(patch.object(lock, "QUEUE", self.queue))
+        stack.enter_context(patch.object(lock, "_resources"))
+        self.capacity = stack.enter_context(patch.object(lock, "_capacity"))
+
+    def attempt(self, path):
+        with path.open() as f:
+            self.lock.fcntl.flock(f, self.lock.fcntl.LOCK_EX | self.lock.fcntl.LOCK_NB)
+
+    def test_real_contention_and_release_after_exception(self):
+        for num in "123":
+            component = "S01-C0" + num
+            project = self.queue / "locks" / ("project-" + component + ".lock")
+            with self.assertRaisesRegex(RuntimeError, "cleanup"):
+                with self.lock.heavy_lock(component):
+                    self.assertEqual(list(self.tickets.iterdir()), [])
+                    for path in (self.host, project):
+                        with self.assertRaises(BlockingIOError):
+                            self.attempt(path)
+                    raise RuntimeError("cleanup")
+            self.attempt(self.host)
+            self.attempt(project)
+        self.assertEqual(self.capacity.call_count, 3)
+
+    def test_wait_for_older_peer_then_refuse_bad_capacity(self):
+        peer = self.tickets / "a.json"
+        peer.touch(mode=0o600)
+        peer.write_text('{"resources":["heavy"]}')
+        def advance(_):
+            self.attempt(self.host)
+            self.assertEqual(json.loads((self.tickets / "app102-901.json").read_text()),
+                             {"resources": ["heavy", "project-S01-C02"]})
+            peer.unlink()
+        self.capacity.side_effect = ValueError("RESOURCE_CAPACITY")
+        with patch.object(self.lock.time, "sleep", side_effect=advance) as wait:
+            with self.assertRaisesRegex(ValueError, "RESOURCE_CAPACITY"):
+                with self.lock.heavy_lock("S01-C02"):
+                    self.fail()
+            wait.assert_called_once_with(1)
+        self.assertEqual(list(self.tickets.iterdir()), [])
+        self.attempt(self.host)
+
+    def test_bad_lock_and_unknown_project(self):
+        self.host.chmod(0o644)
+        for component, reason in (("S01-C04", "LOCK_PROJECT"), ("S01-C01", "LOCK_IDENTITY")):
+            with self.assertRaisesRegex(ValueError, reason):
+                with self.lock.heavy_lock(component):
+                    self.fail()
+        self.assertEqual(list(self.tickets.iterdir()), [])
+
+
 class SharedExecutionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -16,6 +16,7 @@ on:
       - 'scripts/shared_test_cache.py'
       - 'tests/test_shared_test_cache.py'
       - 'scripts/shared_test_execution.py'
+      - 'scripts/shared_test_lock.py'
       - 'tests/test_shared_test_execution.py'
       - 'scripts/shared_test_result.py'
       - 'tests/test_shared_test_result.py'
