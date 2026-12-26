@@ -17,6 +17,9 @@ on:
       - 'tests/test_shared_test_cache.py'
       - 'scripts/shared_test_execution.py'
       - 'scripts/shared_test_lock.py'
+      - 'scripts/s01_native_static.py'
+      - '.github/actions/s01-static/**'
+      - 'tests/test_s01_native_static.py'
       - 'tests/test_shared_test_execution.py'
       - 'scripts/shared_test_result.py'
       - 'tests/test_shared_test_result.py'
@@ -96,6 +99,9 @@ jobs:
       - name: Verify common trusted process and stack detection
         shell: bash
         run: python3 -m unittest discover -s tests -p test_shared_test_execution.py -v
+
+      - name: Verify native static admission and adoption
+        run: python3 -m unittest discover -s tests -p test_s01_native_static.py -v
 
       - name: Verify shared multi-project admission policy
         shell: bash
