@@ -536,3 +536,36 @@ class SharedManualTests(unittest.TestCase):
         for a,b in ((doc,""),(doc,doc+"\nS03_WEB01_APP_DEPLOYED_TEMPLATE=x"),(doc.replace(source,"e"*40),doc.replace(source,"e"*40))):
             with self.assertRaises(ValueError): retained_template(q,source,a,b)
         with self.assertRaises(ValueError): retained_template({"target":"W01_APP"},source,doc,doc)
+
+
+class IndependentCanonicalProofDiagnosticsTest(unittest.TestCase):
+    def test_exact_markers_and_fail_closed_diagnostics(self):
+        from scripts.pages_independent_readback import verify_canonical_log
+        deployment = "11111111-2222-3333-4444-555555555555"
+        group = b"##[group]Run python3 -B -m scripts.pages_fixed_control deploy"
+        marker = b"PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT=" + deployment.encode() + b";NATIVE_HOSTS=11"
+        bodies = [group, b"##[endgroup]", b"ACTUAL_HANDOFF_BYTES=PASS;FILES=157",
+                  b"PROVIDER_WRITE_ATTEMPTED=YES", marker, b"##[group]Run cleanup"]
+        def fixture(rows, label=b"Exact approved Direct Upload and canonical Provider readback"):
+            return b"\n".join(b"deploy\t"+label+b"\t2026-12-26T09:02:%02d.1234567Z "%i+body
+                              for i,body in enumerate(rows))
+        verify_canonical_log(fixture(bodies), deployment)
+        verify_canonical_log(fixture(bodies, b"UNKNOWN STEP"), deployment)
+        cases = [
+            (fixture(bodies)+b"\n"+marker, "UNPARSED_MARKER"),
+            (fixture(bodies[1:]), "COMMAND_GROUP_COUNT"),
+            (fixture(bodies[:4]+bodies[5:]), "SUCCESS_MARKER_COUNT"),
+            (fixture(bodies[:-1]), "NEXT_GROUP"),
+            (fixture([*bodies[:4], bodies[-1], marker]), "GROUP_BOUNDARY"),
+            (fixture(bodies, b"Other step"), "STEP_LABEL"),
+            (fixture([*bodies[:4], marker.replace(b"NATIVE_HOSTS=11", b"NATIVE_HOSTS=0"), bodies[-1]]),
+             "DEPLOYMENT_MARKER"),
+            (fixture([bodies[0], *bodies[2:]]), "ENDGROUP_COUNT"),
+            (fixture([*bodies[:2], *bodies[3:]]), "REHASH_COUNT"),
+            (fixture([*bodies[:3], *bodies[4:]]), "WRITE_COUNT"),
+            (fixture([bodies[0], bodies[1], bodies[3], bodies[2], *bodies[4:]]), "MARKER_ORDER"),
+            (fixture(bodies).replace(b"T09:02:03.", b"T09:02:01."), "TIMESTAMP_ORDER"),
+        ]
+        for raw, code in cases:
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, "^READBACK_CANONICAL_PROOF_"+code+"$"):
+                verify_canonical_log(raw, deployment)

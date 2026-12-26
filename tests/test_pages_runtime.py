@@ -324,9 +324,12 @@ class Web01BrowserReceiptTest(unittest.TestCase):
                 ("WEB01_DEV014_FIVE_DUTIES_REAL_BROWSER=PASS;WIDTH="+str(width)+
                  ";AREAS=2;VIEWS=10;THEMES=2;REAL_MODULES=12;EXPERIENCES=11").encode()
                 for width in (390,768,1440)]
-            for lines in ([receipt], progress+[receipt]):
+            current = [line.replace(b"REAL_MODULES=12", b"REAL_MODULES=13") for line in progress]
+            for lines in ([receipt], progress+[receipt], current+[receipt]):
                 require_web01_browser_receipt(b"\n".join(lines)+b"\n", "dev", host)
             for lines in (progress, progress[:2]+[receipt], progress[::-1]+[receipt],
+                          current[:2]+progress[2:]+[receipt],
+                          [line.replace(b"REAL_MODULES=13", b"REAL_MODULES=14") for line in current]+[receipt],
                           progress+[receipt,receipt], [b"unknown",receipt],
                           progress+[receipt.replace(host.encode(),b"wrong.example")],
                           [receipt.replace(b"390,768,1440",b"390,1440")]):
@@ -365,3 +368,33 @@ class Web01AnalyticsCompatibilityTest(unittest.TestCase):
         result = subprocess.run(['node', '--test', 'tests/test_pages_analytics.mjs'], cwd=root,
                                 capture_output=True, text=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class PublicFileMismatchDiagnosticsTest(unittest.TestCase):
+    def test_exact_gate_and_complete_public_response_digest(self):
+        from io import BytesIO
+        from hashlib import sha256
+        from unittest.mock import patch
+        from scripts.pages_runtime import require_public_response
+        url = "https://vf-dev.pages.dev/release.json"
+        class Response(BytesIO):
+            status = 200
+            headers = {"CF-Cache-Status": "HIT", "Age": "7"}
+            def geturl(self):
+                return url
+        expected, actual = b"expected", b"actual much longer"
+        with patch("builtins.print") as output:
+            require_public_response(Response(expected), url, "release.json", expected)
+            output.assert_not_called()
+        with patch("builtins.print") as output, self.assertRaisesRegex(ValueError, "^PUBLIC_FILE_BYTES$"):
+            require_public_response(Response(actual), url, "release.json", expected)
+        line = output.call_args.args[0]
+        for part in ("FILE=release.json", "HTTP=200", "EXPECTED_BYTES=8",
+                     "ACTUAL_BYTES="+str(len(actual)), "EXPECTED_SHA256="+sha256(expected).hexdigest(),
+                     "ACTUAL_SHA256="+sha256(actual).hexdigest(), "CF_CACHE=HIT", "AGE=7"):
+            self.assertIn(part, line)
+        self.assertNotIn(actual.decode(), line)
+        response = Response(expected)
+        response.status = 206
+        with patch("builtins.print"), self.assertRaisesRegex(ValueError, "^PUBLIC_FILE_BYTES$"):
+            require_public_response(response, url, "release.json", expected)
