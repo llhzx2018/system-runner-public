@@ -103,6 +103,88 @@ APP101_PROFILES = {
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
 
+
+# Exact Owner-authorized four-file product proof adaptation, not a new generic
+# execution profile. The source review must still be authenticated on its PR.
+APP101_PROOF_IDENTITY = (
+    "0917c7b44aeda21ba60202d87e2c6367e0db8617",
+    "f3e6a077e5f407beb803717117ad1827b77fcc1f",
+    "9625b14f23697e9107596ee98c70b98e529d8e53",
+)
+APP101_PROOF_BLOBS = {
+    APP101_FLOW: "54c775249485a17b356f81ed6b3057eaeb27a58d",
+    "tests/app101-maintenance-proof.py": "e90ad8a93cf20bb1838c133595afe87cf3f8f6a0",
+    "tests/app101-maintenance-fixture.php": "c98d5d0044797e5c5381070ebd93fa955350cd16",
+    "tests/unit/test_app101_maintenance_proof.py": "6cdd837a046deab52804a3fa3b7fa095e339099c",
+}
+APP101_PROOF_DIFF = {p: "modified" if p == APP101_FLOW else "added" for p in APP101_PROOF_BLOBS}
+APP101_PRIOR_FLOW = "783399521d20a6a7a0ca0ef14f7d7eb5eb51b6cf"
+
+
+def blob_id(raw):
+    return hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+
+
+def app101_proof_identity(meta, blobs):
+    need((meta.get("base"), meta.get("head"), meta.get("tree")) == APP101_PROOF_IDENTITY
+         and set(meta.get("paths", [])) == set(APP101_PROOF_DIFF)
+         and blobs == APP101_PROOF_BLOBS, "CONTROL_APP101_MAINTENANCE_SCOPE")
+
+
+def app101_proof_reviewed(api, meta):
+    blobs = reviewed_files(api, meta, APP101_REPO, APP101_PROOF_DIFF, "APP101")
+    app101_proof_identity(meta, blobs)
+    return blobs
+
+
+def app101_product_proof_review(root, gov, env, meta, git_bytes):
+    import yaml
+    app101_proof_identity(meta, meta["reviewed_blobs"])
+    prior = git_bytes(root, "show", meta["base"] + ":" + APP101_FLOW)
+    need(blob_id(prior) == APP101_PRIOR_FLOW, "CONTROL_APP101_MAINTENANCE_SCOPE")
+    for path, blob in APP101_PROOF_BLOBS.items():
+        raw = (root / path).read_bytes()
+        need(blob_id(raw) == blob, "CONTROL_FROZEN_BLOB")
+        if path.endswith(".py"):
+            compile(raw, "<reviewed-app101-helper>", "exec")
+    old = yaml.safe_load(prior)
+    new = yaml.safe_load((root / APP101_FLOW).read_bytes())
+    # Exact bytes above bind the already source-reviewed changes. Independently
+    # verify that all other jobs, repository triggers, permissions and native
+    # credential-bearing/checkout steps are unchanged. Never run candidate code.
+    need(set(old) == set(new) and set(old["jobs"]) == set(new["jobs"]), "CONTROL_PRESERVE_EXISTING")
+    a, b = old["jobs"]["native"], new["jobs"]["native"]
+    need({k:v for k,v in a.items() if k not in ("if","steps")} ==
+         {k:v for k,v in b.items() if k not in ("if","steps")}, "CONTROL_PRESERVE_EXISTING")
+    need(a["steps"][1:-2] == b["steps"][1:-3], "CONTROL_PRESERVE_EXISTING")
+    need(len(syntax_blocks(b, root, env)) == 3, "CONTROL_PYTHON_COVERAGE")
+    new["jobs"]["native"] = a
+    need(old == new, "CONTROL_PRESERVE_EXISTING")
+    print("APP101_PRODUCT_PROOF_CONTROL_SCOPE=PASS", flush=True)
+    s01_static(root, gov, env, meta, "S01-C01")
+
+
+def app101_search_handoff_surface(old, new):
+    """One successor: substitute the exact #433 generated-asset product pin only."""
+    code = "CONTROL_APP101_MAINTENANCE_SCOPE"
+    need(blob_id(old) == APP101_PROOF_BLOBS[APP101_FLOW], code)
+    prior_source = "f2efdfccb0d71c59084a6d774a306bd728594541"
+    prior_tree = "2759f509d30b5a0af090094802fa9d70427de8d3"
+    old_a = f'              433:("{prior_source}","{prior_tree}","app101-search-build-output"),\n'
+    old_r = (f'                  "{prior_source}":("{prior_tree}","app101-search-build-output",'
+             '["frontend/public-static-search.ts","tests/public-static-search-browser.cjs"]),\n')
+    text = new.decode("utf-8")
+    hits = re.findall(r'^ {14}433:\("([0-9a-f]{40})","([0-9a-f]{40})","app101-static-search-browser"\),$', text, re.M)
+    need(len(hits) == 1, code)
+    source, tree = hits[0]
+    need(source != tree and source.encode() not in old and tree.encode() not in old, code)
+    new_a = f'              433:("{source}","{tree}","app101-static-search-browser"),\n'
+    new_r = (f'                  "{source}":("{tree}","app101-static-search-browser",'
+             '["frontend/public-static-search.ts","tests/public-static-search-browser.cjs","src/assets/js/modules/public-static-search.js"]),\n')
+    need(old.count(old_a.encode()) == old.count(old_r.encode()) == 1, code)
+    need(old.replace(old_a.encode(), new_a.encode(), 1).replace(old_r.encode(), new_r.encode(), 1) == new, code)
+
+
 def app101_profile(pr):
     """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
     need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
@@ -783,8 +865,11 @@ def execution_review(root, gov, env, meta, git_bytes):
         if (repo == APP101_REPO and set(meta["paths"]) == {APP101_FLOW}
                 and meta["pr"] not in APP101_PROFILES
                 and re.search(r"(?m)^ {10}maintenance=\{", current)):
-            app101_maintenance_surface(git_bytes(root, "show", meta["base"] + ":" + path),
-                                       (root / path).read_bytes(), meta["base"])
+            prior_bytes = git_bytes(root, "show", meta["base"] + ":" + path)
+            if blob_id(prior_bytes) == APP101_PROOF_BLOBS[APP101_FLOW]:
+                app101_search_handoff_surface(prior_bytes, (root / path).read_bytes())
+            else:
+                app101_maintenance_surface(prior_bytes, (root / path).read_bytes(), meta["base"])
             need(len(syntax_blocks(new["jobs"]["native"], root, env)) == 3,
                  "CONTROL_PYTHON_COVERAGE")
             print("APP101_MAINTENANCE_CONTROL_SCOPE=PASS", flush=True)
@@ -868,6 +953,11 @@ def _review_metadata(api, repo, source, tree):
         return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
+        if repo == APP101_REPO and (source, tree) == APP101_PROOF_IDENTITY[1:]:
+            meta = control_metadata(api, source, tree,
+                                    profile=("llhzx2018/"+repo, rid, set(APP101_PROOF_DIFF)))
+            blobs = app101_proof_reviewed(api, meta)
+            return dict(meta, repo=repo, reviewed_blobs=blobs, product_proof=True)
         allowed = APP101_PATHS if repo == APP101_REPO else APP102_PATHS if repo == APP102_REPO else set()
         allowed = allowed | {APP101_FLOW, channel_path(component)}
         meta = control_metadata(api, source, tree,
@@ -1239,6 +1329,7 @@ def review():
     meta=json.loads(review_file().read_text())
     repo=meta["repo"]
     execution = meta.get("execution") is True
+    product_proof = meta.get("product_proof") is True
     path=S01[repo][2] if repo in S01 else None if repo == UPDATES else PROFILES[repo][1]
     routing = meta.get("routing") is True
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
@@ -1251,7 +1342,10 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
-        need((execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
+        if product_proof:
+            need(repo == APP101_REPO and not execution and not routing, "CONTROL_FROZEN_IDENTITY")
+            app101_proof_identity(meta, meta["reviewed_blobs"])
+        need(product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and execution_scope(repo, set(meta["paths"]))) or
              (routing and repo in S01 and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and set(meta["paths"]) & ROUTING and set(meta["paths"]) <= ROUTING | {path}) or
@@ -1273,7 +1367,9 @@ def review():
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
-        if routing or execution:
+        if product_proof:
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP101_PROOF_DIFF.items()}
+        elif routing or execution:
             expected={"M\t"+p for p in meta["reviewed_blobs"]}
         elif repo==APP101_REPO:
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in app101_profile(meta["pr"]).items()}
@@ -1282,7 +1378,9 @@ def review():
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        if execution:
+        if product_proof:
+            app101_product_proof_review(root,gov,env,meta,git_bytes)
+        elif execution:
             execution_review(root,gov,env,meta,git_bytes)
         elif routing:
             routing_review(root,gov,env,meta,git_bytes)
