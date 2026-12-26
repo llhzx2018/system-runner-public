@@ -1220,5 +1220,58 @@ class TestApp101MaintenanceSurface(unittest.TestCase):
             app101_maintenance_surface(*app101_maintenance_fixture(source="1"*40), "a"*40)
 
 
+
+class TestApp101ProductProofScope(unittest.TestCase):
+    def test_exact_four_file_owner_review_and_denials(self):
+        from native_control_review import (APP101_PROOF_IDENTITY, APP101_PROOF_DIFF,
+            APP101_PROOF_BLOBS, app101_proof_reviewed, app101_review_marker, OID, OWNER)
+        base, head, tree = APP101_PROOF_IDENTITY
+        meta = dict(base=base, head=head, tree=tree, pr=9999, paths=sorted(APP101_PROOF_DIFF),
+                    verified_files=[dict(filename=p, status=status, sha=APP101_PROOF_BLOBS[p])
+                                    for p,status in APP101_PROOF_DIFF.items()])
+        review = dict(state="COMMENTED", commit_id=head, user=dict(id=OID, login=OWNER),
+                      author_association="OWNER", submitted_at="fixture",
+                      body=app101_review_marker(meta, APP101_PROOF_BLOBS))
+        def accept(m, reviews):
+            return app101_proof_reviewed(lambda method,path: reviews, m)
+        self.assertEqual(accept(meta,[review]), APP101_PROOF_BLOBS)
+        for key in ("base","head","tree"):
+            bad=copy.deepcopy(meta);bad[key]="0"*40
+            r=copy.deepcopy(review);r["commit_id"]=bad["head"];r["body"]=app101_review_marker(bad,APP101_PROOF_BLOBS)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                accept(bad,[r])
+        bad=copy.deepcopy(meta);bad["verified_files"][0]["sha"]="0"*40
+        blobs={row["filename"]:row["sha"] for row in bad["verified_files"]}
+        r=copy.deepcopy(review);r["body"]=app101_review_marker(bad,blobs)
+        with self.assertRaises(ValueError): accept(bad,[r])
+        bad=copy.deepcopy(meta);bad["verified_files"][1]["status"]="modified"
+        with self.assertRaises(ValueError): accept(bad,[review])
+        bad=copy.deepcopy(meta);bad["paths"].append("tests/unreviewed.py")
+        with self.assertRaises(ValueError): accept(bad,[review])
+        for reviews in ([], [review,review], [dict(review,author_association="MEMBER")],
+                        [dict(review,user={"id":0,"login":OWNER})], [dict(review,commit_id="0"*40)]):
+            with self.assertRaises(ValueError): accept(meta,reviews)
+
+    def test_exact_search_pin_only(self):
+        from unittest.mock import patch
+        from native_control_review import app101_search_handoff_surface, APP101_PROOF_BLOBS, APP101_FLOW
+        a="f2efdfccb0d71c59084a6d774a306bd728594541"; b="2759f509d30b5a0af090094802fa9d70427de8d3"
+        old=(f'              433:("{a}","{b}","app101-search-build-output"),\n'
+             f'                  "{a}":("{b}","app101-search-build-output",["frontend/public-static-search.ts","tests/public-static-search-browser.cjs"]),\n'
+             'permissions: read\nwith heavy_lock("S01-C01"):\n').encode()
+        src="c"*40;tree="d"*40
+        new=old.replace(a.encode(),src.encode()).replace(b.encode(),tree.encode()).replace(
+            b"app101-search-build-output",b"app101-static-search-browser").replace(
+            b'"tests/public-static-search-browser.cjs"]),',b'"tests/public-static-search-browser.cjs","src/assets/js/modules/public-static-search.js"]),')
+        with patch.dict(APP101_PROOF_BLOBS,{APP101_FLOW:__import__("hashlib").sha1(b"blob "+str(len(old)).encode()+b"\0"+old).hexdigest()}):
+            app101_search_handoff_surface(old,new)
+            for bad in (old, new.replace(b"permissions: read",b"permissions: write"),
+                        new.replace(b'with heavy_lock("S01-C01"):',b'if True:'),
+                        new.replace(b"src/assets/js/modules/public-static-search.js",b"src/inc/update/identity.php"),
+                        new.replace(src.encode(),a.encode()),new.replace(tree.encode(),src.encode()),
+                        new.replace(b"433:",b"385:"),new.replace(b"app101-static-search-browser",b"app101-native-install")):
+                with self.assertRaises(ValueError): app101_search_handoff_surface(old,bad)
+
+
 if __name__ == "__main__":
     unittest.main()
