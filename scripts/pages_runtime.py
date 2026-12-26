@@ -729,6 +729,42 @@ def deploy(before_write=None):
     print("PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT=" + deployment + ";NATIVE_HOSTS=" + str(hosts))
 
 
+def require_public_response(response, url, name, expected):
+    """Keep the exact byte gate; emit only bounded public-file diagnostics."""
+    status = response.status
+    same_url = response.geturl() == url
+    actual = response.read(len(expected) + 1)
+    if status == 200 and same_url and actual == expected:
+        return
+    # Only on a failed comparison, finish the same response within the
+    # existing retained bundle size bound. Never hash a truncated body as
+    # if it were complete, print response text, or issue a second request.
+    limit = 50_000_000
+    actual_size, actual_sha = "UNKNOWN", "UNKNOWN"
+    try:
+        if len(actual) <= limit:
+            actual += response.read(limit + 1 - len(actual))
+            if len(actual) <= limit:
+                actual_size, actual_sha = str(len(actual)), digest(actual)
+    except (OSError, ValueError):
+        pass
+    cache = response.headers.get("CF-Cache-Status", "").upper()
+    if cache not in ("HIT", "MISS", "BYPASS", "EXPIRED", "STALE", "DYNAMIC", "REVALIDATED", "UPDATING"):
+        cache = "UNKNOWN"
+    age = response.headers.get("Age", "")
+    if not re.fullmatch(r"[0-9]{1,10}", age):
+        age = "UNKNOWN"
+    encoding = response.headers.get("Content-Encoding", "identity").lower()
+    if encoding not in ("identity", "gzip", "br", "deflate", "zstd"):
+        encoding = "UNKNOWN"
+    print("PUBLIC_FILE_MISMATCH;FILE=" + quote(name, safe="/") +
+          ";HTTP=" + str(status) + ";URL_EXACT=" + ("YES" if same_url else "NO") +
+          ";EXPECTED_BYTES=" + str(len(expected)) + ";ACTUAL_BYTES=" + actual_size +
+          ";EXPECTED_SHA256=" + digest(expected) + ";ACTUAL_SHA256=" + actual_sha +
+          ";CF_CACHE=" + cache + ";AGE=" + age + ";ENCODING=" + encoding)
+    deny("PUBLIC_FILE_BYTES")
+
+
 def public_bytes():
     q, site = check_handoff()
     host = q["pages_project"] + ".pages.dev"
@@ -744,8 +780,7 @@ def public_bytes():
         url = "https://" + host + "/" + ("" if name == "index.html" else quote(name, safe="/"))
         with transport.open(Request(url, headers={"User-Agent": "VF-S03-Pages-Readback/1",
                             "Cache-Control": "no-cache"}), timeout=25) as response:
-            require(response.status == 200 and response.geturl() == url
-                    and response.read(len(expected) + 1) == expected, "PUBLIC_FILE_BYTES")
+            require_public_response(response, url, name, expected)
             if name == "index.html":
                 require(response.headers.get("X-Content-Type-Options", "").lower() == "nosniff", "PUBLIC_NOSNIFF")
                 if q["target"] == "W01" or q["target"] in WEB01_SITES:
@@ -779,13 +814,17 @@ def require_web01_browser_receipt(result, site_id, host):
         require(bool(exact) or (bool(blocked) and not host.endswith(".pages.dev")
                 and 0 < int(blocked[2])-int(blocked[1]) <= 2048
                 and blocked[3] != blocked[4]), "WEB01_ANALYTICS_RECEIPT")
-    legacy_progress = [
-        ("WEB01_DEV014_FIVE_DUTIES_REAL_BROWSER=PASS;WIDTH=" + str(width) +
-         ";AREAS=2;VIEWS=10;THEMES=2;REAL_MODULES=12;EXPERIENCES=11").encode()
-        for width in (390, 768, 1440)
+    # Two exact reviewed owning progress formats: historical 12 modules
+    # and v0.1.8 with the additional STO01 module (13). Never accept mixed
+    # counts, unknown lines, or a missing final host/viewport receipt.
+    reviewed_progress = [
+        [("WEB01_DEV014_FIVE_DUTIES_REAL_BROWSER=PASS;WIDTH=" + str(width) +
+          ";AREAS=2;VIEWS=10;THEMES=2;REAL_MODULES=" + str(modules) + ";EXPERIENCES=11").encode()
+         for width in (390, 768, 1440)]
+        for modules in (12, 13)
     ]
     require(lines == [expected] or
-            (site_id == "dev" and lines == legacy_progress + [expected]),
+            (site_id == "dev" and any(lines == progress + [expected] for progress in reviewed_progress)),
             "WEB01_ONLINE_BROWSER_PROOF")
     if details is not None:
         print("WEB01_BROWSER_HOST="+host+";"+details.decode("ascii"))

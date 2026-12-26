@@ -80,19 +80,22 @@ def verify_canonical_log(raw, deployment):
                          rb"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) (.*)", line)
         if m is None:
             require(marker not in line and command_group not in line,
-                    "READBACK_CANONICAL_PROOF")
+                    "READBACK_CANONICAL_PROOF_UNPARSED_MARKER")
             continue
         records.append(m.groups())
     starts = [i for i, (_, _, body) in enumerate(records) if body == command_group]
     proofs = [i for i, (_, _, body) in enumerate(records) if marker in body]
-    require(len(starts) == len(proofs) == 1, "READBACK_CANONICAL_PROOF")
+    require(len(starts) == 1, "READBACK_CANONICAL_PROOF_COMMAND_GROUP_COUNT")
+    require(len(proofs) == 1, "READBACK_CANONICAL_PROOF_SUCCESS_MARKER_COUNT")
     start, proof = starts[0], proofs[0]
     end = next((i for i in range(start + 1, len(records))
                 if records[i][2].startswith(b"##[group]")), None)
-    require(end is not None and start < proof < end and
-            all(label in labels for label, _, _ in records[start:proof+1]) and
-            re.fullmatch(re.escape(expected) + rb"[1-9][0-9]*", records[proof][2]),
-            "READBACK_CANONICAL_PROOF")
+    require(end is not None, "READBACK_CANONICAL_PROOF_NEXT_GROUP")
+    require(start < proof < end, "READBACK_CANONICAL_PROOF_GROUP_BOUNDARY")
+    require(all(label in labels for label, _, _ in records[start:proof+1]),
+            "READBACK_CANONICAL_PROOF_STEP_LABEL")
+    require(re.fullmatch(re.escape(expected) + rb"[1-9][0-9]*", records[proof][2]),
+            "READBACK_CANONICAL_PROOF_DEPLOYMENT_MARKER")
     # GitHub's group encloses command setup; actual stdout follows endgroup.
     # Require the exact rehash and write-attempt records before canonical
     # success, all within the same command's output and before the next group.
@@ -101,15 +104,17 @@ def verify_canonical_log(raw, deployment):
     rehashed = [i for i,v in enumerate(body) if re.fullmatch(
         rb"ACTUAL_HANDOFF_BYTES=PASS;FILES=[1-9][0-9]*", v)]
     written = [i for i,v in enumerate(body) if v == b"PROVIDER_WRITE_ATTEMPTED=YES"]
-    require(len(closed) == len(rehashed) == len(written) == 1 and
-            closed[0] < rehashed[0] < written[0], "READBACK_CANONICAL_PROOF")
+    require(len(closed) == 1, "READBACK_CANONICAL_PROOF_ENDGROUP_COUNT")
+    require(len(rehashed) == 1, "READBACK_CANONICAL_PROOF_REHASH_COUNT")
+    require(len(written) == 1, "READBACK_CANONICAL_PROOF_WRITE_COUNT")
+    require(closed[0] < rehashed[0] < written[0], "READBACK_CANONICAL_PROOF_MARKER_ORDER")
     try:
         stamps = [datetime.fromisoformat(row[1].decode("ascii").replace("Z","+00:00"))
                   for row in records[start:proof+1]]
     except (ValueError, UnicodeError):
-        raise ValueError("READBACK_CANONICAL_PROOF") from None
+        raise ValueError("READBACK_CANONICAL_PROOF_TIMESTAMP_FORMAT") from None
     require(all(a <= b for a,b in zip(stamps, stamps[1:])),
-            "READBACK_CANONICAL_PROOF")
+            "READBACK_CANONICAL_PROOF_TIMESTAMP_ORDER")
 
 
 def prior_log(rid, dep, deployment):
@@ -300,6 +305,11 @@ def browser():
         require(git("rev-parse","HEAD")==src and git("rev-parse","HEAD^{tree}")==tree
                 and not git("status","--porcelain","--untracked-files=all"),"READBACK_CHECKOUT")
         if root==private:require(git("rev-parse","HEAD:"+VERIFIER)==req["verifier"],"READBACK_VERIFIER_BLOB")
+    # Recheck the existing native-host byte gate before the owning browser.
+    # This is the same strict read-only verifier as deployment, not another
+    # write or a substitute for the exact dual-host browser receipts below.
+    os.environ["EXPECTED_MANIFEST"]=env["EXPECTED_MANIFEST"]
+    runtime.public_bytes()
     p=subprocess.run([sys.executable,"-B","-m","scripts.pages_runtime","browser",str(private)],
                      cwd=public,env=env,capture_output=True,timeout=1200)
     require(p.returncode==0,"READBACK_OWNING_BROWSER_FAILED")
