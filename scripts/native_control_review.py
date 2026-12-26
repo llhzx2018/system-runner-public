@@ -565,13 +565,162 @@ def routing_review(root, gov, env, meta, git_bytes):
     s01_static(root, gov, env, meta, component)
 
 
+UPDATES = "system-updates"
+# Only these independently audited, stdlib-only test inputs may execute.
+# Never import modules from the transient PR checkout.
+MANIFEST_PROGRAMS = {
+    "scripts/check_manifest_contract.py": "133665836ce451ff8e354b6ea70882ea379ce3287101b4ce0b6d0a8780142e83",
+    "scripts/test_manifest_identity_contract.py": "bc4e54d0383c2a9b5901c0863e5d2f1f5074301c2b8b8fbcbbeb49f688ab16ea",
+}
+
+
+def manifest_review(root, env):
+    with tempfile.TemporaryDirectory(dir=env["TMPDIR"]) as tmp:
+        work = Path(tmp)
+        for group in ("scripts", "schemas", "projects"):
+            (work / group).mkdir()
+        for path, digest in MANIFEST_PROGRAMS.items():
+            raw = (root / path).read_bytes()
+            need(hashlib.sha256(raw).hexdigest() == digest, "CONTROL_FROZEN_BLOB")
+            (work / path).write_bytes(raw)
+        for group in ("schemas", "projects"):
+            for path in (root / group).glob("*.json"):
+                need(path.is_file() and not path.is_symlink(), "CONTROL_REGULAR_BLOB")
+                (work / group / path.name).write_bytes(path.read_bytes())
+        def run(name):
+            result = subprocess.run(["python3", "-B", "-E", "-s", "scripts/" + name],
+                                    cwd=work, env=env, capture_output=True, timeout=45)
+            need(result.returncode == 0, "CONTROL_MANIFEST")
+            return result.stdout
+        audit = json.loads(run("check_manifest_contract.py"))
+        need(audit["status"] == "PASS" and audit["manifest_count"] > 0 and
+             audit["manifest_count"] == len(list((work/"projects").glob("*.json"))) and
+             b"PERMANENT_SCHEMA_MODE_REGRESSION=PASS" in run("test_manifest_identity_contract.py"),
+             "CONTROL_MANIFEST")
+        print("MANIFEST_INVENTORY_AND_IDENTITY=PASS", flush=True)
+
+
+def channel_path(component):
+    return f"tests/app10{component[-1]}-issued-channel-inputs.py"
+
+
+def execution_scope(repo, paths):
+    if repo == UPDATES:
+        return paths == set(MANIFEST_PROGRAMS)
+    _, component, flow, _ = S01[repo]
+    return paths == {APP101_FLOW, flow} or (
+        repo != APP101_REPO and paths == {channel_path(component)})
+
+
+def execution_review(root, gov, env, meta, git_bytes):
+    import yaml
+    repo = meta["repo"]
+    for path, blob in meta["reviewed_blobs"].items():
+        raw = (root / path).read_bytes()
+        need(hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() == blob,
+             "CONTROL_FROZEN_BLOB")
+        if path.endswith(".py"):
+            compile(raw, "<reviewed-source>", "exec")
+    if repo == UPDATES:
+        manifest_review(root, env)
+        return
+    _, component, flow, _ = S01[repo]
+    for path in meta["paths"]:
+        prior = git_bytes(root, "show", meta["base"] + ":" + path).decode()
+        current = (root / path).read_text()
+        if path == channel_path(component):
+            channel_surface(prior, current)
+            print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
+            continue
+        old, new = yaml.safe_load(prior), yaml.safe_load(current)
+        if path == APP101_FLOW:
+            static_surface(old, new)
+        if path == flow:
+            job = new["jobs"]["native"]
+            syntax_blocks(job, root, env)
+            lock_surface(old["jobs"]["native"], job, component)
+            new["jobs"]["native"] = old["jobs"]["native"]
+        need(old == new, "CONTROL_PRESERVE_EXISTING")
+        print("S01_WORKFLOW_SCOPE=PASS", flush=True)
+    s01_static(root, gov, env, meta, component)
+
+
+def static_surface(old, new):
+    # Only a post-merge duplicate for metadata, never PR eligibility.
+    old[True]["push"]["paths-ignore"] = sorted(ROUTING)
+    old["jobs"]["static-source-contract"]["concurrency"] = {
+        "group": "s01-static-${{ github.event.pull_request.number || github.run_id }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
+def lock_surface(old, new, component):
+    # Require the same job, runner, steps, authorization, secrets and cleanups.
+    # Check the dependency actually checked out by this trusted workflow.
+    from copy import deepcopy
+    expected = deepcopy(old)
+    public = Path(__file__).resolve().parents[1]
+    def rev(ref):
+        return subprocess.check_output(["git", "-C", str(public), "rev-parse", ref],
+                                       timeout=10, stderr=subprocess.DEVNULL).decode().strip()
+    pin = rev("HEAD")
+    checkouts = [s["with"] for s in expected["steps"]
+                 if s.get("with", {}).get("repository") == "llhzx2018/system-runner-public"]
+    need(len(checkouts) == 1, "CONTROL_CHECKOUT_ACTIONS")
+    previous = checkouts[0]["ref"]
+    checkouts[0]["ref"] = pin
+    count = 0
+    for step in expected["steps"]:
+        code = step.get("run", "")
+        if previous in code:
+            code = code.replace(previous, pin)
+            for name in ("shared_test_execution", "shared_private_publisher"):
+                code = re.sub(r'(' + name + r'\.py"\)==")[a-f0-9]{40}',
+                              lambda m: m[1] + rev("HEAD:scripts/" + name + ".py"), code)
+        if "def heavy_lock():" in code:
+            start = code.index("@contextmanager\ndef heavy_lock():")
+            end = code.index("ticket.unlink(missing_ok=True)", start) + len("ticket.unlink(missing_ok=True)\n")
+            code = (code[:start] + code[end:]).replace(", fcntl,", ",")
+            code = code.replace("import ExitStack, contextmanager", "import contextmanager")
+            anchor = 'sys.path.insert(0,str(public/"scripts"))'
+            guard = 'need(rev(public,"HEAD:scripts/shared_test_lock.py")=="' + rev("HEAD:scripts/shared_test_lock.py") + '","LOCK_ENGINE")'
+            code = re.sub(r"(?m)^( +)" + re.escape(anchor) + "$",
+                          lambda m: m[1]+guard+"\n"+m[0]+"\n"+m[1]+"from shared_test_lock import heavy_lock", code)
+            count += code.count("with heavy_lock()")
+            code = code.replace("with heavy_lock()", f'with heavy_lock("{component}")')
+        if code:
+            step["run"] = code
+    need(count == (2 if component == "S01-C02" else 1) and new == expected, "CONTROL_LOCK_BOUNDARY")
+
+
+def channel_surface(prior, current):
+    # The independent identity, schema, asset and authorization checks stay byte-identical.
+    checker = re.search(r'\("scripts/check_manifest_contract.py","([a-f0-9]{40})","([a-f0-9]{40})"\)', current)
+    need(checker is not None, "CONTROL_MANIFEST")
+    expected = re.sub(r'\("scripts/check_manifest_contract.py","[a-f0-9]{40}"\)', checker[0], prior)
+    expected = expected.replace("for rel,pin in", "for rel,ref,pin in").replace(
+        'schema.json","', 'schema.json",base,"').replace("=file(rel,base)", "=file(rel,ref)")
+    expected = expected.replace('contract.py")],capture_output', 'contract.py")],env={},capture_output')
+    need(expected == current and expected != prior, "CONTROL_MANIFEST")
+
+
 def _review_metadata(api, repo, source, tree):
+    if repo == UPDATES:
+        allowed = dict.fromkeys(MANIFEST_PROGRAMS, "modified")
+        meta = control_metadata(api, source, tree, profile=("llhzx2018/"+repo, 1334867234, set(allowed)))
+        blobs = reviewed_files(api, meta, repo, allowed, "SYS02")
+        return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
         allowed = APP101_PATHS if repo == APP101_REPO else APP102_PATHS if repo == APP102_REPO else set()
+        allowed = allowed | {APP101_FLOW, channel_path(component)}
         meta = control_metadata(api, source, tree,
                                 profile=("llhzx2018/"+repo, rid, allowed | ROUTING | {flow}))
         paths = set(meta["paths"])
+        if (execution_scope(repo, paths) and meta.get("verified_files")
+                and not (repo == APP101_REPO and meta["pr"] in APP101_PROFILES)):
+            blobs = reviewed_files(api, meta, repo, dict.fromkeys(paths, "modified"), component)
+            return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
         if paths & ROUTING:
             need(paths <= ROUTING | {flow}, "CONTROL_DIFF")
             blobs = reviewed_files(api, meta, repo, dict.fromkeys(paths, "modified"), component)
@@ -933,7 +1082,8 @@ def app102_review(root, gov, env, meta, git_bytes):
 def review():
     meta=json.loads(review_file().read_text())
     repo=meta["repo"]
-    path=S01[repo][2] if repo in S01 else PROFILES[repo][1]
+    execution = meta.get("execution") is True
+    path=S01[repo][2] if repo in S01 else None if repo == UPDATES else PROFILES[repo][1]
     routing = meta.get("routing") is True
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
     with tempfile.TemporaryDirectory(prefix="vf-native-control-") as d:
@@ -945,7 +1095,9 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
-        need((routing and repo in S01 and set(meta["reviewed_blobs"]) == set(meta["paths"])
+        need((execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
+              and execution_scope(repo, set(meta["paths"]))) or
+             (routing and repo in S01 and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and set(meta["paths"]) & ROUTING and set(meta["paths"]) <= ROUTING | {path}) or
              (repo==APP101_REPO and
               set(meta.get("reviewed_blobs",{}))==set(app101_profile(meta.get("pr")))) or
@@ -965,7 +1117,7 @@ def review():
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
-        if routing:
+        if routing or execution:
             expected={"M\t"+p for p in meta["reviewed_blobs"]}
         elif repo==APP101_REPO:
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in app101_profile(meta["pr"]).items()}
@@ -974,7 +1126,9 @@ def review():
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        if routing:
+        if execution:
+            execution_review(root,gov,env,meta,git_bytes)
+        elif routing:
             routing_review(root,gov,env,meta,git_bytes)
         elif repo==APP101_REPO:
             app101_review(root,gov,env,meta,git_bytes)
@@ -1005,7 +1159,7 @@ def failure_code(exc):
         "CONTROL_APP102_TEST_SCOPE","CONTROL_APP102_NODE","CONTROL_APP102_TIMEOUT","CONTROL_APP102_PHASE","CONTROL_APP101_PHASE",
         "CONTROL_REPO","CONTROL_MAIN","CONTROL_PR_LOOKUP","CONTROL_PR_UNIQUE","CONTROL_EXACT_PR",
         "CONTROL_ANCESTRY","CONTROL_BASE_TREE","CONTROL_ONLY_DIFF","CONTROL_PR_DIFF",
-        "CONTROL_REGULAR_BLOB","CONTROL_GOV_REPO","CONTROL_GOV_MAIN","CONTROL_SOURCE",
+        "CONTROL_REGULAR_BLOB","CONTROL_GOV_REPO","CONTROL_GOV_MAIN","CONTROL_SOURCE","CONTROL_MANIFEST","CONTROL_APP103_PHASE",
         "GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED","UNTRUSTED_GITHUB_REDIRECT","GIT_COMMIT_TREE"
     })
     from shared_test_router import InvalidTask

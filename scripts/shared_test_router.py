@@ -12,6 +12,7 @@ from pathlib import Path
 
 SCHEMA = "vf-shared-test-job/v1"
 NATIVE_REPOS = {
+    "SYS02": "system-updates",
     "DEV03": "dev-wordpress", "WEB01": "site-web",
     "APP101": "app-wp-theme", "APP102": "app-wp-ops", "APP103": "app-wp-m3u8",
 }
