@@ -612,6 +612,153 @@ def execution_scope(repo, paths):
         repo != APP101_REPO and paths == {channel_path(component)})
 
 
+def app101_maintenance_surface(old, new, live_base):
+    """Compare a bounded, independently reviewed maintenance cohort with trusted main.
+
+    Only the fixed admission/dispatch adapter and its literal cohort records may
+    differ. No candidate code, commands, review assertions or configuration are
+    executed here. A later native request still needs its own exact admission.
+    """
+    code = "CONTROL_APP101_MAINTENANCE_SCOPE"
+    def guard(ok):
+        need(ok, code)
+    def one(text, before, after):
+        guard(text.count(before) == 1)
+        return text.replace(before, after, 1)
+    def normalize(raw):
+        text = raw.decode("utf-8")
+        def table(indent):
+            pattern = rf"(?m)^ {{{indent}}}maintenance=(\{{\n(?:[^\n]+\n){{1,32}}? {{{indent}}}\}})\n"
+            matches = list(re.finditer(pattern, text))
+            guard(len(matches) == 1)
+            match = matches[0]
+            node = ast.parse(match[1], mode="eval").body
+            guard(isinstance(node, ast.Dict) and len(node.keys) == len(node.values))
+            keys = [ast.literal_eval(k) for k in node.keys]
+            guard(all(type(k) in (int, str) for k in keys) and len(set(keys)) == len(keys))
+            return match[0], ast.literal_eval(node)
+        atext, admitted = table(10)
+        rtext, runtime = table(14)
+        sha = lambda x: isinstance(x, str) and re.fullmatch(r"[0-9a-f]{40}", x) is not None
+        guard(0 < len(admitted) == len(runtime) <= 32)
+        search_ids = []
+        scopes = {
+            "app101-native-install": ("src/inc/theme-", "src/inc/modules/", "src/template-parts/",
+                "src/assets/css/public/", "src/assets/js/modules/", "tests/"),
+            "app101-static-search-browser": ("frontend/", "src/assets/js/modules/", "tests/"),
+        }
+        templates = {"src/" + p + ".php" for p in
+                     ("header", "footer", "front-page", "archive", "search", "single", "page", "index")}
+        for number, row in admitted.items():
+            guard(type(number) is int and number > 0 and number not in {378, 381, 385, *APP101_PROFILES})
+            guard(type(row) is tuple and len(row) == 3)
+            source, tree, profile = row
+            guard(sha(source) and sha(tree) and source != tree and profile in scopes)
+            record = runtime.get(source)
+            guard(type(record) is tuple and len(record) == 3 and record[:2] == (tree, profile))
+            paths = record[2]
+            guard(type(paths) is list and 1 <= len(paths) <= 64 and all(type(p) is str for p in paths))
+            guard(len(set(paths)) == len(paths))
+            # Ordinary render/test files only; no executable control/authority,
+            # dependency, credential or updater path in this maintenance cohort.
+            guard(all(re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+\.(?:php|ts|js|cjs|css|py)", p)
+                      and not any(part in (".", "..") or part.startswith(".") for part in p.split("/"))
+                      and (p.startswith(scopes[profile]) or
+                           (profile == "app101-native-install" and p in templates))
+                      and not re.search(r"(?:^|[/_-])(?:update|updater|security|auth|credential|secret|publisher|release|production|install|restore|backup)(?:[/_.-]|$)", p, re.I)
+                      for p in paths))
+            guard(any(p.startswith("tests/") for p in paths) and any(not p.startswith("tests/") for p in paths))
+            if profile == "app101-static-search-browser":
+                search_ids.append(number)
+        guard(set(runtime) == {row[0] for row in admitted.values()})
+        # Do not normalize comments, extra shell lines or YAML out of the literal
+        # record. The exact one-line-per-row representation is itself a guard.
+        def compact(value):
+            return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+        want_a = "          maintenance={\n" + "".join(
+            f'              {number}:({compact(source)},{compact(tree)},{compact(profile)}),\n'
+            for number, (source, tree, profile) in admitted.items()) + "          }\n"
+        want_r = "              maintenance={\n" + "".join(
+            f'                  {compact(source)}:({compact(tree)},{compact(profile)},{compact(paths)}),\n'
+            for source, (tree, profile, paths) in runtime.items()) + "              }\n"
+        guard(atext == want_a and rtext == want_r)
+        guard(len({row[1] for row in admitted.values()}) == len(admitted))
+        # Restore only exact, fixed adapter text; unknown edits remain and fail
+        # the final byte equality check, including shell and YAML decorations.
+        if search_ids:
+            numbers = [378] + sorted(search_ids)
+            gate = " || ".join(f"github.event.issue.number == {n}" for n in numbers)
+            text = one(text, "((" + gate + ") && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser'))",
+                       "(github.event.issue.number == 378 && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser'))")
+            text = one(text, "number in (" + ",".join(map(str, numbers)) + '),"SEARCH_SCOPE")', 'number==378,"SEARCH_SCOPE")')
+        text = one(text,
+            "          # Only the three exact Owner product candidates on the current cohort base.\n"
+            "          # The older profile rules and historical pins above are not replaced.\n" + atext +
+            '          if number in maintenance:\n'
+            '              need(maintenance[number]==(source,tree,profile),"FROZEN_CANDIDATE")\n'
+            '          else:\n'
+            '              need(frozen.get(number)==(source,tree),"FROZEN_CANDIDATE")\n',
+            '          need(frozen.get(number)==(source,tree),"FROZEN_CANDIDATE")\n')
+        mode = '              search_mode=e["VF_PROFILE"]=="app101-static-search-browser"\n'
+        text = one(text, rtext + '              fresh=maintenance.get(source)\n'
+            '              need(fresh is None or (tree,e["VF_PROFILE"])==fresh[:2],"MAINTENANCE_IDENTITY")\n' + mode, mode)
+        text = one(text, ' or (fresh is not None and fresh[1]=="app101-static-search-browser"),"SEARCH_SCOPE")', ',"SEARCH_SCOPE")')
+        cohort = re.findall(r'(?m)^                  need\(base=="([0-9a-f]{40})","FROZEN_BASE"\)$', text)
+        guard(len(cohort) == 1)
+        cohort = cohort[0]
+        prefix = ('              if fresh is not None:\n'
+                  '                  # Exact new cohort: no unrelated product changes, no moving-base acceptance.\n'
+                  f'                  need(base=="{cohort}","FROZEN_BASE")\n'
+                  '                  need(sorted(diff(base,source))==sorted(("M",p) for p in fresh[2]),"MAINTENANCE_SCOPE")\n'
+                  f'                  controls=[("M","{APP101_FLOW}")]\n'
+                  '                  candidate_trees={commit:record[0] for commit,record in maintenance.items()}\n'
+                  '                  verify_main_delta(git,diff,rev,need,root,work,env,base,source,main,base,controls,candidate_trees)\n'
+                  '              else:\n')
+        guard(text.count(prefix) == 1)
+        start = text.index(prefix) + len(prefix)
+        # The old baseline guard, historical candidate map and drift verification
+        # must be identical after removing the single new branch's indentation.
+        end_matches = list(re.finditer(r'(?m)^                  verify_main_delta\([^\n]+\)\n', text[start:]))
+        guard(len(end_matches) == 1)
+        end = start + end_matches[0].end()
+        legacy = text[start:end]
+        guard(all(line.startswith(" " * 18) for line in legacy.splitlines()))
+        text = one(text, prefix + legacy, "\n".join(line[4:] for line in legacy.splitlines()) + "\n")
+        pattern = r'(?m)^( +if source=="[0-9a-f]{40}") or \(fresh is not None and search_mode\):$(?=\n +(?:commands\+=\("node","npm"\)|phase\("app101-node-version",))'
+        text, count = re.subn(pattern, r"\1:", text)
+        guard(count == 2)
+        # A newly admitted search source must run the existing six-case static
+        # suite after the unchanged pinned build; it cannot inherit old PASSes.
+        prefix = ('                              if fresh is not None:\n'
+                  '                                  # New search source must earn its own build and six real\n'
+                  '                                  # captured-static browser cases; no historical reuse receipt.\n'
+                  '                                  search["run"](wp,private,env,phase,trusted_service,browser_python,root,mobile["ROUTER"])\n'
+                  '                                  print("APP101_SEARCH_SOURCE="+source+";TREE="+tree+";BUILD=PASS;SIX_BROWSER_CASES=PASS;STATIC=CAPTURED_SUBSET;WP_HTTP_OFFLINE=PASS;CF_PAGES=NOT_RUN;RELEASE=NOT_RUN",flush=True)\n'
+                  '                              else:\n')
+        guard(text.count(prefix) == 1)
+        start = text.index(prefix) + len(prefix)
+        stop = '                              return\n'
+        end = text.find(stop, start)
+        guard(end > start)
+        legacy = text[start:end]
+        guard(len(legacy.splitlines()) == 2 and all(l.startswith(" " * 34) for l in legacy.splitlines()))
+        text = one(text, prefix + legacy, "\n".join(l[4:] for l in legacy.splitlines()) + "\n")
+        # Never re-admit any historical Source/Tree by a new PR number.
+        historical = set(re.findall(r"\b[0-9a-f]{40}\b", text))
+        guard(all(source not in historical and tree not in historical and source != cohort and tree != cohort
+                  for source, tree, _ in admitted.values()))
+        return text.encode("utf-8"), cohort
+    try:
+        baseline, cohort = normalize(new)
+        if re.search(rb"(?m)^ {10}maintenance=\{", old):
+            previous, previous_base = normalize(old)
+            guard(baseline == previous and cohort in (previous_base, live_base))
+        else:
+            guard(baseline == old and cohort == live_base)
+    except (SyntaxError, TypeError, ValueError, KeyError, UnicodeError, RecursionError, OverflowError) as exc:
+        raise ValueError(code) from None
+
+
 def execution_review(root, gov, env, meta, git_bytes):
     import yaml
     repo = meta["repo"]
@@ -633,6 +780,15 @@ def execution_review(root, gov, env, meta, git_bytes):
             print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
             continue
         old, new = yaml.safe_load(prior), yaml.safe_load(current)
+        if (repo == APP101_REPO and set(meta["paths"]) == {APP101_FLOW}
+                and meta["pr"] not in APP101_PROFILES
+                and re.search(r"(?m)^ {10}maintenance=\{", current)):
+            app101_maintenance_surface(git_bytes(root, "show", meta["base"] + ":" + path),
+                                       (root / path).read_bytes(), meta["base"])
+            need(len(syntax_blocks(new["jobs"]["native"], root, env)) == 3,
+                 "CONTROL_PYTHON_COVERAGE")
+            print("APP101_MAINTENANCE_CONTROL_SCOPE=PASS", flush=True)
+            continue
         if path == APP101_FLOW:
             static_surface(old, new)
         if path == flow:
@@ -1146,7 +1302,7 @@ def failure_code(exc):
     # subprocess stderr, candidate text, private path or credential.
     allowed = frozenset({
         "CONTROL_PROFILE","CONTROL_FROZEN_IDENTITY","CONTROL_DIFF","CONTROL_FROZEN_BLOB",
-        "CONTROL_LOCATOR_SCOPE","CONTROL_MOBILE_HELPER_PIN",
+        "CONTROL_LOCATOR_SCOPE","CONTROL_MOBILE_HELPER_PIN","CONTROL_APP101_MAINTENANCE_SCOPE",
         "CONTROL_DRIFT_SCOPE","CONTROL_ROUTING","CONTROL_APP103_PHASE","CONTROL_ADAPTER_SCOPE",
         "CONTROL_REVIEW_INVENTORY","CONTROL_SOURCE_REVIEW",
         "CONTROL_READ_ONLY","CONTROL_TRIGGER","CONTROL_PRESERVE_EXISTING","CONTROL_JOB_SCOPE",
