@@ -1303,5 +1303,41 @@ class TestApp101NavigationDiagnosticScope(unittest.TestCase):
         for rs in ([],[review,review],[dict(review,author_association="MEMBER")],[dict(review,commit_id="0"*40)]):
             with self.assertRaises(ValueError): accept(meta,rs)
 
+
+class TestApp101AdminProofScope(unittest.TestCase):
+    def test_exact_control_and_product_only(self):
+        from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,
+            app101_admin_scope,app101_admin_reviewed,app101_review_marker,OID,OWNER)
+        for identity in (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY):
+            base,head,tree=identity
+            _,blobs,delta=app101_admin_scope(head,tree)
+            meta=dict(base=base,head=head,tree=tree,pr=9999,paths=sorted(delta),
+                      verified_files=[dict(filename=p,status=status,sha=blobs[p]) for p,status in delta.items()])
+            review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                        author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,blobs))
+            def check(m,rs): return app101_admin_reviewed(lambda method,path:rs,m)
+            self.assertEqual(check(meta,[review]),blobs)
+            for key in ("base","head","tree"):
+                bad=copy.deepcopy(meta);bad[key]="0"*40
+                r=copy.deepcopy(review);r["commit_id"]=bad["head"];r["body"]=app101_review_marker(bad,blobs)
+                with self.subTest(key=key),self.assertRaises(ValueError): check(bad,[r])
+            for path in delta:
+                bad=copy.deepcopy(meta)
+                row=next(x for x in bad["verified_files"] if x["filename"]==path)
+                row["sha"]="0"*40
+                r=copy.deepcopy(review);r["body"]=app101_review_marker(bad,{x["filename"]:x["sha"] for x in bad["verified_files"]})
+                with self.assertRaises(ValueError): check(bad,[r])
+            bad=copy.deepcopy(meta);bad["verified_files"][0]["status"]="removed"
+            with self.assertRaises(ValueError): check(bad,[review])
+            bad=copy.deepcopy(meta);bad["paths"].append("unreviewed.php")
+            with self.assertRaises(ValueError): check(bad,[review])
+            for rs in ([],[review,review],[dict(review,author_association="MEMBER")],[dict(review,commit_id="0"*40)]):
+                with self.assertRaises(ValueError): check(meta,rs)
+
+    def test_wrong_workflow_bytes_fail_closed(self):
+        from native_control_review import app101_admin_surface
+        with self.assertRaises(ValueError): app101_admin_surface(b"permissions: read",b"permissions: write")
+
+
 if __name__ == "__main__":
     unittest.main()
