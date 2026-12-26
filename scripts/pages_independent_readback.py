@@ -73,15 +73,23 @@ def verify_canonical_log(raw, deployment):
     marker = b"PROVIDER_CANONICAL_SOURCE=PASS;DEPLOYMENT="
     expected = marker + deployment.encode("ascii") + b";NATIVE_HOSTS="
     records = []
+    bom_proof_lines = 0
+    # The GitHub CLI prefixes each step-log line with job and step names.
+    # A UTF-8 BOM may precede the first timestamp of a step log. Normalize
+    # only that exact serialization position; no generic whitespace/ANSI
+    # stripping, arbitrary job label, or unparsed marker is allowed.
     # Reject an unparsed occurrence of the canonical success marker, including
     # command echoes and other jobs. Never choose just one matching deployment.
     for line in raw.splitlines():
-        m = re.fullmatch(rb"deploy\t([^\t]+)\t"
+        m = re.fullmatch(rb"deploy\t([^\t]+)\t(?:\xef\xbb\xbf)?"
                          rb"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) (.*)", line)
         if m is None:
             require(marker not in line and command_group not in line,
                     "READBACK_CANONICAL_PROOF_UNPARSED_MARKER")
             continue
+        if line.split(b"\t", 2)[2].startswith(b"\xef\xbb\xbf") and (
+                m[3] == command_group or marker in m[3]):
+            bom_proof_lines += 1
         records.append(m.groups())
     starts = [i for i, (_, _, body) in enumerate(records) if body == command_group]
     proofs = [i for i, (_, _, body) in enumerate(records) if marker in body]
@@ -115,6 +123,8 @@ def verify_canonical_log(raw, deployment):
         raise ValueError("READBACK_CANONICAL_PROOF_TIMESTAMP_FORMAT") from None
     require(all(a <= b for a,b in zip(stamps, stamps[1:])),
             "READBACK_CANONICAL_PROOF_TIMESTAMP_ORDER")
+    print("READBACK_CANONICAL_LOG_FORMAT=" +
+          ("CLI_UTF8_BOM" if bom_proof_lines else "CLI_TIMESTAMP"))
 
 
 def prior_log(rid, dep, deployment):
