@@ -173,6 +173,100 @@ def app101_diagnostic_review(root, gov, env, meta, git_bytes):
     s01_static(root, gov, env, meta, "S01-C01")
 
 
+# Exact APP101 admin proof adaptation and its separately reviewed product.
+APP101_ADMIN_CONTROL_IDENTITY = ("49c5c94a281e5abbbfd32b0ed6e39b3ce347cfb3", "c15221a87154348c866eb2f90af2b0b6a0bbae28", "ecb170ad3b78cfe0dee2e4dbdb27609f15bab11c")
+APP101_ADMIN_PRODUCT_IDENTITY = ("49c5c94a281e5abbbfd32b0ed6e39b3ce347cfb3", "ae19e7ae82a77bbad257361923ba1dd8e6d71d36", "ea136d6cfa1223568169de8be94f503b212c77a8")
+APP101_ADMIN_CONTROL_BLOBS = {
+    ".github/workflows/s01-static-modernization-contract.yml": "07065ec66cd4d09549d28572b511e2db2b7dc773",
+    "tests/app101-maintenance-fixture.php": "e67d5397e5a427251ab76c6335bd81d1db83c8a0",
+    "tests/app101-maintenance-proof.py": "2ad9326915dce5534a703511c0d0af0a2f33b0e6",
+    "tests/unit/test_app101_maintenance_proof.py": "4bc11628dcedf18d2ace008287e036a9b111ea2d",
+}
+APP101_ADMIN_PRODUCT_BLOBS = {
+    "src/assets/css/admin/pages/workbench/admin-page-workbench.css": "0f33596993d3677f89e2406e8052c96f96fdaa45",
+    "src/assets/css/admin/pages/workbench/vf-wordpress-components.css": "e03d9da60ef0e56ebbb4cd97134e447fa54af889",
+    "src/assets/css/admin/pages/workbench/vf-wordpress-foundation.css": "f0205b442b70cd539c6316af0302decbde9e12ba",
+    "src/assets/js/admin/admin-dashboard.js": "d982de02e7b0d56a7bd3ede3cdd010be03905e93",
+    "src/inc/admin/admin-controller.php": "d7e2695da98bf1e7b2abc14de1a09156d434fc10",
+    "src/inc/admin/views/tabs/overview.php": "1c1f170a54c6e08e57d252707698712582fe9f3b",
+    "tests/workbench-dev01-native-feedback-contract.php": "f770e35b4195915bbc5e201ed56060c4e5a60311",
+    "tests/workbench-dev01-native-feedback.cjs": "a05b1c0724f688db656a8a0875525d34ef55f283",
+}
+APP101_ADMIN_CONTROL_DIFF = dict.fromkeys(APP101_ADMIN_CONTROL_BLOBS, "modified")
+APP101_ADMIN_PRODUCT_DIFF = {
+    "src/assets/css/admin/pages/workbench/admin-page-workbench.css": "modified",
+    "src/assets/css/admin/pages/workbench/vf-wordpress-components.css": "added",
+    "src/assets/css/admin/pages/workbench/vf-wordpress-foundation.css": "added",
+    "src/assets/js/admin/admin-dashboard.js": "modified",
+    "src/inc/admin/admin-controller.php": "modified",
+    "src/inc/admin/views/tabs/overview.php": "modified",
+    "tests/workbench-dev01-native-feedback-contract.php": "added",
+    "tests/workbench-dev01-native-feedback.cjs": "added",
+}
+
+
+def app101_admin_scope(source, tree):
+    if (source, tree) == APP101_ADMIN_CONTROL_IDENTITY[1:]:
+        return APP101_ADMIN_CONTROL_IDENTITY, APP101_ADMIN_CONTROL_BLOBS, APP101_ADMIN_CONTROL_DIFF
+    if (source, tree) == APP101_ADMIN_PRODUCT_IDENTITY[1:]:
+        return APP101_ADMIN_PRODUCT_IDENTITY, APP101_ADMIN_PRODUCT_BLOBS, APP101_ADMIN_PRODUCT_DIFF
+    raise ValueError("CONTROL_APP101_MAINTENANCE_SCOPE")
+
+
+def app101_admin_identity(meta, blobs):
+    ident, expected, delta = app101_admin_scope(meta.get("head"), meta.get("tree"))
+    need(meta.get("base") == ident[0] and set(meta.get("paths", [])) == set(delta)
+         and blobs == expected, "CONTROL_APP101_MAINTENANCE_SCOPE")
+    return delta
+
+
+def app101_admin_reviewed(api, meta):
+    _, _, delta = app101_admin_scope(meta["head"], meta["tree"])
+    blobs = reviewed_files(api, meta, APP101_REPO, delta, "APP101")
+    app101_admin_identity(meta, blobs)
+    return blobs
+
+
+def app101_admin_surface(prior, current):
+    import yaml
+    need(blob_id(prior) == APP101_DIAGNOSTIC_BLOBS[APP101_FLOW] and
+         blob_id(current) == APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW],
+         "CONTROL_FROZEN_BLOB")
+    old,new = yaml.safe_load(prior),yaml.safe_load(current)
+    a,b = old["jobs"]["native"],new["jobs"]["native"]
+    need(len(a["steps"]) == len(b["steps"]), "CONTROL_PRESERVE_EXISTING")
+    for step_id in ("admit","native_proof"):
+        ix = [i for i, step in enumerate(a["steps"]) if step.get("id") == step_id]
+        need(len(ix)==1, "CONTROL_PRESERVE_EXISTING")
+        i=ix[0]
+        need({k:v for k,v in a["steps"][i].items() if k!="run"} ==
+             {k:v for k,v in b["steps"][i].items() if k!="run"}, "CONTROL_PRESERVE_EXISTING")
+        b["steps"][i]=a["steps"][i]
+    need(old == new, "CONTROL_PRESERVE_EXISTING")
+
+
+def app101_admin_review(root, gov, env, meta, git_bytes):
+    app101_admin_identity(meta, meta["reviewed_blobs"])
+    for path, blob in meta["reviewed_blobs"].items():
+        raw=(root/path).read_bytes()
+        need(blob_id(raw)==blob,"CONTROL_FROZEN_BLOB")
+        if path.endswith(".py"):
+            compile(raw,"<reviewed-admin-helper>","exec")
+    prior=git_bytes(root,"show",meta["base"]+":"+APP101_FLOW)
+    current=(root/APP101_FLOW).read_bytes()
+    if meta["head"]==APP101_ADMIN_CONTROL_IDENTITY[1]:
+        import yaml
+        app101_admin_surface(prior,current)
+        need(len(syntax_blocks(yaml.safe_load(current)["jobs"]["native"],root,env))==3,"CONTROL_PYTHON_COVERAGE")
+        print("APP101_ADMIN_CONTROL_SCOPE=PASS",flush=True)
+    else:
+        need(prior==current and blob_id(prior)==APP101_DIAGNOSTIC_BLOBS[APP101_FLOW],"CONTROL_PRESERVE_EXISTING")
+        print("APP101_ADMIN_PRODUCT_STATIC_SCOPE=PASS",flush=True)
+    # All existing check programs are unchanged by exact inventory. No candidate
+    # workflow, browser helper, PHP fixture or product code is executed here.
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_proof_identity(meta, blobs):
     need((meta.get("base"), meta.get("head"), meta.get("tree")) == APP101_PROOF_IDENTITY
          and set(meta.get("paths", [])) == set(APP101_PROOF_DIFF)
@@ -215,7 +309,7 @@ def app101_product_proof_review(root, gov, env, meta, git_bytes):
 def app101_search_handoff_surface(old, new):
     """One successor: substitute the exact #433 generated-asset product pin only."""
     code = "CONTROL_APP101_MAINTENANCE_SCOPE"
-    need(blob_id(old) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW]), code)
+    need(blob_id(old) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW]), code)
     prior_source = "f2efdfccb0d71c59084a6d774a306bd728594541"
     prior_tree = "2759f509d30b5a0af090094802fa9d70427de8d3"
     old_a = f'              433:("{prior_source}","{prior_tree}","app101-search-build-output"),\n'
@@ -920,7 +1014,7 @@ def execution_review(root, gov, env, meta, git_bytes):
                 and meta["pr"] not in APP101_PROFILES
                 and re.search(r"(?m)^ {10}maintenance=\{", current)):
             prior_bytes = git_bytes(root, "show", meta["base"] + ":" + path)
-            if blob_id(prior_bytes) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW]):
+            if blob_id(prior_bytes) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW]):
                 app101_search_handoff_surface(prior_bytes, (root / path).read_bytes())
             else:
                 app101_maintenance_surface(prior_bytes, (root / path).read_bytes(), meta["base"])
@@ -1023,6 +1117,11 @@ def _review_metadata(api, repo, source, tree):
         return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
+        if repo == APP101_REPO and (source,tree) in (APP101_ADMIN_CONTROL_IDENTITY[1:],APP101_ADMIN_PRODUCT_IDENTITY[1:]):
+            _,_,delta=app101_admin_scope(source,tree)
+            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
+            blobs=app101_admin_reviewed(api,meta)
+            return dict(meta,repo=repo,reviewed_blobs=blobs,admin_proof=True)
         if repo == APP101_REPO and (source, tree) == APP101_DIAGNOSTIC_IDENTITY[1:]:
             meta = control_metadata(api, source, tree,
                                     profile=("llhzx2018/"+repo, rid, set(APP101_DIAGNOSTIC_DIFF)))
@@ -1406,6 +1505,7 @@ def review():
     execution = meta.get("execution") is True
     product_proof = meta.get("product_proof") is True
     navigation_diagnostic = meta.get("navigation_diagnostic") is True
+    admin_proof = meta.get("admin_proof") is True
     path=S01[repo][2] if repo in S01 else None if repo == UPDATES else PROFILES[repo][1]
     routing = meta.get("routing") is True
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
@@ -1418,13 +1518,16 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
+        if admin_proof:
+            need(repo==APP101_REPO and not execution and not routing and not product_proof and not navigation_diagnostic,"CONTROL_FROZEN_IDENTITY")
+            app101_admin_identity(meta,meta["reviewed_blobs"])
         if navigation_diagnostic:
             need(repo == APP101_REPO and not execution and not routing and not product_proof, "CONTROL_FROZEN_IDENTITY")
             app101_diagnostic_identity(meta, meta["reviewed_blobs"])
         if product_proof:
             need(repo == APP101_REPO and not execution and not routing, "CONTROL_FROZEN_IDENTITY")
             app101_proof_identity(meta, meta["reviewed_blobs"])
-        need(navigation_diagnostic or product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
+        need(admin_proof or navigation_diagnostic or product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and execution_scope(repo, set(meta["paths"]))) or
              (routing and repo in S01 and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and set(meta["paths"]) & ROUTING and set(meta["paths"]) <= ROUTING | {path}) or
@@ -1446,7 +1549,10 @@ def review():
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
-        if navigation_diagnostic:
+        if admin_proof:
+            delta_scope=app101_admin_identity(meta,meta["reviewed_blobs"])
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in delta_scope.items()}
+        elif navigation_diagnostic:
             expected={"M\t"+p for p in APP101_DIAGNOSTIC_DIFF}
         elif product_proof:
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP101_PROOF_DIFF.items()}
@@ -1459,7 +1565,9 @@ def review():
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        if navigation_diagnostic:
+        if admin_proof:
+            app101_admin_review(root,gov,env,meta,git_bytes)
+        elif navigation_diagnostic:
             app101_diagnostic_review(root,gov,env,meta,git_bytes)
         elif product_proof:
             app101_product_proof_review(root,gov,env,meta,git_bytes)
