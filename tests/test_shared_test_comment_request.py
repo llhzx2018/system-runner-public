@@ -1306,9 +1306,9 @@ class TestApp101NavigationDiagnosticScope(unittest.TestCase):
 
 class TestApp101AdminProofScope(unittest.TestCase):
     def test_exact_control_and_product_only(self):
-        from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,
+        from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,APP101_ADMIN_FIXTURE_IDENTITY,
             app101_admin_scope,app101_admin_reviewed,app101_review_marker,OID,OWNER)
-        for identity in (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY):
+        for identity in (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,APP101_ADMIN_FIXTURE_IDENTITY):
             base,head,tree=identity
             _,blobs,delta=app101_admin_scope(head,tree)
             meta=dict(base=base,head=head,tree=tree,pr=9999,paths=sorted(delta),
@@ -1333,6 +1333,22 @@ class TestApp101AdminProofScope(unittest.TestCase):
             with self.assertRaises(ValueError): check(bad,[review])
             for rs in ([],[review,review],[dict(review,author_association="MEMBER")],[dict(review,commit_id="0"*40)]):
                 with self.assertRaises(ValueError): check(meta,rs)
+
+    def test_exact_fixture_change_only(self):
+        from unittest.mock import patch
+        from native_control_review import (APP101_ADMIN_CONTROL_BLOBS,APP101_ADMIN_FIXTURE_BLOBS,
+            APP101_FLOW,app101_admin_fixture_surface,blob_id)
+        path="tests/app101-maintenance-fixture.php"
+        prior=b"    $user = get_user_by('login', 'admin');\n    if (!$user || !user_can($user, 'vf_manage_theme_profile')) { throw new RuntimeException('ADMIN_FIXTURE_CAPABILITY'); }\n"
+        current=prior.replace(b"    $user =",b"    vf_theme_bootstrap_require('v6/security-capabilities.php');\n    $user =",1)
+        old_flow=b"permissions: read\npin="+blob_id(prior).encode()
+        new_flow=old_flow.replace(blob_id(prior).encode(),blob_id(current).encode(),1)
+        with patch.dict(APP101_ADMIN_CONTROL_BLOBS,{path:blob_id(prior),APP101_FLOW:blob_id(old_flow)}), patch.dict(APP101_ADMIN_FIXTURE_BLOBS,{path:blob_id(current),APP101_FLOW:blob_id(new_flow)}):
+            app101_admin_fixture_surface(old_flow,new_flow,prior,current)
+            for flow,fixture in [(old_flow,current),(new_flow,prior),
+                                 (new_flow.replace(b"read",b"write"),current),
+                                 (new_flow,current.replace(b"user_can",b"true_or_bypass"))]:
+                with self.assertRaises(ValueError):app101_admin_fixture_surface(old_flow,flow,prior,fixture)
 
     def test_wrong_workflow_bytes_fail_closed(self):
         from native_control_review import app101_admin_surface
