@@ -87,7 +87,12 @@ def metadata(api, source, tree, *, profile=None):
          (GOV_ID,GOV,True,"main"), "CONTROL_GOV_REPO")
     gov = api("GET", "/repos/" + GOV + "/git/ref/heads/main").get("object",{}).get("sha")
     need(isinstance(gov,str) and re.fullmatch(SHA,gov), "CONTROL_GOV_MAIN")
-    return dict(base=base,head=source,tree=tree,gov_main=gov,paths=sorted(delta),pr=n)
+    result = dict(base=base,head=source,tree=tree,gov_main=gov,paths=sorted(delta),pr=n)
+    if profile is not None:
+        # Keep only the fields verified against BOTH trees. No patches or URLs.
+        result["verified_files"] = [{k: row[k] for k in ("filename", "status", "sha")}
+                                    for row in files]
+    return result
 
 
 def review_file():

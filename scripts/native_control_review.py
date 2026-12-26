@@ -26,7 +26,7 @@ def reviewed_blob(api, meta, path):
     No candidate file can attest to itself; use the authenticated PR review API.
     """
     root="/repos/llhzx2018/site-web/pulls/"+str(meta["pr"])
-    files=api("GET",root+"/files?per_page=100")
+    files=meta.get("verified_files")
     need(isinstance(files,list) and len(files)==1 and files[0].get("filename")==path
          and files[0].get("status")=="modified","CONTROL_DIFF")
     blob=files[0].get("sha","")
@@ -54,7 +54,7 @@ APP102_PATHS = {APP102_FLOW, APP102_TEST}
 def app102_reviewed_blobs(api, meta):
     # Private Owner source review, not a candidate-supplied approval or PASS.
     root = "/repos/llhzx2018/" + APP102_REPO + "/pulls/" + str(meta["pr"])
-    files = api("GET", root + "/files?per_page=100")
+    files = meta.get("verified_files")
     need(isinstance(files, list) and len(files) == 2 and
          {f.get("filename") for f in files} == APP102_PATHS and
          all(f.get("status") == "modified" and
@@ -101,6 +101,40 @@ APP101_PROFILES = {
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
 
+def app101_profile(pr):
+    """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
+    need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
+    return APP101_PROFILES.get(pr, {APP101_FLOW: "modified", APP101_MOBILE: "modified"})
+
+
+def check_app101_locators(old, new):
+    """Compare the entire helper, masking only literal VF locators in browser tests."""
+    def shape(raw):
+        tree = ast.parse(raw)
+        selectors = []
+        for fn in tree.body:
+            if not isinstance(fn, ast.FunctionDef) or fn.name not in {"check_browser", "provider_browser"}:
+                continue
+            for call in ast.walk(fn):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "locator" and isinstance(call.func.value, ast.Name)
+                        and call.func.value.id == "page" and len(call.args) == 1 and not call.keywords):
+                    continue
+                arg = call.args[0]
+                if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                    continue
+                match = re.fullmatch(r"(\.vf-|\[data-vf-)([a-z0-9-]{1,100})(\]?)(:visible)?", arg.value)
+                if match and (match[1] == "[data-vf-") == (match[3] == "]"):
+                    selectors.append(arg.value)
+                    # A tuple-valued Constant cannot collide with any parsed literal.
+                    arg.value = (match[1], match[4])
+        return ast.dump(tree), selectors
+
+    before, old_selectors = shape(old)
+    after, new_selectors = shape(new)
+    need(before == after and old_selectors != new_selectors, "CONTROL_LOCATOR_SCOPE")
+
+
 def app101_review_marker(meta, blobs):
     return ("VF-APP101-CONTROL-SOURCE-REVIEW-V1 BASE=" + meta["base"] +
             " SOURCE=" + meta["head"] + " TREE=" + meta["tree"] +
@@ -108,10 +142,10 @@ def app101_review_marker(meta, blobs):
 
 
 def app101_reviewed_blobs(api, meta):
-    expected = APP101_PROFILES.get(meta["pr"])
-    need(expected is not None and set(meta["paths"]) == set(expected), "CONTROL_DIFF")
+    expected = app101_profile(meta["pr"])
+    need(set(meta["paths"]) == set(expected), "CONTROL_DIFF")
     root = "/repos/llhzx2018/" + APP101_REPO + "/pulls/" + str(meta["pr"])
-    files = api("GET", root + "/files?per_page=100")
+    files = meta.get("verified_files")
     need(isinstance(files, list) and len(files) == len(expected) and
          {f.get("filename") for f in files} == set(expected) and
          all(f.get("status") == expected[f["filename"]] and
@@ -135,7 +169,7 @@ def app101_surface(old, new, pr):
     """Parse only; preserve all jobs, triggers, permissions, checkout and cleanup."""
     import copy
     import yaml
-    need(pr in APP101_PROFILES, "CONTROL_PROFILE")
+    successor = pr not in APP101_PROFILES
     before, after = yaml.safe_load(old), yaml.safe_load(new)
     need(set(before["jobs"]) == set(after["jobs"]) == {"native", "static-source-contract"}
          and before["permissions"] == after["permissions"] == {"contents": "read"},
@@ -201,7 +235,7 @@ def app101_surface(old, new, pr):
         next_steps[4]["run"]=old_run
         need(expected==candidate,"CONTROL_PRESERVE_EXISTING")
         return before,after
-    if pr==426:
+    if pr==426 or successor:
         need(len(steps)==len(next_steps)==6,"CONTROL_PHASES")
         pattern=r'(need\(rev\(root,main\+":tests/app101-mobile-theme-browser\.py"\)=="\s*)[0-9a-f]{40}("\s*,\s*"MOBILE_TEST_IDENTITY"\))'
         def normalized(step):
@@ -242,8 +276,9 @@ def app101_surface(old, new, pr):
 def app101_review(root, gov, env, meta, git_bytes):
     from shared_test_execution import run_trusted_phase
     blobs = meta.get("reviewed_blobs")
-    expected = APP101_PROFILES.get(meta["pr"])
-    need(expected is not None and isinstance(blobs, dict) and
+    expected = app101_profile(meta["pr"])
+    successor = meta["pr"] not in APP101_PROFILES
+    need(isinstance(blobs, dict) and
          set(blobs) == set(expected), "CONTROL_SOURCE_REVIEW")
     def checked(path):
         raw = (root / path).read_bytes()
@@ -255,7 +290,7 @@ def app101_review(root, gov, env, meta, git_bytes):
     before, after = app101_surface(old_flow, checked(APP101_FLOW), meta["pr"])
     old_trees = syntax_blocks(before["jobs"]["native"], root, env)
     new_trees = syntax_blocks(after["jobs"]["native"], root, env)
-    count = (3,3) if meta["pr"] in (424,425,426,427,428,429) else (2,3 if meta["pr"]==423 else 2)
+    count = (3,3) if successor or meta["pr"] in (424,425,426,427,428,429) else (2,3 if meta["pr"]==423 else 2)
     need((len(old_trees),len(new_trees))==count,"CONTROL_PYTHON_COVERAGE")
     if meta["pr"]==424:
         # Only fixed stage labels, stdlib error types and the error handler
@@ -335,7 +370,7 @@ def app101_review(root, gov, env, meta, git_bytes):
              a.handlers[0].name==b.handlers[0].name,"CONTROL_NATIVE_READ_SCOPE")
         # The independently authenticated private review binds the exact
         # transport, bounded single storage redirect and error handling.
-    if meta["pr"]==426:
+    if meta["pr"]==426 or successor:
         # Bind the one changed helper pin to the exact reviewed private blob.
         # Preserve all other workflow bytes and all other test functions.
         old_helper=git_bytes(root,"show",base+":"+APP101_MOBILE)
@@ -343,6 +378,9 @@ def app101_review(root, gov, env, meta, git_bytes):
         need(old_flow.count(old_blob)==1 and
              checked(APP101_FLOW)==old_flow.replace(old_blob,blobs[APP101_MOBILE].encode()),
              "CONTROL_MOBILE_HELPER_PIN")
+        if successor:
+            check_app101_locators(old_helper, checked(APP101_MOBILE))
+    if meta["pr"]==426:
         old=ast.parse(old_helper); new=ast.parse(checked(APP101_MOBILE))
         def provider(tree):
             nodes=[x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=="run_provider"]
@@ -407,13 +445,13 @@ def app101_review(root, gov, env, meta, git_bytes):
             return [ast.dump(node) for node in tree.body
                     if not (isinstance(node,ast.FunctionDef) and node.name=="provider_browser")]
         need(outside_browser(a)==outside_browser(b),"CONTROL_RUNTIME_ASSERTION_SCOPE")
-    if meta["pr"] in (423,424,425,426,427,428,429):
+    if successor or meta["pr"] in (423,424,425,426,427,428,429):
         tree=new_trees[1]
         # Only the fixed reviewed public ReadOnly transport may read the
         # dependency. The private review binds every actual byte and exact
         # issued asset; never put that private content in Public evidence.
         imports=[n for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module=="scripts.shared_private_publisher"]
-        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if meta["pr"] in (425,426,427,428,429) else set())
+        names={"ReadOnly","get"}|({"NoRedirect","api_denial_receipt","load"} if successor or meta["pr"] in (425,426,427,428,429) else set())
         need(len(imports)==1 and {n.name for n in imports[0].names}==names,"CONTROL_RUNTIME_INPUTS")
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="get"]
         def literal(v): return v.value if isinstance(v,ast.Constant) and isinstance(v.value,str) else ""
@@ -459,6 +497,12 @@ def app101_review(root, gov, env, meta, git_bytes):
 
 
 def metadata(api, repo, source, tree):
+    meta = _review_metadata(api, repo, source, tree)
+    meta.pop("verified_files", None)
+    return meta
+
+
+def _review_metadata(api, repo, source, tree):
     if repo == APP101_REPO:
         meta = control_metadata(api, source, tree,
                                 profile=("llhzx2018/" + repo, APP101_ID, APP101_PATHS))
@@ -765,8 +809,8 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
-        need((repo==APP101_REPO and meta.get("pr") in APP101_PROFILES and
-              set(meta.get("reviewed_blobs",{}))==set(APP101_PROFILES[meta["pr"]])) or
+        need((repo==APP101_REPO and
+              set(meta.get("reviewed_blobs",{}))==set(app101_profile(meta.get("pr")))) or
              (repo==APP102_REPO and set(meta.get("reviewed_blobs",{}))==APP102_PATHS) or
              (repo not in {APP101_REPO,APP102_REPO} and ((meta["head"],meta["tree"])==PROFILES[repo][6:8] or
              (repo=="site-web" and isinstance(reviewed,str) and re.fullmatch(r"[0-9a-f]{40}",reviewed)))),
@@ -784,7 +828,7 @@ def review():
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
         if repo==APP101_REPO:
-            expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP101_PROFILES[meta["pr"]].items()}
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in app101_profile(meta["pr"]).items()}
         else:
             expected={"M\t"+p for p in APP102_PATHS} if repo==APP102_REPO else {"M\t"+path}
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
@@ -806,6 +850,7 @@ def failure_code(exc):
     # subprocess stderr, candidate text, private path or credential.
     allowed = frozenset({
         "CONTROL_PROFILE","CONTROL_FROZEN_IDENTITY","CONTROL_DIFF","CONTROL_FROZEN_BLOB",
+        "CONTROL_LOCATOR_SCOPE","CONTROL_MOBILE_HELPER_PIN",
         "CONTROL_REVIEW_INVENTORY","CONTROL_SOURCE_REVIEW",
         "CONTROL_READ_ONLY","CONTROL_TRIGGER","CONTROL_PRESERVE_EXISTING","CONTROL_JOB_SCOPE",
         "CONTROL_RUNNER","CONTROL_OWNER_GATE","CONTROL_PHASES","CONTROL_NO_EXTERNAL_ACTION",

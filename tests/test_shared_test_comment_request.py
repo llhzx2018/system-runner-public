@@ -88,8 +88,8 @@ class TestOwnerCommentGateway(unittest.TestCase):
                 "author_association":"OWNER","submitted_at":"fixture","body":marker+"\nsource reviewed"}
         files=[{"filename":path,"status":"modified","sha":blob}]
         def run(rows, file_rows=files):
-            api=Mock(side_effect=[file_rows,rows])
-            with patch("native_control_review.control_metadata",return_value=meta):
+            api=Mock(side_effect=[rows])
+            with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=file_rows)):
                 return metadata(api,"site-web",source,tree)
         self.assertEqual(run([review])["reviewed_blob"],blob)
         for bad in ([],[review,review],[dict(review,commit_id="e"*40)],
@@ -179,15 +179,16 @@ class TestOwnerCommentGateway(unittest.TestCase):
                 f"TREE={tree} WORKFLOW={workflow} TEST={test}")
         review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login=OWNER),
                     author_association="OWNER",submitted_at="fixture",body=marker)
-        with patch("native_control_review.control_metadata",return_value=meta):
-            self.assertEqual(metadata(Mock(side_effect=[files,[review]]),APP102_REPO,source,tree)
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+            self.assertEqual(metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
                              ["reviewed_blobs"],{APP102_FLOW:workflow,APP102_TEST:test})
             for bad in ([],[review,review],[dict(review,commit_id=base)],
                         [dict(review,body=marker.replace(test,base))]):
                 with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
-                    metadata(Mock(side_effect=[files,bad]),APP102_REPO,source,tree)
+                    metadata(Mock(return_value=bad),APP102_REPO,source,tree)
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files[:1])):
             with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
-                metadata(Mock(side_effect=[files[:1],[review]]),APP102_REPO,source,tree)
+                metadata(Mock(),APP102_REPO,source,tree)
 
     def test_app101_native_control_review_scope(self):
         from native_control_review import APP101_REPO, APP101_PROFILES, app101_review_marker, metadata
@@ -212,19 +213,83 @@ class TestOwnerCommentGateway(unittest.TestCase):
             marker=app101_review_marker(meta,blobs)
             review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login=OWNER),
                         author_association="OWNER",submitted_at="fixture",body=marker)
-            with patch("native_control_review.control_metadata",return_value=meta):
-                self.assertEqual(metadata(Mock(side_effect=[files,[review]]),APP101_REPO,source,tree)
+            with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+                self.assertEqual(metadata(Mock(return_value=[review]),APP101_REPO,source,tree)
                                  ["reviewed_blobs"],blobs)
                 for bad in ([],[review,review],[dict(review,commit_id=base)],
                             [dict(review,body=marker.replace(tree,base))],
                             [dict(review,state="APPROVED")]):
                     with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
-                        metadata(Mock(side_effect=[files,bad]),APP101_REPO,source,tree)
+                        metadata(Mock(return_value=bad),APP101_REPO,source,tree)
+            with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files[:-1])):
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
-                    metadata(Mock(side_effect=[files[:-1],[review]]),APP101_REPO,source,tree)
+                    metadata(Mock(),APP101_REPO,source,tree)
             with patch("native_control_review.control_metadata",return_value=dict(meta,pr=999)):
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
                     metadata(Mock(),APP101_REPO,source,tree)
+
+    def test_reviewed_locator_maintenance_uses_one_verified_inventory(self):
+        from native_control_review import (APP101_REPO, APP101_ID, APP101_FLOW, APP101_MOBILE,
+            app101_review_marker, metadata, GOV, OID)
+        from p04_control_review import GOV_ID
+        base, head, tree, bt, gov = (c*40 for c in "abcde")
+        root="/repos/llhzx2018/"+APP101_REPO
+        repo=dict(id=APP101_ID,full_name=root[7:],private=True,default_branch="main")
+        blobs={APP101_FLOW:"1"*40, APP101_MOBILE:"2"*40}
+        files=[dict(filename=p,status="modified",sha=b) for p,b in blobs.items()]
+        inventory=[dict(path=p,sha=b,type="blob",mode="100644",size=123) for p,b in blobs.items()]
+        owner=dict(id=OID,login=OWNER)
+        marker=app101_review_marker(dict(base=base,head=head,tree=tree), blobs)
+        review=dict(state="COMMENTED",commit_id=head,user=owner,author_association="OWNER",
+                    submitted_at="fixture",body=marker)
+        for number in (1001, 2002):
+            path=root+"/pulls/"+str(number)
+            pr=dict(number=number,state="open",head=dict(sha=head,repo=repo),
+                    base=dict(sha=base,ref="main",repo=repo),user=owner,changed_files=2)
+            data={root:repo,root+"/git/ref/heads/main":dict(object=dict(sha=base)),
+                  root+"/commits/"+head+"/pulls?per_page=100":[pr],path:pr,
+                  root+"/git/commits/"+head:dict(sha=head,tree=dict(sha=tree)),
+                  root+"/git/commits/"+base:dict(sha=base,tree=dict(sha=bt)),
+                  root+"/compare/"+base+"..."+head+"?per_page=1":dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=base)),
+                  root+"/git/trees/"+bt+"?recursive=1":dict(sha=bt,truncated=False,tree=[dict(x,sha="0"*40) for x in inventory]),
+                  root+"/git/trees/"+tree+"?recursive=1":dict(sha=tree,truncated=False,tree=inventory),
+                  path+"/files?per_page=100":files,path+"/reviews?per_page=100":[review],
+                  "/repos/"+GOV:dict(id=GOV_ID,full_name=GOV,private=True,default_branch="main"),
+                  "/repos/"+GOV+"/git/ref/heads/main":dict(object=dict(sha=gov))}
+            calls=[]
+            def fetch(method, route):
+                self.assertEqual(method,"GET")
+                calls.append(route)
+                return data[route]
+            result=metadata(fetch,APP101_REPO,head,tree)
+            self.assertEqual(result["reviewed_blobs"],blobs)
+            self.assertNotIn("verified_files",result)
+            self.assertEqual(calls.count(path+"/files?per_page=100"),1)
+            for bad in ([],[review,review],[dict(review,commit_id=base)],
+                        [dict(review,body=marker.replace(blobs[APP101_FLOW],"9"*40))],
+                        [dict(review,user=dict(id=1,login=OWNER))]):
+                data[path+"/reviews?per_page=100"]=bad
+                with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                    metadata(fetch,APP101_REPO,head,tree)
+            data[path+"/reviews?per_page=100"]=[review]
+            data[path+"/files?per_page=100"]=[dict(files[0],sha="9"*40),files[1]]
+            with self.assertRaisesRegex(ValueError,"CONTROL_REGULAR_BLOB"):
+                metadata(fetch,APP101_REPO,head,tree)
+
+    def test_app101_reviewed_locators_cannot_change_executable_behavior(self):
+        from native_control_review import check_app101_locators
+        old = ('def provider_browser(mode):\n'
+               '    need(page.locator("[data-vf-a]:visible").count() == 1, "REQUIRED")\n'
+               '    page.locator(".vf-original").wait_for(state="visible")\n')
+        new = old.replace("data-vf-a", "data-vf-b").replace(".vf-original", ".vf-current")
+        check_app101_locators(old,new)
+        for bad in (old, new.replace(":visible",""),new.replace("== 1","== 0"),
+                    new.replace("page.locator","other.locator"),new+"send()\n",
+                    new.replace(".vf-current","*"),new.replace("visible","hidden"),
+                    new.replace('".vf-current"', 'selector()'),new.replace("REQUIRED","OTHER"),
+                    new.replace("need(","skip("),new.replace("data-vf-b", "data-vf-a] >> [data-vf-b")):
+            with self.assertRaisesRegex(ValueError,"CONTROL_LOCATOR_SCOPE"):
+                check_app101_locators(old,bad)
 
     def test_app101_native_surface_preserves_read_only_gates(self):
         import yaml
