@@ -832,7 +832,7 @@ def execution_scope(repo, paths):
     if repo == UPDATES:
         return paths == set(MANIFEST_PROGRAMS)
     _, component, flow, _ = S01[repo]
-    return paths == {APP101_FLOW, flow} or (
+    return paths in ({APP101_FLOW}, {APP101_FLOW, flow}) or (
         repo != APP101_REPO and paths == {channel_path(component)})
 
 
@@ -1004,6 +1004,12 @@ def execution_review(root, gov, env, meta, git_bytes):
             print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
             continue
         old, new = yaml.safe_load(prior), yaml.safe_load(current)
+        if path == APP101_FLOW and "native-static" in new["jobs"] and "native-static" not in old["jobs"]:
+            need(meta["paths"] == [APP101_FLOW], "CONTROL_JOB_SCOPE")
+            pin = git_bytes(Path(__file__).resolve().parents[1], "rev-parse", "HEAD").decode().strip()
+            static_adoption(old, new, repo, pin)
+            print("S01_NATIVE_STATIC_ADOPTION=PASS", flush=True)
+            continue
         if (repo == APP101_REPO and set(meta["paths"]) == {APP101_FLOW}
                 and meta["pr"] not in APP101_PROFILES
                 and re.search(r"(?m)^ {10}maintenance=\{", current)):
@@ -1026,6 +1032,22 @@ def execution_review(root, gov, env, meta, git_bytes):
         need(old == new, "CONTROL_PRESERVE_EXISTING")
         print("S01_WORKFLOW_SCOPE=PASS", flush=True)
     s01_static(root, gov, env, meta, component)
+
+
+def static_adoption(old, new, repo, pin):
+    """Only add one immutable action. Preserve all existing triggers and jobs."""
+    import yaml
+    from copy import deepcopy
+    rid, component, _, _ = S01[repo]
+    expected = deepcopy(old)
+    need("native-static" not in old["jobs"] and re.fullmatch("[a-f0-9]{40}", pin), "CONTROL_JOB_SCOPE")
+    if repo == APP102_REPO:
+        expected[True]["issue_comment"] = {"types": ["created"]}
+        expected["jobs"]["static-source-contract"]["if"] = "github.event_name != 'issue_comment'"
+    job = (Path(__file__).resolve().parents[1]/".github/actions/s01-static/job.yml").read_text()
+    spec = job.replace("RID", str(rid)).replace("REPO", repo).replace("LABEL", "vf-"+component.lower()).replace("PIN", pin)
+    expected["jobs"].update(yaml.safe_load(spec))
+    need(expected == new, "CONTROL_PRESERVE_EXISTING")
 
 
 def static_surface(old, new):

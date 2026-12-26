@@ -1,0 +1,25 @@
+  native-static:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.repository_id == 'RID' &&
+      github.repository == 'llhzx2018/REPO' &&
+      github.event.repository.private == true &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '211045687' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.event.sender.id == 211045687 &&
+      github.event.comment.user.id == 211045687 &&
+      github.event.comment.author_association == 'OWNER' &&
+      github.event.issue.pull_request &&
+      github.run_attempt == 1 &&
+      startsWith(github.event.comment.body, 'VFTEST-NATIVE-HEAVY-V1 SOURCE=') &&
+      endsWith(github.event.comment.body, ' TEST=s01-static-source')
+    runs-on: [LABEL]
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 50
+    steps:
+      - uses: llhzx2018/system-runner-public/.github/actions/s01-static@PIN
+        with:
+          gov-read: ${{ secrets.VF_PRIVATE_READ_TOKEN }}

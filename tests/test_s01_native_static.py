@@ -1,0 +1,79 @@
+import copy
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from s01_native_static import S01, OWNER, OID, APP101_FLOW, identity, authorize
+from native_control_review import static_adoption, APP102_REPO
+
+
+class NativeStaticTests(unittest.TestCase):
+    def test_owner_and_exact_revision(self):
+        stamp = "2026-12-26T10:00:00+00:00"
+        now = datetime.fromisoformat(stamp)
+        head, tree, base = "a"*40, "b"*40, "c"*40
+        for name, (rid, component, _, _) in S01.items():
+            full = OWNER+"/"+name
+            user = {"id": OID}
+            repo = dict(id=rid, name=name, full_name=full, private=True, default_branch="main")
+            body = f"VFTEST-NATIVE-HEAVY-V1 SOURCE={head} TREE={tree} TEST=s01-static-source"
+            comment = dict(created_at=stamp, updated_at=stamp, user=user, author_association="OWNER", body=body)
+            event = dict(repository=repo, action="created", sender=user, issue=dict(number=55, pull_request={"url":"test"}), comment=comment)
+            env = dict(GITHUB_REPOSITORY=full, GITHUB_REPOSITORY_ID=str(rid), GITHUB_EVENT_NAME="issue_comment",
+                       GITHUB_REF="refs/heads/main", GITHUB_RUN_ATTEMPT="1", GITHUB_ACTOR_ID=str(OID),
+                       GITHUB_WORKFLOW_REF=full+"/"+APP101_FLOW+"@refs/heads/main",
+                       GITHUB_ACTOR=OWNER, GITHUB_TRIGGERING_ACTOR=OWNER, RUNNER_NAME="VF-"+component+"-HyperV")
+            self.assertEqual(identity(event, env, now), (component, full, rid, 55, head, tree))
+            for key in env:
+                with self.assertRaises(ValueError):
+                    identity(event, dict(env, **{key:"other"}), now)
+            for change in ({"user":{"id":0}}, {"updated_at":"changed"}, {"body":body+" extra"},
+                           {"body":body.replace(tree,"main")}, {"author_association":"MEMBER"}):
+                with self.assertRaises(ValueError):
+                    identity(dict(event, comment=dict(comment, **change)), env, now)
+            with self.assertRaises(ValueError):
+                identity(event, env, datetime(2026,12,26,11,1,tzinfo=timezone.utc))
+            pr = dict(head=dict(repo=repo, sha=head), base=dict(repo=repo, sha=base, ref="main"),
+                      user=user, state="open", draft=False)
+            self.assertEqual(authorize(pr, full, rid, head, base), base)
+            merged = dict(pr, state="closed", merged=True, merged_by=user, merge_commit_sha=base)
+            self.assertEqual(authorize(merged, full, rid, head, base), base)
+            for bad in (dict(pr, draft=True), dict(pr, state="closed", merged=False),
+                        dict(merged, merge_commit_sha=head), dict(pr, user={"id":0}),
+                        dict(pr, head=dict(repo=dict(repo, id=0), sha=head)),
+                        dict(pr, head=dict(repo=repo, sha=base)), dict(pr, base=dict(pr["base"], sha=head))):
+                with self.assertRaises(ValueError):
+                    authorize(bad, full, rid, head, base)
+
+    def test_exact_job_and_unchanged_existing_controls(self):
+        pin = "d"*40
+        folder = ROOT / ".github/actions/s01-static"
+        action = yaml.safe_load((folder/"action.yml").read_text())["runs"]
+        self.assertEqual(action["using"], "composite")
+        self.assertEqual(sum("gov-read" in step.get("with",{}).get("token","") for step in action["steps"]), 1)
+        self.assertTrue(all(step["with"]["persist-credentials"] is False for step in action["steps"] if "uses" in step))
+        template = (folder/"job.yml").read_text()
+        for name, (rid, component, _, _) in S01.items():
+            old = {True: {"pull_request":None, "push":{}, "workflow_dispatch":None},
+                   "jobs":{"static-source-contract":{"steps":[{"run":"test"}]}}}
+            new = copy.deepcopy(old)
+            if name == APP102_REPO:
+                new[True]["issue_comment"] = {"types":["created"]}
+                new["jobs"]["static-source-contract"]["if"] = "github.event_name != 'issue_comment'"
+            job = yaml.safe_load(template.replace("RID",str(rid)).replace("REPO",name)
+                                .replace("LABEL","vf-"+component.lower()).replace("PIN",pin))
+            new["jobs"].update(job)
+            static_adoption(old, new, name, pin)
+            for field in ("if","runs-on","steps","permissions"):
+                bad = copy.deepcopy(new)
+                del bad["jobs"]["native-static"][field]
+                with self.assertRaises(ValueError):
+                    static_adoption(old, bad, name, pin)
+            del new[True]["pull_request"]
+            with self.assertRaises(ValueError):
+                static_adoption(old, new, name, pin)
