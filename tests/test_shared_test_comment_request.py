@@ -1092,5 +1092,133 @@ class TestOwnerCommentGateway(unittest.TestCase):
             admit(v)
 
 
+# Synthetic fragments only: no private workflow bytes, actual candidate IDs,
+# secrets or live repository content. Never executed as a workflow.
+def app101_maintenance_fixture(base="a"*40, source="b"*40, tree="c"*40, pr=901):
+    second, second_tree = "d"*40, "e"*40
+    old = (
+        'permissions: read\n'
+        "      (github.event.issue.number == 378 && endsWith(github.event.comment.body, ' TEST=app101-static-search-browser'))\n"
+        '          need(profile!=\'app101-static-search-browser\' or number==378,"SEARCH_SCOPE")\n'
+        f'          frozen={{385:("{"1"*40}","{"2"*40}")}}\n'
+        '          need(frozen.get(number)==(source,tree),"FROZEN_CANDIDATE")\n'
+        '          need(pr["state"]=="open","PR")\n'
+        '              search_mode=e["VF_PROFILE"]=="app101-static-search-browser"\n'
+        f'              need(not search_mode or (source,tree)==("{"3"*40}","{"4"*40}"),"SEARCH_SCOPE")\n'
+        '              need(base=="legacy","FROZEN_BASE")\n'
+        '              audit_base=base\n'
+        '              controls=[]\n'
+        '              candidate_trees={}\n'
+        '              verify_main_delta(git,diff,rev,need,root,work,env,audit_base,source,main,base,controls,candidate_trees)\n'
+        '              with heavy_lock("S01-C01"):\n'
+        f'                  if source=="{"5"*40}":\n'
+        '                      commands+=("node","npm")\n'
+        f'                  if source=="{"5"*40}":\n'
+        '                      phase("app101-node-version",["node","-v"])\n'
+        '                      phase("app101-generated-bytes",["git","diff","--exit-code"])\n'
+        '                          if search_mode:\n'
+        '                              search["run"](wp,private,env,phase,trusted_service,browser_python,root,mobile["ROUTER"],head_check=head_check)\n'
+        '                              print("historical")\n'
+        '                              return\n'
+        '          echo APP101_NATIVE_CLEANUP=PASS\n'
+    )
+    new = old.replace("(github.event.issue.number == 378 && endsWith",
+                      f"((github.event.issue.number == 378 || github.event.issue.number == {pr}) && endsWith")
+    new = new.replace('number==378,"SEARCH_SCOPE")', f'number in (378,{pr}),"SEARCH_SCOPE")')
+    new = new.replace('          need(frozen.get(number)==(source,tree),"FROZEN_CANDIDATE")\n',
+        '          # Only the three exact Owner product candidates on the current cohort base.\n'
+        '          # The older profile rules and historical pins above are not replaced.\n'
+        '          maintenance={\n'
+        f'              {pr}:("{source}","{tree}","app101-static-search-browser"),\n'
+        f'              {pr+1}:("{second}","{second_tree}","app101-native-install"),\n'
+        '          }\n'
+        '          if number in maintenance:\n'
+        '              need(maintenance[number]==(source,tree,profile),"FROZEN_CANDIDATE")\n'
+        '          else:\n'
+        '              need(frozen.get(number)==(source,tree),"FROZEN_CANDIDATE")\n')
+    new = new.replace('              search_mode=',
+        '              maintenance={\n'
+        f'                  "{source}":("{tree}","app101-static-search-browser",["frontend/public-static-search.ts","tests/public-static-search-browser.cjs"]),\n'
+        f'                  "{second}":("{second_tree}","app101-native-install",["src/inc/theme-native-toc.php","tests/reading-short-section-index.php"]),\n'
+        '              }\n'
+        '              fresh=maintenance.get(source)\n'
+        '              need(fresh is None or (tree,e["VF_PROFILE"])==fresh[:2],"MAINTENANCE_IDENTITY")\n'
+        '              search_mode=')
+    new = new.replace(f'"{"4"*40}"),"SEARCH_SCOPE")', f'"{"4"*40}") or (fresh is not None and fresh[1]=="app101-static-search-browser"),"SEARCH_SCOPE")')
+    start = new.index('              need(base=="legacy"')
+    end = new.index('              with heavy_lock', start)
+    legacy = new[start:end]
+    new = new[:start] + (
+        '              if fresh is not None:\n'
+        '                  # Exact new cohort: no unrelated product changes, no moving-base acceptance.\n'
+        f'                  need(base=="{base}","FROZEN_BASE")\n'
+        '                  need(sorted(diff(base,source))==sorted(("M",p) for p in fresh[2]),"MAINTENANCE_SCOPE")\n'
+        '                  controls=[("M",".github/workflows/s01-static-modernization-contract.yml")]\n'
+        '                  candidate_trees={commit:record[0] for commit,record in maintenance.items()}\n'
+        '                  verify_main_delta(git,diff,rev,need,root,work,env,base,source,main,base,controls,candidate_trees)\n'
+        '              else:\n' + ''.join('    '+line+'\n' for line in legacy.splitlines())) + new[end:]
+    new = new.replace(f'if source=="{"5"*40}":', f'if source=="{"5"*40}" or (fresh is not None and search_mode):')
+    start = new.index('                              search["run"]')
+    end = new.index('                              return', start)
+    legacy = new[start:end]
+    new = new[:start] + (
+        '                              if fresh is not None:\n'
+        '                                  # New search source must earn its own build and six real\n'
+        '                                  # captured-static browser cases; no historical reuse receipt.\n'
+        '                                  search["run"](wp,private,env,phase,trusted_service,browser_python,root,mobile["ROUTER"])\n'
+        '                                  print("APP101_SEARCH_SOURCE="+source+";TREE="+tree+";BUILD=PASS;SIX_BROWSER_CASES=PASS;STATIC=CAPTURED_SUBSET;WP_HTTP_OFFLINE=PASS;CF_PAGES=NOT_RUN;RELEASE=NOT_RUN",flush=True)\n'
+        '                              else:\n' + ''.join('    '+line+'\n' for line in legacy.splitlines())) + new[end:]
+    return old.encode(), new.encode()
+
+
+class TestApp101MaintenanceSurface(unittest.TestCase):
+    def test_initial_and_successor_cohorts(self):
+        from native_control_review import app101_maintenance_surface
+        old, new = app101_maintenance_fixture()
+        app101_maintenance_surface(old, new, "a"*40)
+        _, successor = app101_maintenance_fixture(base="9"*40, source="6"*40, tree="7"*40, pr=1500)
+        app101_maintenance_surface(new, successor, "9"*40)
+        with self.assertRaises(ValueError):
+            app101_maintenance_surface(new, successor.replace(b"permissions: read", b"permissions: write"), "9"*40)
+
+    def test_maintenance_denials(self):
+        from native_control_review import app101_maintenance_surface
+        old, new = app101_maintenance_fixture()
+        mutations = [
+            ('permissions: read', 'permissions: write'),
+            ('need(pr["state"]=="open","PR")', 'pass'),
+            ('with heavy_lock("S01-C01"):', 'if True:'),
+            ('echo APP101_NATIVE_CLEANUP=PASS', 'true'),
+            ('["git","diff","--exit-code"]', '["git","status"]'),
+            ('number in (378,901)', 'number in (378,901,385)'),
+            ('github.event.issue.number == 901', 'github.event.issue.number == 385'),
+            ('need(maintenance[number]==(source,tree,profile)', 'need(True'),
+            ('need(fresh is None or (tree,e["VF_PROFILE"])==fresh[:2]', 'need(True'),
+            ('"frontend/public-static-search.ts"', '".github/workflows/extra.yml"'),
+            ('"frontend/public-static-search.ts"', '"frontend/../secret.js"'),
+            ('"src/inc/theme-native-toc.php"', '"src/inc/update/identity.php"'),
+            ('"tests/reading-short-section-index.php"', '"src/inc/theme-second.php"'),
+            ('"'+"c"*40+'","app101-static-search-browser",[', '"'+"8"*40+'","app101-static-search-browser",['),
+            ('BUILD=PASS;SIX_BROWSER_CASES=PASS', 'BUILD=REUSE_VERIFIED;SIX_BROWSER_CASES=PASS'),
+            ('candidate_trees={commit:record[0] for commit,record in maintenance.items()}', 'candidate_trees={}'),
+            ('"FROZEN_BASE")', '"FROZEN_BASE"); pass'),
+            ('          maintenance={\n', '          maintenance={\n              # extra text\n'),
+            ('"'+"b"*40+'":("'+"c"*40+'"', '"'+"1"*40+'":("'+"c"*40+'"'),
+        ]
+        for before, after in mutations:
+            with self.subTest(mutation=before):
+                bad = new.replace(before.encode(), after.encode(), 1)
+                self.assertNotEqual(bad, new)
+                with self.assertRaises(ValueError):
+                    app101_maintenance_surface(old, bad, "a"*40)
+        for pr in (378, 381, 385, 420, 429):
+            with self.subTest(pr=pr), self.assertRaises(ValueError):
+                app101_maintenance_surface(*app101_maintenance_fixture(pr=pr), "a"*40)
+        with self.assertRaises(ValueError):
+            app101_maintenance_surface(old, new, "0"*40)
+        with self.assertRaises(ValueError):
+            app101_maintenance_surface(*app101_maintenance_fixture(source="1"*40), "a"*40)
+
+
 if __name__ == "__main__":
     unittest.main()
