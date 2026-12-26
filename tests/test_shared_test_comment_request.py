@@ -1273,5 +1273,35 @@ class TestApp101ProductProofScope(unittest.TestCase):
                 with self.assertRaises(ValueError): app101_search_handoff_surface(old,bad)
 
 
+
+class TestApp101NavigationDiagnosticScope(unittest.TestCase):
+    def test_exact_diagnostic_owner_review(self):
+        from native_control_review import (APP101_DIAGNOSTIC_IDENTITY, APP101_DIAGNOSTIC_DIFF,
+            APP101_DIAGNOSTIC_BLOBS, app101_diagnostic_reviewed, app101_review_marker, OID, OWNER)
+        base, head, tree = APP101_DIAGNOSTIC_IDENTITY
+        meta = dict(base=base,head=head,tree=tree,pr=9999,paths=sorted(APP101_DIAGNOSTIC_DIFF),
+                    verified_files=[dict(filename=p,status=status,sha=APP101_DIAGNOSTIC_BLOBS[p])
+                                    for p,status in APP101_DIAGNOSTIC_DIFF.items()])
+        review = dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                      author_association="OWNER",submitted_at="fixture",
+                      body=app101_review_marker(meta,APP101_DIAGNOSTIC_BLOBS))
+        def accept(m, reviews):
+            return app101_diagnostic_reviewed(lambda method,path:reviews,m)
+        self.assertEqual(accept(meta,[review]),APP101_DIAGNOSTIC_BLOBS)
+        for key in ("base","head","tree"):
+            bad=copy.deepcopy(meta);bad[key]="0"*40
+            r=copy.deepcopy(review);r["commit_id"]=bad["head"];r["body"]=app101_review_marker(bad,APP101_DIAGNOSTIC_BLOBS)
+            with self.subTest(key=key), self.assertRaises(ValueError): accept(bad,[r])
+        for index in range(len(meta["verified_files"])):
+            bad=copy.deepcopy(meta);bad["verified_files"][index]["sha"]="0"*40
+            r=copy.deepcopy(review);r["body"]=app101_review_marker(bad,{row["filename"]:row["sha"] for row in bad["verified_files"]})
+            with self.assertRaises(ValueError): accept(bad,[r])
+        bad=copy.deepcopy(meta);bad["verified_files"][0]["status"]="added"
+        with self.assertRaises(ValueError): accept(bad,[review])
+        bad=copy.deepcopy(meta);bad["paths"].append("tests/unreviewed.py")
+        with self.assertRaises(ValueError): accept(bad,[review])
+        for rs in ([],[review,review],[dict(review,author_association="MEMBER")],[dict(review,commit_id="0"*40)]):
+            with self.assertRaises(ValueError): accept(meta,rs)
+
 if __name__ == "__main__":
     unittest.main()
