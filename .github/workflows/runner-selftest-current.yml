@@ -26,6 +26,8 @@ on:
       - 'scripts/shared_test_actions_bridge.py'
       - 'tests/test_shared_test_actions_bridge.py'
       - 'scripts/shared_test_comment_request.py'
+      - 'scripts/p04_control_review.py'
+      - 'scripts/native_control_review.py'
       - 'tests/test_shared_test_comment_request.py'
       - 'tests/test_shared_test_scheduler_integration.py'
       - '.github/workflows/shared-test-on-demand.yml'
