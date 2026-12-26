@@ -1008,6 +1008,9 @@ def failure_code(exc):
         "CONTROL_REGULAR_BLOB","CONTROL_GOV_REPO","CONTROL_GOV_MAIN","CONTROL_SOURCE",
         "GITHUB_ACTIONS_CREDENTIAL_NOT_INJECTED","UNTRUSTED_GITHUB_REDIRECT","GIT_COMMIT_TREE"
     })
+    from shared_test_router import InvalidTask
+    if type(exc) is InvalidTask and str(exc) == "GITHUB_API_ENDPOINT_UNSAFE":
+        return "CONTROL_LOCAL_ENDPOINT_SCOPE"
     if type(exc) is ValueError and str(exc) in allowed:
         return str(exc)
     if isinstance(exc, subprocess.TimeoutExpired): return "CONTROL_PROCESS_TIMEOUT"

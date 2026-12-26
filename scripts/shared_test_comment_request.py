@@ -18,7 +18,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from shared_test_router import InvalidTask, route, validate
+from shared_test_router import InvalidTask, NATIVE_REPOS, route, validate
 
 OWNER = "llhzx2018"
 CONTROL_PR = 4475
@@ -35,11 +35,7 @@ PROJECT_REPOS = {
     "DEV02": {"dev-web"},
     "DEV01": {"dev-ui"},
     "P04": {"app-cloud"},
-    "DEV03": {"dev-wordpress"},
-    "WEB01": {"site-web"},
-    "APP102": {"app-wp-ops"},
-    "APP101": {"app-wp-theme"},
-    "APP103": {"app-wp-m3u8"},
+    **{project: {repo} for project, repo in NATIVE_REPOS.items()},
 }
 
 

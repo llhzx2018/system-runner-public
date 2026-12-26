@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 from shared_test_queue import InvalidTask
-from shared_test_router import validate, route
+from shared_test_router import NATIVE_REPOS, validate, route
 
 REPO = "llhzx2018/core-free-runner-public"
 RENAMED_REPO = "llhzx2018/system-runner-public"
@@ -23,6 +23,8 @@ WORKFLOW = "shared-test-on-demand.yml"
 REVIEWED_WORKFLOW_BLOB = "bbf80059700d111edb5e0791a9d0537779448d44"
 OWNER = "llhzx2018"
 TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review"}
+COMPARE_REPOS = frozenset({"app-cloud", "app-adops", *NATIVE_REPOS.values()})
+COMPARE_PATH = re.compile(r"/repos/llhzx2018/([a-z0-9-]+)/compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=1")
 
 def run_title(job):
     validate(job)
@@ -46,8 +48,9 @@ class GithubApiHTTPS:
     def __call__(self,method,path,payload=None):
         # Reviewed owning control ancestry lookups use GitHub's literal triple-dot separator.
         # Do not relax the traversal guard for any other endpoint, repo or method.
-        owning_compare = (method == "GET" and payload is None and isinstance(path, str)
-                          and re.fullmatch(r"/repos/llhzx2018/(?:app-cloud|app-adops|dev-wordpress|site-web|app-wp-ops|app-wp-theme)/compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=1", path) is not None)
+        match = COMPARE_PATH.fullmatch(path) if isinstance(path, str) else None
+        owning_compare = (method == "GET" and payload is None and match is not None
+                          and match[1] in COMPARE_REPOS)
         if method not in ("GET","POST") or not isinstance(path,str) or not path.startswith("/") or "://" in path or (".." in path and not owning_compare):
             raise InvalidTask("GITHUB_API_ENDPOINT_UNSAFE")
         data=None if payload is None else json.dumps(payload,separators=(",",":")).encode("utf-8")
