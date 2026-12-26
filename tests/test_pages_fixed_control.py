@@ -551,7 +551,19 @@ class IndependentCanonicalProofDiagnosticsTest(unittest.TestCase):
                               for i,body in enumerate(rows))
         verify_canonical_log(fixture(bodies), deployment)
         verify_canonical_log(fixture(bodies, b"UNKNOWN STEP"), deployment)
+        # Actual GitHub CLI step logs can carry UTF-8 BOM at the start of
+        # the timestamp field. Accept that one serialization byte prefix
+        # without changing the required job, step, markers or order.
+        from unittest.mock import patch
+        bom = b"\xef\xbb\xbf"
+        raw = fixture(bodies)
+        with patch("builtins.print") as output:
+            verify_canonical_log(raw.replace(b"\t2026-", b"\t"+bom+b"2026-", 1), deployment)
+            output.assert_called_once_with("READBACK_CANONICAL_LOG_FORMAT=CLI_UTF8_BOM")
         cases = [
+            (raw.replace(b"\t2026-", b"\t"+bom+bom+b"2026-", 1), "UNPARSED_MARKER"),
+            (raw.replace(b" "+group, b" "+bom+group, 1), "COMMAND_GROUP_COUNT"),
+            (raw.replace(b"deploy\t", b"other\t", 1), "UNPARSED_MARKER"),
             (fixture(bodies)+b"\n"+marker, "UNPARSED_MARKER"),
             (fixture(bodies[1:]), "COMMAND_GROUP_COUNT"),
             (fixture(bodies[:4]+bodies[5:]), "SUCCESS_MARKER_COUNT"),
