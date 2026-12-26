@@ -86,7 +86,7 @@ jobs:
           if [[ -n "$VF_TREE" ]]; then [[ "$VF_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo 'BLOCKED_TREE_SHA'; exit 2; }; fi
           [[ "$VF_TASK" =~ ^[a-z0-9][a-z0-9_-]{7,63}$ ]] || { echo 'BLOCKED_TASK_ID'; exit 2; }
           case "$VF_PROJECT:$VF_REPO" in
-            P11:vf-startnew|P12:vf-doc|P07:vf-server-ops|P07:app-server-ops|P08:vf-adops|P08:app-adops|S01:vf-tools-theme|S01:vf-tools-ops|S01:vf-tools-m3u8|GOV01:gov-doc|DEV02:dev-web|P04:app-cloud|DEV01:dev-ui|DEV03:dev-wordpress|WEB01:site-web|APP102:app-wp-ops|APP101:app-wp-theme) ;;
+            P11:vf-startnew|P12:vf-doc|P07:vf-server-ops|P07:app-server-ops|P08:vf-adops|P08:app-adops|S01:vf-tools-theme|S01:vf-tools-ops|S01:vf-tools-m3u8|GOV01:gov-doc|DEV02:dev-web|P04:app-cloud|DEV01:dev-ui|DEV03:dev-wordpress|WEB01:site-web|APP102:app-wp-ops|APP101:app-wp-theme|APP103:app-wp-m3u8) ;;
             *) echo 'BLOCKED_PROJECT_REPO_MISMATCH'; exit 2 ;;
           esac
           if [[ "$VF_PROJECT" == GOV01 || "$VF_TEST" == gov-source-review ]]; then
@@ -106,8 +106,8 @@ jobs:
           if [[ "$VF_PROJECT" == DEV01 || "$VF_TEST" == dev01-page-review ]]; then
             [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == DEV01:dev-ui:dev01-page-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV01_PAGE_SCOPE'; exit 2; }
           fi
-          if [[ "$VF_PROJECT" == DEV03 || "$VF_PROJECT" == WEB01 || "$VF_PROJECT" == APP102 || "$VF_PROJECT" == APP101 || "$VF_TEST" == native-control-review ]]; then
-            [[ ( "$VF_PROJECT:$VF_REPO" == DEV03:dev-wordpress || "$VF_PROJECT:$VF_REPO" == WEB01:site-web || "$VF_PROJECT:$VF_REPO" == APP102:app-wp-ops || "$VF_PROJECT:$VF_REPO" == APP101:app-wp-theme ) && "$VF_TEST" == native-control-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_NATIVE_CONTROL_SCOPE'; exit 2; }
+          if [[ "$VF_PROJECT" == DEV03 || "$VF_PROJECT" == WEB01 || "$VF_PROJECT" == APP102 || "$VF_PROJECT" == APP101 || "$VF_PROJECT" == APP103 || "$VF_TEST" == native-control-review ]]; then
+            [[ ( "$VF_PROJECT:$VF_REPO" == DEV03:dev-wordpress || "$VF_PROJECT:$VF_REPO" == WEB01:site-web || "$VF_PROJECT:$VF_REPO" == APP102:app-wp-ops || "$VF_PROJECT:$VF_REPO" == APP101:app-wp-theme || "$VF_PROJECT:$VF_REPO" == APP103:app-wp-m3u8 ) && "$VF_TEST" == native-control-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_NATIVE_CONTROL_SCOPE'; exit 2; }
           fi
           echo 'APPROVED_SOURCE_INPUT=PASS'
 

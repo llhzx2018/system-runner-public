@@ -35,6 +35,104 @@ def admit(e):
 
 
 class TestOwnerCommentGateway(unittest.TestCase):
+    def test_s01_routing_regular_files_only(self):
+        import subprocess
+        import tempfile
+        from native_control_review import ROUTING, product_delta
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(where, *args):
+                return subprocess.check_output(["git", "-C", str(where), *args])
+            git(root, "init", "-q")
+            for path in ROUTING | {"src/index.php", "other/AGENTS.md", "VERSION"}:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text("original")
+            git(root, "add", ".")
+            base = git(root, "write-tree").decode().strip()
+            for path in ROUTING | {"src/index.php", "other/AGENTS.md", "VERSION"}:
+                (root / path).write_text("changed")
+            git(root, "add", ".")
+            tree = git(root, "write-tree").decode().strip()
+            delta = [tuple(row.split("\t")) for row in git(
+                root, "diff", "--no-renames", "--name-status", base, tree).decode().splitlines()]
+            self.assertEqual(len(delta), 6)
+            self.assertEqual(set(product_delta(git, root, base, tree, delta)),
+                             {("M", "src/index.php"), ("M", "other/AGENTS.md"), ("M", "VERSION")})
+            deny = [(status, "AGENTS.md") for status in ("A","D","T","R")]
+            self.assertEqual(product_delta(git,root,base,tree,deny), deny)
+            sha = git(root, "rev-parse", tree+":AGENTS.md").decode().strip()
+            for mode in ("100755","120000"):
+                git(root, "update-index", "--cacheinfo", mode+","+sha+",AGENTS.md")
+                other = git(root, "write-tree").decode().strip()
+                change = [("M","AGENTS.md")]
+                for a,b in ((base,other),(other,base)):
+                    self.assertEqual(product_delta(git,root,a,b,change), change)
+
+    def test_s01_routing_exact_review_and_isolated_guard(self):
+        import inspect, textwrap
+        from unittest.mock import Mock, patch
+        from native_control_review import (S01, ROUTING, metadata, product_delta, routing_flow,
+                                           app101_review_marker, OID)
+        for repo, (_,component,flow,args) in S01.items():
+            paths = sorted(ROUTING | {flow})
+            blobs = {p:str(i)*40 for i,p in enumerate(paths,1)}
+            files = [dict(filename=p,status="modified",sha=b) for p,b in blobs.items()]
+            meta = dict(base="a"*40, head="b"*40, tree="c"*40, pr=1, paths=paths, verified_files=files)
+            marker = app101_review_marker(meta,blobs,component)
+            row = dict(user=dict(id=OID,login=OWNER),submitted_at="fixture",state="COMMENTED",
+                       author_association="OWNER",commit_id=meta["head"],body=marker)
+            with patch("native_control_review.control_metadata",return_value=meta):
+                api=Mock(return_value=[row])
+                result = metadata(api,repo,meta["head"],meta["tree"])
+                self.assertTrue(result["routing"])
+                self.assertEqual(result["reviewed_blobs"],blobs)
+                for bad in ([],[row,row],[dict(row,body=marker+"x")],[dict(row,commit_id=meta["base"])]):
+                    with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                        metadata(Mock(return_value=bad),repo,meta["head"],meta["tree"])
+                meta["paths"]=paths+["src/index.php"]
+                with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+                    metadata(api,repo,meta["head"],meta["tree"])
+            call = "diff("+args+")"
+            old = "  records = "+call+"\n"
+            new = textwrap.indent(inspect.getsource(product_delta),"  ")+old.replace(
+                call,"product_delta(git,root,"+args+","+call+")")
+            routing_flow(old,new,args)
+            for bad in (new+"other()\n",new.replace("100644","120000"),
+                        new.replace("VF_PROJECT.json","VERSION"),old):
+                with self.assertRaisesRegex(ValueError,"CONTROL_DRIFT_SCOPE"):
+                    routing_flow(old,bad,args)
+
+    def test_app103_admission_reuses_existing_owner_lint_only(self):
+        job=request()
+        job.update(project="APP103", test_id="native-control-review", kind="lint")
+        job["source"]["repo"]="llhzx2018/app-wp-m3u8"
+        e=event(job)
+        e["comment"].update(author_association="OWNER",created_at="t",updated_at="t")
+        e["comment"]["user"]["id"]=211045687
+        e["sender"]={"id":211045687}
+        self.assertEqual(admit(e)["project"],"APP103")
+        for key,value in (("test_id","python-syntax"),("project","APP101"),("kind","build")):
+            with self.assertRaises(InvalidTask):
+                admit(event(dict(job,**{key:value})))
+
+    def test_shared_adapter_keeps_the_original_functions_and_all_guards(self):
+        from native_control_review import shared_adapter
+        header = "python3 - <<'PY'\ndef main():\n"
+        helpers = ("    wp_core_expected_size = 1\n    wp_core_expected_sha256 = 'pin'\n"
+                   "    def wp_core_archive(): return 1\n    def wp_core_extract(): pass\n"
+                   "    def wp_core_verify(): pass\n")
+        gate = "    if mode == 'maintenance':\n        with locked():\n            check_identity()\n"
+        legacy = ("            workflow_text = data\n            start = 0\n            end = 1\n"
+                  "            ns = {}\n            exec(fragment, ns)\n"
+                  "            wp_archive = ns['wp_core_archive']()\n")
+        old = header + gate + legacy + helpers + "PY\n"
+        new = header + helpers + gate + "            wp_archive = wp_core_archive()\nPY\n"
+        shared_adapter(old,new)
+        for bad in (new.replace("pin","other"),new.replace("locked","unlocked"),
+                    new.replace("check_identity()","pass"),new+"exit 0\n"):
+            with self.assertRaisesRegex(ValueError, "CONTROL_ADAPTER_SCOPE"):
+                shared_adapter(old,bad)
+
     def test_native_control_exact_checkout_phases_and_negatives(self):
         from native_control_review import expected_checkouts, check_phases
         for repo in ("dev-wordpress","site-web"):
