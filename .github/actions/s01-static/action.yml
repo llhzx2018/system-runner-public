@@ -1,0 +1,51 @@
+name: S01 native static checks
+description: Run the reviewed S01 checks on the registered owning runner
+inputs:
+  gov-read:
+    description: Existing read-only GOV checkout credential
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Admit the immutable Owner request
+      id: admission
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VF_GOV_READY: ${{ inputs.gov-read != '' }}
+      run: python3 -I -B "$GITHUB_ACTION_PATH/../../../scripts/s01_native_static.py" admit
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: llhzx2018/gov-doc
+        ref: main
+        path: vf-s01-static-${{ github.run_id }}/gov
+        persist-credentials: false
+        fetch-depth: 1
+        token: ${{ inputs.gov-read }}
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ steps.admission.outputs.source }}
+        path: vf-s01-static-${{ github.run_id }}/source
+        fetch-depth: 0
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Check static source and build under the shared lock
+      shell: bash
+      env:
+        SOURCE: ${{ steps.admission.outputs.source }}
+        TREE: ${{ steps.admission.outputs.tree }}
+        BASE: ${{ steps.admission.outputs.base }}
+        MERGED: ${{ steps.admission.outputs.merged }}
+      run: python3 -I -B "$GITHUB_ACTION_PATH/../../../scripts/s01_native_static.py" run
+    - name: Verify cleanup on success and failure
+      if: always() && steps.admission.outputs.admitted == 'yes'
+      shell: bash
+      run: |
+        set -Eeuo pipefail
+        [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+        work="$GITHUB_WORKSPACE/vf-s01-static-$GITHUB_RUN_ID"
+        [[ ! -L "$work" ]]
+        if [[ -d "$work" ]]; then rm -rf -- "$work"; fi
+        test ! -e "$work"
+        echo S01_STATIC_CLEANUP=PASS
