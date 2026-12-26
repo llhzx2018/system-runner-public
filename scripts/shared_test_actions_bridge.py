@@ -20,7 +20,7 @@ REPO_ID = 1334918847
 WORKFLOW = "shared-test-on-demand.yml"
 # Exact reviewed Draft workflow Git blob; will only dispatch when this blob
 # is independently observed on default main after separate Owner approval.
-REVIEWED_WORKFLOW_BLOB = "3a6ec6ec405173d5d04a28db67795461d7e5ebac"
+REVIEWED_WORKFLOW_BLOB = "bbf80059700d111edb5e0791a9d0537779448d44"
 OWNER = "llhzx2018"
 TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review"}
 
