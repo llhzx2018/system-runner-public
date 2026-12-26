@@ -39,6 +39,33 @@ def lease(privacy="PUBLIC_SAFE",profile="light"):
             "lease_token":"private-leased-capability","job":j}
 
 class BridgeTest(unittest.TestCase):
+    def test_reviewed_native_projects_reach_only_their_exact_compare(self):
+        from unittest.mock import MagicMock
+        from native_control_review import PROFILES, S01, failure_code
+        from shared_test_router import NATIVE_REPOS
+        from shared_test_comment_request import PROJECT_REPOS
+        self.assertEqual(set(NATIVE_REPOS.values()), set(PROFILES) | set(S01))
+        api = GithubApiHTTPS("synthetic")
+        api.opener = MagicMock()
+        response = api.opener.open.return_value.__enter__.return_value
+        response.status, response.read.return_value = 200, b'{"status":"ahead"}'
+        for project, repo in NATIVE_REPOS.items():
+            self.assertEqual(PROJECT_REPOS[project], {repo})
+            path = f"/repos/llhzx2018/{repo}/compare/" + "a"*40 + "..." + "b"*40 + "?per_page=1"
+            self.assertEqual(api("GET", path), {"status": "ahead"})
+            api.opener.reset_mock()
+            for method, candidate, body in (
+                    ("POST", path, None), ("GET", path, {}),
+                    ("GET", path.replace("llhzx2018", "other"), None),
+                    ("GET", path.replace(repo, repo+"-copy"), None),
+                    ("GET", path.replace("...", "/../"), None),
+                    ("GET", path.replace("a"*40, "main"), None),
+                    ("GET", path+"&page=2", None)):
+                with self.assertRaises(InvalidTask) as error:
+                    api(method, candidate, body)
+                self.assertEqual(failure_code(error.exception), "CONTROL_LOCAL_ENDPOINT_SCOPE")
+            api.opener.open.assert_not_called()
+
     def test_owning_compare_exact_get_only(self):
         from unittest.mock import MagicMock
         api = GithubApiHTTPS("synthetic-token")
