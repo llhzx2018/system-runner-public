@@ -67,6 +67,17 @@ class TestOwnerCommentGateway(unittest.TestCase):
                     execution_review(root, root, {}, meta, git_bytes)
                     static.assert_called_once()
             verify(expected)
+            # A different trusted HEAD with the same deployed lock is admissible.
+            from native_control_review import NATIVE_LOCK_DEPLOYMENT
+            deployed_pin, blob = NATIVE_LOCK_DEPLOYMENT
+            deployed = app101_lock_update(before, deployed_pin, blob)
+            verify(deployed)
+            for bad in (deployed.replace(deployed_pin, "d"*40), deployed.replace(blob, "c"*40)):
+                with self.assertRaisesRegex(ValueError, "CONTROL_LOCK_BOUNDARY"):
+                    verify(bad)
+            blob = "b"*40
+            with self.assertRaisesRegex(ValueError, "CONTROL_LOCK_BOUNDARY"):
+                verify(deployed)
             for bad in (expected.replace(pin, "c"*40), expected.replace(blob, "c"*40),
                         expected.replace("credentials: false", "credentials: true"),
                         expected.replace('S01-C01', 'S01-C02'), expected + "permissions: write-all\n"):
