@@ -135,7 +135,30 @@ APP101_DIAGNOSTIC_BLOBS = {
 APP101_DIAGNOSTIC_DIFF = dict.fromkeys(APP101_DIAGNOSTIC_BLOBS, "modified")
 
 
+APP101_LOCAL_DENIAL_IDENTITY = ("1b6547a9e6f191054df12f0cbd2fec809264eae5", "f8daa905be8d66fb38d244b9d66bdb5ea4606381", "d141aa8c8352129f58636179ef33512995d0202b")
+APP101_LOCAL_DENIAL_BLOBS = {
+    APP101_FLOW: "8066a9463d19d9b01e78b86428f761254c753080",
+    "tests/app101-maintenance-proof.py": "54a8f41f27700dfc2a49fe9e9493c27774470ae9",
+    "tests/unit/test_app101_maintenance_proof.py": "0479a820fb1a80249789054a52ef22731ed46d9c",
+}
+
+
+def app101_local_denial_workflow(prior, current):
+    need(blob_id(prior) == "26c724bdcf5581cea8424dbbf67f19f6185d46a3" and
+         blob_id(current) == APP101_LOCAL_DENIAL_BLOBS[APP101_FLOW],
+         "CONTROL_FROZEN_BLOB")
+    old = b"2ad9326915dce5534a703511c0d0af0a2f33b0e6"
+    new = APP101_LOCAL_DENIAL_BLOBS["tests/app101-maintenance-proof.py"].encode()
+    need(prior.count(old) == 1 and prior.replace(old,new,1) == current,
+         "CONTROL_PRESERVE_EXISTING")
+
+
 def app101_diagnostic_identity(meta, blobs):
+    if (meta.get("head"), meta.get("tree")) == APP101_LOCAL_DENIAL_IDENTITY[1:]:
+        need(meta.get("base") == APP101_LOCAL_DENIAL_IDENTITY[0] and meta.get("pr") == 445
+             and set(meta.get("paths", [])) == set(APP101_DIAGNOSTIC_DIFF)
+             and blobs == APP101_LOCAL_DENIAL_BLOBS, "CONTROL_APP101_MAINTENANCE_SCOPE")
+        return
     need((meta.get("base"), meta.get("head"), meta.get("tree")) == APP101_DIAGNOSTIC_IDENTITY
          and set(meta.get("paths", [])) == set(APP101_DIAGNOSTIC_DIFF)
          and blobs == APP101_DIAGNOSTIC_BLOBS, "CONTROL_APP101_MAINTENANCE_SCOPE")
@@ -151,6 +174,20 @@ def app101_diagnostic_review(root, gov, env, meta, git_bytes):
     import yaml
     app101_diagnostic_identity(meta, meta["reviewed_blobs"])
     prior = git_bytes(root, "show", meta["base"] + ":" + APP101_FLOW)
+    if (meta["head"],meta["tree"]) == APP101_LOCAL_DENIAL_IDENTITY[1:]:
+        current = (root / APP101_FLOW).read_bytes()
+        app101_local_denial_workflow(prior,current)
+        for path,blob in APP101_LOCAL_DENIAL_BLOBS.items():
+            raw = (root / path).read_bytes()
+            need(blob_id(raw) == blob, "CONTROL_FROZEN_BLOB")
+            if path.endswith(".py"): compile(raw,"<reviewed-local-denial-helper>","exec")
+        new = yaml.safe_load(current)
+        need(len(syntax_blocks(new["jobs"]["native"],root,env)) == 4 and
+             len(syntax_blocks(new["jobs"]["retained-generated-search"],root,env)) == 1,
+             "CONTROL_PYTHON_COVERAGE")
+        print("APP101_LOCAL_DENIAL_CONTROL_SCOPE=PASS",flush=True)
+        s01_static(root,gov,env,meta,"S01-C01")
+        return
     need(blob_id(prior) == APP101_PROOF_BLOBS[APP101_FLOW], "CONTROL_APP101_MAINTENANCE_SCOPE")
     for path, blob in APP101_DIAGNOSTIC_BLOBS.items():
         raw = (root / path).read_bytes()
@@ -1258,7 +1295,7 @@ def _review_metadata(api, repo, source, tree):
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
             blobs=app101_admin_reviewed(api,meta)
             return dict(meta,repo=repo,reviewed_blobs=blobs,admin_proof=True)
-        if repo == APP101_REPO and (source, tree) == APP101_DIAGNOSTIC_IDENTITY[1:]:
+        if repo == APP101_REPO and (source, tree) in (APP101_DIAGNOSTIC_IDENTITY[1:], APP101_LOCAL_DENIAL_IDENTITY[1:]):
             meta = control_metadata(api, source, tree,
                                     profile=("llhzx2018/"+repo, rid, set(APP101_DIAGNOSTIC_DIFF)))
             blobs = app101_diagnostic_reviewed(api, meta)
