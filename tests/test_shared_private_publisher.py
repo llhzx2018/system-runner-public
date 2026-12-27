@@ -4060,3 +4060,111 @@ class App07ControlledPublisherTests(unittest.TestCase):
         # Receipt origin must remain product Run even if request order changes.
         q["proofs"].reverse()
         self.assertEqual(p.app07_owning_proofs(q)[0]["run"],10)
+
+
+class App08OriginalRecoveryTests(unittest.TestCase):
+    def request(self, action="verify"):
+        q=req("APP08","0.1.7")
+        q.update(action=action, integrated_source="2"*40, integrated_tree="3"*40)
+        q["reviewed_control"]=dict(pr=42,source="8"*40,tree=q["integrated_tree"],merge=q["integrated_source"],
+                                   run=20,job=21,original_pr=41,failed_hold=12)
+        q["assets"]=[dict(a,path="release-inputs/v0.1.7/"+p.file_name(a)) for a in q["assets"]]
+        q["proofs"]=[dict(repo="OWNING",run=10,job=11,head=q["source"],attempt=1,step=p.APP08_RECOVERY_PRODUCT),
+                     dict(repo="OWNING",run=20,job=21,head=q["source"],attempt=1,step=p.APP08_RECOVERY_CONTROL),
+                     dict(repo="OWNING",run=30,job=31,head=q["integrated_source"],attempt=1,step=p.APP08_RECOVERY_RETAIN)]
+        if action=="issue":
+            q["proofs"].append(dict(repo="SYS03",run=40,job=41,head=q["control"],attempt=1,step="Read-only verify approved Private originals and owning identity"))
+        return q
+
+    def test_private_recovery_only_with_all_distinct_proofs_and_prior_verify(self):
+        for action in ("verify","issue"):
+            q=self.request(action)
+            self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+            with self.assertRaisesRegex(ValueError,"APP08_RECOVERY_PRIVATE_REQUIRED"):parse(q)
+            ticket=dict(action=action,project="APP08",control=q["control"],private_ticket="9"*32)
+            self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
+            with self.assertRaises(ValueError):p.public_input(p.PREFIX+json.dumps(dict(ticket,action="resume")))
+            for kind in ("version","attempt","failed-job","control-head","retain-head","missing-proof","asset-path","resume"):
+                bad=copy.deepcopy(q)
+                if kind=="version":bad["version"]="0.1.8"
+                elif kind=="attempt":bad["proofs"][0]["attempt"]=2
+                elif kind=="failed-job":bad["reviewed_control"]["failed_hold"]=11
+                elif kind=="control-head":bad["proofs"][1]["head"]="9"*40
+                elif kind=="retain-head":bad["proofs"][2]["head"]=q["source"]
+                elif kind=="missing-proof":bad["proofs"].pop()
+                elif kind=="asset-path":bad["assets"][0]["path"]="private-hold/"+p.file_name(bad["assets"][0])
+                elif kind=="resume":bad["action"]="resume"
+                with self.subTest(kind=kind),self.assertRaises(ValueError):p.validate(p.PREFIX+json.dumps(bad),private=True)
+
+    def test_recovery_log_and_job_witness_rejects_wrong_origin_bytes_and_write_failure(self):
+        q=self.request()
+        rr,product,control,retain=p.app08_recovery_request(q)
+        def job(id,name,status,required=(),failure=None):
+            return dict(id=id,name=name,status="completed",conclusion=status,runner_name="VF-P02-HyperV" if status!="skipped" else None,
+                        steps=[dict(name=x,conclusion="success") for x in required]+([dict(name=failure,conclusion="failure")] if failure else []))
+        common=("Reserve run-owned Hold workspace","Read pinned shared Hold transport","Clean only run-owned shared checkout")
+        old=[job(11,"native-heavy","success",("Trusted Owner event and exact request identity","Verify live same-repository Owner PR identity",
+                         "Exact native Git checkout (no external Action download)",p.APP08_RECOVERY_PRODUCT,"Always erase only admitted checkout")),
+             job(12,"retained-maintenance-originals","failure",common,p.APP08_RECOVERY_RETAIN),
+             job(13,"retained-v015-originals","skipped"),job(14,"retained-private-ux-evidence","skipped")]
+        ctrl=[job(21,"bootstrap","success",("Trusted exact native request and fresh workspace",p.APP08_RECOVERY_CONTROL,"Always erase only admitted checkout"))]
+        new=[job(31,p.APP08_RECOVERY_JOB,"success",common+(p.APP08_RECOVERY_RETAIN,)),
+             job(32,"native-heavy","skipped"),job(33,"retained-v015-originals","skipped"),
+             job(34,"retained-private-ux-evidence","skipped"),job(35,"retained-maintenance-originals","skipped")]
+        ledger={p.file_name(a):{k:a[k] for k in ("bytes","sha256","blob")} for a in q["assets"]}
+        receipt=dict(project="APP08",version=q["version"],source=q["source"],tree=q["tree"],run_id=10,pr=41,assets=ledger)
+        remote=dict(source=q["source"],tree=q["tree"],hold=q["hold"],hold_tree=q["hold_tree"],repository=p.profile("APP08")[0],
+                    repository_id=p.profile("APP08")[1],ref="refs/heads/private-hold/app08-v0.1.7",assets=sorted(q["assets"],key=lambda a:a["path"]))
+        def log(rows,job_name=None):
+            prefix=job_name+"\tstep\t" if job_name else ""
+            return "".join(prefix+"2026-01-01T00:00:00.000Z "+x+"\n" for x in rows).encode()
+        logs=[log(["P12_MAINTENANCE_ORIGINALS="+json.dumps(receipt),"P12_MAINTENANCE_PACKAGE_AND_UPGRADE=PASS","VF_NATIVE_WORKSPACE_CLEANUP=PASS"],"native-heavy"),
+              log(['  File "/synthetic/shared_private_hold.py", line 303, in retain',
+                   '  File "/synthetic/shared_private_hold.py", line 196, in check_reserved',
+                   '  File "/synthetic/shared_private_hold.py", line 188, in checked_ref',
+                   "urllib.error.HTTPError: HTTP Error 404: Not Found","P12_MAINTENANCE_HOLD_WORKSPACE_CLEANUP=PASS"],"retained-maintenance-originals"),
+              log(["VF_NATIVE_SOURCE="+rr["source"],"VF_NATIVE_TREE="+rr["tree"],"VF_NATIVE_P02_PRODUCT_SOURCE_GUARDS=PASS","VF_NATIVE_LIGHT_WORKSPACE_CLEANUP=PASS"],"bootstrap"),
+              log(["P12_V017_RECOVERY_SPOOL=PASS;ORIGIN=10;ASSETS=7","P12_V017_RECOVERY_PREFLIGHT=PASS","P12_V017_RECOVERY_HOLD=PASS;ORIGIN_JOB=11;FAILED_HOLD=12",
+                   "P12_MAINTENANCE_REMOTE_ORIGINALS="+json.dumps(remote),"P12_MAINTENANCE_HOLD_WORKSPACE_CLEANUP=PASS"],p.APP08_RECOVERY_JOB)]
+        p.app08_recovery_witness(q,old,ctrl,new,*logs)
+        for index,from_,to in ((0,b'"run_id": 10',b'"run_id": 99'),(1,b"in checked_ref",b"in push"),
+                               (1,b"HTTP Error 404",b"HTTP Error 403"),(2,b"GUARDS=PASS",b"GUARDS=FAIL"),
+                               (3,b"FAILED_HOLD=12",b"FAILED_HOLD=13"),(3,b'"bytes": ',b'"unknown": '),
+                               (3,b"P12_V017_RECOVERY_PREFLIGHT=PASS",b"\x1b[36;1mP12_V017_RECOVERY_PREFLIGHT=PASS")):
+            wrong=list(logs);wrong[index]=wrong[index].replace(from_,to)
+            self.assertNotEqual(wrong[index],logs[index])
+            with self.subTest(index=index,from_=from_),self.assertRaises(ValueError):
+                p.app08_recovery_witness(q,old,ctrl,new,*wrong)
+        for rows,index,patch_ in ((old,0,dict(conclusion="failure")),(old,1,dict(conclusion="cancelled")),
+                                 (new,1,dict(conclusion="success")),(ctrl,0,dict(runner_name="other"))):
+            with patch.dict(rows[index],patch_),self.assertRaises(ValueError):p.app08_recovery_witness(q,old,ctrl,new,*logs)
+
+    def test_exact_single_control_merge_and_frozen_product_inventory(self):
+        q=self.request(); r=q["reviewed_control"]
+        api=IntegrationAPI(q); repo,rid,_,_=p.profile("APP08")
+        owner=dict(id=p.OID,login=p.OWNER);scope=dict(id=rid,full_name=repo,private=True)
+        before=copy.deepcopy(api.before);after=copy.deepcopy(before)
+        for i,n in enumerate(sorted(p.APP08_RECOVERY_FILES)):
+            before.append(dict(path=n,type="blob",mode="100644",sha=format(100+i,"040x"),size=100))
+            after.append(dict(path=n,type="blob",mode="100644",sha=format(200+i,"040x"),size=120))
+        api.before,api.after=before,after
+        pr=dict(number=42,state="closed",merged=True,merge_commit_sha=r["merge"],changed_files=2,user=owner,merged_by=owner,
+                base=dict(ref="main",repo=scope),head=dict(sha=r["source"],repo=scope))
+        original=dict(pr,number=41,merge_commit_sha=q["source"],head=dict(sha="9"*40,repo=scope))
+        files=[dict(filename=row["path"],status="modified",sha=row["sha"]) for row in after if row["path"] in p.APP08_RECOVERY_FILES]
+        merge=dict(sha=r["merge"],tree=dict(sha=r["tree"]),parents=[dict(sha=q["source"]),dict(sha=r["source"])])
+        routes={"/git/commits/"+r["merge"]:merge,"/git/commits/"+r["source"]:dict(sha=r["source"],tree=dict(sha=r["tree"])),
+                "/pulls/42":pr,"/pulls/41":original,"/pulls/42/files?per_page=100":files}
+        class Reader:
+            def call(self,path,**kw):
+                route=path.removeprefix("repos/"+repo)
+                return routes[route] if route in routes else api.call(path,**kw)
+        reader=p.App03MergeEvidence(Reader(),project="APP08")
+        p.main_identity(reader,repo,q)
+        p.main_identity(p.App03MergeEvidence(Reader(),copy.deepcopy(reader.records),project="APP08"),repo,q)
+        for path in ("VERSION","src/app.php","docs/authority/CURRENT.md",next(iter(p.APP08_RECOVERY_FILES))):
+            row=next(x for x in after if x["path"]==path)
+            with patch.dict(row,mode="100755"),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)
+        with patch.dict(merge,parents=[dict(sha=r["source"])]),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)
+        with patch.dict(original,merged=False),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)
+        with patch.dict(pr,changed_files=1),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)

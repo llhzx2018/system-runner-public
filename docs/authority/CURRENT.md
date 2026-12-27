@@ -255,6 +255,22 @@ product or version is admitted by this exception. All ancestry, complete
 tree inventory, live main, original asset, VERSION/Authority, evidence,
 permission and independent issuance authorization checks remain mandatory.
 
+APP08 v0.1.7 original-only recovery is a bounded exception to exact-main identity,
+not to machine acceptance or permission gates. Use an opaque private ticket
+on the exact normal control merge, with the immutable tested Source/Tree and
+retained Hold, one reviewed two-file control-only merge, its successful exact
+source guard, the original successful product Job, the earlier failed retention
+Job and a fresh first-attempt successful original-only retention Job. Verify
+complete Git inventories, original merged PR, old Run FAILURE limited to the
+pre-write missing reserved-ref check (actual check_reserved/checked_ref HTTP404
+trace), original byte ledger, unchanged original machine/provenance/sums, and
+the recovered Hold's live ref and remote byte proof. No failed product Run,
+failed push, denied permission, rebuilt package, altered product or history
+replay qualifies. Require successful read-only verification before a separately
+authorized issue; no new Draft-resume permission. Existing v0.1.5 and ordinary
+exact-main profiles remain unchanged. No private source, log or asset identity
+is placed in public request output.
+
 Subsequent APP08 0.1 maintenance releases (patch >= 6) may use the existing
 strict Owner Draft Resume path only with exact-main identity, successful
 prior Publisher verification, an explicit existing Release ID and an already
