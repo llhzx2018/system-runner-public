@@ -425,6 +425,27 @@ class NativeHoldTests(unittest.TestCase):
                          testTree=self.tree, productMain=None, productMainTree=None,
                          fullIdentity=None, searchSamples=[], sourceScope="EXACT_DISPOSABLE_GIT_TREE")
                 self.originals["receipt.json"] = encode(m)
+        elif profile in ("app02-experience", "app08-experience"):
+            pngs = evidence.doc_pair_inventory()
+            self.originals = {name: b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" +
+                              struct.pack(">II", w, 900) + b"synthetic header"
+                              for name, w in pngs.items()}
+            captures = [dict(name=name, scene=name.rsplit("-", 1)[0], width=w, height=900,
+                             overflow=0, bytes=len(self.originals[name]), sha256=p.sha(self.originals[name]))
+                        for name, w in pngs.items()]
+            old = profile == "app02-experience"
+            route = "vue" if old else "workspace"
+            rows = []
+            for width in (390, 768, 1440):
+                for task, samples, actions in (("search-title", (17,18,19), 2),
+                    ("read-preview", (19,), 1), ("reader-find", (0,1,2), 1), ("open-editor", (19,), 1)):
+                    rows.extend(dict(width=width, task=task, sample=i, ms=10, actions=actions,
+                                     route=route) for i in samples)
+            self.originals["receipt.json"] = encode(dict(schema="vf-doc-library-pair/1",
+                side="APP02" if old else "APP08", runtimeVersion="1.0.0", browser="141.0.7390.37",
+                php="8.4.28", node="v24.22.3", fixtureSha256="a"*64, bodySha256="b"*64,
+                notes=24, engine="sqlite", source=self.source, tree=self.tree,
+                productSource="1"*40, productTree="2"*40, run="42", rows=rows, captures=captures))
         else:
             raw = b"const synthetic = 42;"
             manifest = dict(schema="app101-generated-search/v1", repository_id=self.rid,
@@ -446,7 +467,7 @@ class NativeHoldTests(unittest.TestCase):
             return evidence.retain_evidence(self.api, "synthetic-not-a-secret", self.workspace, **kwargs)
 
     def test_development_evidence_actual_git_and_readback_only(self):
-        for profile in ("app08-ux", "app101-generated-search", "app07-experience", "app01-experience"):
+        for profile in ("app08-ux", "app101-generated-search", "app07-experience", "app01-experience", "app02-experience", "app08-experience"):
             with self.subTest(profile=profile):
                 self.evidence_fixture(profile)
                 proof = self.retain_evidence()
@@ -460,6 +481,43 @@ class NativeHoldTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "EVIDENCE_REF_DRIFT"):
                     self.retain_evidence()
                 self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_doc_pair_rejects_wrong_side_incomplete_samples_and_original_drift(self):
+        import json
+        from scripts import shared_private_evidence as evidence
+        for profile in ("app02-experience", "app08-experience"):
+            for defect in ("side", "run", "missing-case", "duplicate-case", "image", "route", "find"):
+                with self.subTest(profile=profile, defect=defect):
+                    self.evidence_fixture(profile)
+                    m = json.loads(self.originals["receipt.json"])
+                    if defect == "side": m["side"] = "APP07"
+                    elif defect == "run": m["run"] = "43"
+                    elif defect == "missing-case": m["rows"].pop()
+                    elif defect == "duplicate-case": m["rows"][1] = m["rows"][0]
+                    elif defect == "image": m["captures"][0]["sha256"] = "0"*64
+                    elif defect == "route": m["rows"][0]["route"] = "classic-full-reader"
+                    elif defect == "find": m["rows"] = [x for x in m["rows"] if x["task"] != "reader-find"]
+                    self.originals["receipt.json"] = json.dumps(m).encode()
+                    raw = self.originals["receipt.json"]
+                    self.receipt["receipt.json"] = dict(bytes=len(raw), sha256=p.sha(raw), blob=p.blob(raw))
+                    with self.assertRaisesRegex(ValueError, "EVIDENCE_DOC_PAIR"):
+                        evidence.evidence_members(profile, self.source, self.tree, 42, 77,
+                                                  self.originals, self.receipt)
+
+    def test_doc_pair_classic_distinguishes_full_reader_without_local_find(self):
+        import json
+        from scripts import shared_private_evidence as evidence
+        self.evidence_fixture("app02-experience")
+        m = json.loads(self.originals["receipt.json"])
+        m["rows"] = [x for x in m["rows"] if x["task"] != "reader-find"]
+        for row in m["rows"]:
+            row["route"] = "classic-full-reader" if row["task"] == "read-preview" else "classic"
+            row["actions"] = 1
+        raw = json.dumps(m).encode()
+        self.originals["receipt.json"] = raw
+        self.receipt["receipt.json"] = dict(bytes=len(raw), sha256=p.sha(raw), blob=p.blob(raw))
+        self.assertEqual(evidence.evidence_members("app02-experience", self.source, self.tree, 42, 77,
+                                                   self.originals, self.receipt), self.receipt)
 
     def test_development_evidence_rejects_invalid_inventory_ledger_and_identity(self):
         import struct
