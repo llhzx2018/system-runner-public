@@ -1270,6 +1270,24 @@ def app03_control_chain(api, repo, q, r, proof, relation, original, integrated, 
     main_is(api, repo, q["integrated_source"])
 
 
+def reviewed_control_pr_number(api, repo, merge):
+    """Locate an exact merged PR with GitHub's structured commit association.
+
+    This is a locator only, never authorization or merge proof. The caller
+    must still verify live PR identity, parents, tree, scope and evidence.
+    No fallback to a mutable title, message, branch label or log.
+    """
+    need(match(HEX, merge), "REVIEWED_CONTROL_PR")
+    associated = get(api, repo, "/commits/" + merge + "/pulls?per_page=100")
+    need(isinstance(associated, list) and len(associated) < 100
+         and all(isinstance(row, dict) for row in associated),
+         "REVIEWED_CONTROL_PR_INVENTORY")
+    matches = [row for row in associated if row.get("merge_commit_sha") == merge
+               and row.get("state") == "closed" and row.get("merged_at")]
+    need(len(matches) == 1 and pos(matches[0].get("number")), "REVIEWED_CONTROL_PR")
+    return matches[0]["number"]
+
+
 def reviewed_control_history(api, repo, source, tree, integrated_source, integrated_tree,
                              latest_pr, original, integrated, latest_head=None, check_pr_files=True):
     """Verify the complete reviewed control-only first-parent history.
@@ -1279,6 +1297,9 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
     the boundary, not the number or SHA of subsequent control merges.
     Only Publisher needs the additional independent PR-files API witness;
     owning admission compares the entire exact local Git inventories.
+    APP07 can omit latest_pr: the same structured lookup then locates every
+    control merge, including the first, without relying on commit messages.
+    Other profiles still require their existing explicit latest_pr binding.
     """
     app03 = repo == profile("APP03")[0]
     dev01 = repo == profile("DEV01")[0] and source == DEV01_V085_SOURCE and tree == DEV01_V085_TREE
@@ -1287,7 +1308,7 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
     app08 = repo == profile("APP08")[0]
     need((app03 or dev01 or app06 or app07 or app08) and match(HEX, source) and match(HEX, tree) and
          match(HEX, integrated_source) and match(HEX, integrated_tree) and integrated_source != source
-         and pos(latest_pr), "REVIEWED_CONTROL_SCOPE")
+         and (pos(latest_pr) or (app07 and latest_pr is None)), "REVIEWED_CONTROL_SCOPE")
     allowed = (APP03_CONTROL_FILES if app03 else APP06_REVIEWED_CONTROL_FILES if app06
                else APP07_CONTROL_FILES if app07 else APP08_RECOVERY_FILES if app08 else set(DEV01_V085_CONTROL_DIFF))
     rid = profile("APP03" if app03 else "APP06" if app06 else "APP07" if app07 else "APP08" if app08 else "DEV01")[1]
@@ -1326,15 +1347,9 @@ def reviewed_control_history(api, repo, source, tree, integrated_source, integra
              and all(match(HEX, x) for x in parents), "REVIEWED_CONTROL_NORMAL_MERGE")
         parent, head = parents
         if first:
-            number = latest_pr
             need(latest_head is None or latest_head == head, "REVIEWED_CONTROL_PR")
-        else:
-            associated = get(api, repo, "/commits/" + cursor + "/pulls?per_page=100")
-            need(isinstance(associated, list) and len(associated) < 100, "REVIEWED_CONTROL_PR_INVENTORY")
-            matches = [x for x in associated if x.get("merge_commit_sha") == cursor
-                       and x.get("state") == "closed" and x.get("merged_at")]
-            need(len(matches) == 1 and pos(matches[0].get("number")), "REVIEWED_CONTROL_PR")
-            number = matches[0]["number"]
+        number = (latest_pr if first and latest_pr is not None
+                  else reviewed_control_pr_number(api, repo, cursor))
         need(number not in numbers, "REVIEWED_CONTROL_HISTORY")
         numbers.add(number)
         pr = get(api, repo, "/pulls/" + str(number))
@@ -1775,13 +1790,8 @@ def main_identity(api, repo, q):
         raise ValueError("INTEGRATION_AUTHORITY_DRIFT")
     if app07_regular:
         need(bool(changed) and set(changed) <= APP07_CONTROL_FILES, "REVIEWED_CONTROL_DIFF")
-        rows = get(api, repo, "/commits/" + integrated_source + "/pulls?per_page=100")
-        need(isinstance(rows, list) and len(rows) < 100, "REVIEWED_CONTROL_PR_INVENTORY")
-        found = [x for x in rows if x.get("merge_commit_sha") == integrated_source
-                 and x.get("state") == "closed" and x.get("merged_at")]
-        need(len(found) == 1 and pos(found[0].get("number")), "REVIEWED_CONTROL_PR")
         history = reviewed_control_history(api, repo, q["source"], q["tree"], integrated_source, integrated_tree,
-                                           found[0]["number"], original, integrated)
+                                           None, original, integrated)
         product, retain = app07_owning_proofs(q)
         need(product["head"] in {row["merge"] for row in history}, "APP07_RECOVERY_ORIGIN_HISTORY")
         return
