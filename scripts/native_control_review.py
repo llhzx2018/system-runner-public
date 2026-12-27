@@ -1199,7 +1199,87 @@ APP101_RELEASE_BLOBS = {APP101_FLOW:"e70948f165e6e0e7cb73a98d1e475a6104556279",
 APP101_RELEASE_DIFF = {APP101_FLOW:"modified",APP101_RELEASE_FIXTURE:"added"}
 
 
+
+# Exact successor of the accepted APP101 original release-proof entry.
+APP101_ISSUED_IDENTITY = ("ad5241da0325edb8fe2caaaceeb92e941ac6f563",
+                          "decfb6a7b0ca870f0cc537a8ae3d28634148b042",
+                          "ae596781d9799bf3df84fd7f6068c7d4a9384d38")
+APP101_ISSUED_INPUTS = "tests/app101-issued-channel-inputs.py"
+APP101_ISSUED_FIXTURE = "tests/app101-issued-channel.php"
+APP101_ISSUED_BLOBS = {APP101_FLOW:"9e9de500b835a0abf9da04b2b94a34379136ff7b",
+                      APP101_ISSUED_INPUTS:"4f81c428e9177ac4043312edab995a68a4e0cad6",
+                      APP101_ISSUED_FIXTURE:"189ecb4f988bd15bc028c48488fdd5e4dbf24fd5"}
+APP101_ISSUED_DIFF = {APP101_FLOW:"modified",APP101_ISSUED_INPUTS:"added",APP101_ISSUED_FIXTURE:"added"}
+
+
+def app101_issued_identity(meta, blobs):
+    need((meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_ISSUED_IDENTITY
+         and meta.get("pr")==450 and set(meta.get("paths",[]))==set(APP101_ISSUED_DIFF)
+         and blobs==APP101_ISSUED_BLOBS,"CONTROL_FROZEN_IDENTITY")
+
+
+def app101_issued_surface(old,new):
+    from copy import deepcopy
+    candidate=deepcopy(new)
+    before=old["jobs"]["native"]; native=candidate["jobs"]["native"]
+    need(native["permissions"]==before["permissions"]=={"contents":"read","pull-requests":"read"}
+         and native["runs-on"]==before["runs-on"]==["vf-s01-c01"],"CONTROL_READ_ONLY")
+    condition="(github.event.issue.number == 448 && (endsWith(github.event.comment.body, ' TEST=app101-issued-metadata') || endsWith(github.event.comment.body, ' TEST=app101-issued-channel'))) || "
+    need(native["if"].count(condition)==1 and native["if"].replace(condition,"")==before["if"],"CONTROL_OWNER_GATE")
+    native["if"]=before["if"]
+    def remove(name):
+        found=[i for i,x in enumerate(native["steps"]) if x.get("name")==name]
+        need(len(found)==1,"CONTROL_PHASES")
+        return native["steps"].pop(found[0])
+    reader=remove("Read exact issued APP101 target original and runtime metadata")
+    channel=remove("Verify unactivated permanent channel candidate")
+    expr="$"+"{{ "
+    need(reader["env"]=={"GH_TOKEN":expr+"github.token }}"} and
+         reader["if"]=="steps.admit.outputs.profile == 'app101-issued-metadata' || steps.admit.outputs.profile == 'app101-issued-channel'" and
+         channel["env"]=={"VF_PRIVATE_READ_TOKEN":expr+"secrets.VF_PRIVATE_READ_TOKEN }}"} and
+         channel["if"]=="steps.admit.outputs.profile == 'app101-issued-channel'" and
+         all(x.get("working-directory")=="vf-app101-native-"+expr+"github.run_id }}" and "uses" not in x for x in (reader,channel)),"CONTROL_READ_ONLY")
+    need(len(native["steps"])==len(before["steps"]),"CONTROL_PHASES")
+    for i,step in enumerate(before["steps"]):
+        actual=native["steps"][i]
+        if step.get("id")=="admit":
+            need({k:v for k,v in actual.items() if k!="run"}=={k:v for k,v in step.items() if k!="run"},"CONTROL_PRESERVE_EXISTING")
+            native["steps"][i]=step
+        elif step.get("name")=="Verify exact issued APP101 predecessor original":
+            need(actual["if"]==step["if"]+" || steps.admit.outputs.profile == 'app101-issued-channel'" and
+                 {k:v for k,v in actual.items() if k!="if"}=={k:v for k,v in step.items() if k!="if"},"CONTROL_PRESERVE_EXISTING")
+            native["steps"][i]=step
+        elif step.get("id")=="native_proof":
+            need(actual.pop("if")=="steps.admit.outputs.profile != 'app101-issued-metadata'" and
+                 actual["env"].pop("VF_PRIVATE_READ_TOKEN")==expr+"steps.admit.outputs.profile == 'app101-issued-channel' && secrets.VF_PRIVATE_READ_TOKEN || '' }}" and
+                 {k:v for k,v in actual.items() if k!="run"}=={k:v for k,v in step.items() if k!="run"},"CONTROL_PRESERVE_EXISTING")
+            native["steps"][i]=step
+    # Includes both original writer jobs, all workflow triggers, existing checks and cleanup.
+    need(candidate==old,"CONTROL_PRESERVE_EXISTING")
+
+
+def app101_issued_review(root,gov,env,meta,git_bytes):
+    import yaml
+    app101_issued_identity(meta,meta["reviewed_blobs"])
+    prior=git_bytes(root,"show",meta["base"]+":"+APP101_FLOW)
+    need(blob_id(prior)==APP101_RELEASE_BLOBS[APP101_FLOW],"CONTROL_FROZEN_BLOB")
+    for path,blob in APP101_ISSUED_BLOBS.items():
+        raw=(root/path).read_bytes()
+        need(blob_id(raw)==blob,"CONTROL_FROZEN_BLOB")
+        if path.endswith(".py"): compile(raw,"<reviewed-issued-inputs>","exec")
+    old,new=yaml.safe_load(prior),yaml.safe_load((root/APP101_FLOW).read_bytes())
+    app101_issued_surface(old,new)
+    need(len(syntax_blocks(new["jobs"]["native"],root,env))==6,"CONTROL_PYTHON_COVERAGE")
+    result=subprocess.run(["php","-n","-l",APP101_ISSUED_FIXTURE],cwd=root,env=env,capture_output=True,timeout=15)
+    need(result.returncode==0,"CONTROL_SYNTAX")
+    print("APP101_ISSUED_CHANNEL_CONTROL_SCOPE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_release_identity(meta, blobs):
+    if meta.get("head")==APP101_ISSUED_IDENTITY[1]:
+        app101_issued_identity(meta,blobs)
+        return
     need((meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_RELEASE_IDENTITY
          and meta.get("pr")==449 and set(meta.get("paths",[]))==set(APP101_RELEASE_DIFF)
          and blobs==APP101_RELEASE_BLOBS,"CONTROL_FROZEN_IDENTITY")
@@ -1434,6 +1514,11 @@ def _review_metadata(api, repo, source, tree):
                                     profile=("llhzx2018/"+repo, rid, set(APP101_DIAGNOSTIC_DIFF)))
             blobs = app101_diagnostic_reviewed(api, meta)
             return dict(meta, repo=repo, reviewed_blobs=blobs, navigation_diagnostic=True)
+        if repo == APP101_REPO and (source,tree)==APP101_ISSUED_IDENTITY[1:]:
+            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(APP101_ISSUED_DIFF)))
+            blobs=reviewed_files(api,meta,APP101_REPO,APP101_ISSUED_DIFF,"APP101")
+            app101_issued_identity(meta,blobs)
+            return dict(meta,repo=repo,reviewed_blobs=blobs,release_proof=True)
         if repo == APP101_REPO and (source,tree)==APP101_RELEASE_IDENTITY[1:]:
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(APP101_RELEASE_DIFF)))
             blobs=app101_release_reviewed(api,meta)
@@ -1865,7 +1950,8 @@ def review():
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
         if release_proof:
-            expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP101_RELEASE_DIFF.items()}
+            delta_scope=APP101_ISSUED_DIFF if meta["head"]==APP101_ISSUED_IDENTITY[1] else APP101_RELEASE_DIFF
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in delta_scope.items()}
         elif admin_proof:
             delta_scope=app101_admin_identity(meta,meta["reviewed_blobs"])
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in delta_scope.items()}
@@ -1883,7 +1969,10 @@ def review():
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
         if release_proof:
-            app101_release_review(root,gov,env,meta,git_bytes)
+            if meta["head"]==APP101_ISSUED_IDENTITY[1]:
+                app101_issued_review(root,gov,env,meta,git_bytes)
+            else:
+                app101_release_review(root,gov,env,meta,git_bytes)
         elif admin_proof:
             app101_admin_review(root,gov,env,meta,git_bytes)
         elif navigation_diagnostic:
