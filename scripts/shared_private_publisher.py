@@ -240,7 +240,10 @@ def app07_owning_proofs(q):
          "APP07_OWNING_PROOFS")
     product = next(x for x in refs if x["step"] == APP07_PRODUCT_STEP)
     retain = next(x for x in refs if x["step"] == APP07_RETAIN_STEP)
-    need(retain["head"] == q["integrated_source"]
+    # Historical retention head remains immutable for the independently
+    # proved missing-ref recovery; main_identity must verify the full current
+    # control history including that exact historical merge and tree.
+    need((retain["head"] == q["integrated_source"] or app07_missing_ref_recovery(q, product, retain))
          and (product["run"] == retain["run"]) == (product["head"] == retain["head"])
          and (product["run"] == retain["run"] or product["run"] < retain["run"]),
          "APP07_OWNING_PROOFS")
@@ -1663,6 +1666,10 @@ def app07_original_release_origin(api, repo, q, source_commit, history, product,
         return
     # The qualified original normal merge is the excluded lower bound of
     # reviewed_control_history. Independently bind that exact original PR.
+    retained_merges = [row for row in history if row.get("merge") == retain["head"]]
+    need(len(retained_merges) == 1
+         and retained_merges[0].get("tree") == "65fe58bee1f7c535d0d9b66cdb4a7d615a689acc",
+         "APP07_RECOVERY_ORIGIN_HISTORY")
     number = reviewed_control_pr_number(api, repo, q["source"])
     pr = get(api, repo, "/pulls/" + str(number))
     parents = [v.get("sha") for v in source_commit.get("parents", [])]
@@ -2223,12 +2230,15 @@ def gov_owning(api, q):
 
 def app07_missing_ref_recovery(q, product, retain):
     """Exact proven pre-push missing-reservation origin, not a generic failed Run."""
-    identity = {"project":"APP07","version":"0.1.7","source":"e6a00e6dd8b9d9ea7979983d169bc650daa47799","tree":"8a6ebd29db0ba2d2a6b908fec282595a86fca84c","integrated_source":"40bf4419226689713518916d4d7b44168359f691","integrated_tree":"65fe58bee1f7c535d0d9b66cdb4a7d615a689acc","hold":"9443726e21e8e1708840d0372e31f53243b24018","hold_tree":"ece12680757f21361cf19402442a42726ad22cd3"}
+    identity = {"project":"APP07","version":"0.1.7","source":"e6a00e6dd8b9d9ea7979983d169bc650daa47799","tree":"8a6ebd29db0ba2d2a6b908fec282595a86fca84c","hold":"9443726e21e8e1708840d0372e31f53243b24018","hold_tree":"ece12680757f21361cf19402442a42726ad22cd3"}
     return (all(q.get(k) == v for k, v in identity.items())
             and product["run"] == 52146900109 and product["job"] == 161248550689
             and product["head"] == q["source"] and product["attempt"] == 1
             and retain["run"] == 52151043989 and retain["job"] == 161261791750
-            and retain["head"] == q["integrated_source"] and retain["attempt"] == 1)
+            and retain["head"] == "40bf4419226689713518916d4d7b44168359f691" and retain["attempt"] == 1
+            and match(HEX, q.get("integrated_source")) and match(HEX, q.get("integrated_tree"))
+            and (q["integrated_source"] != retain["head"]
+                 or q["integrated_tree"] == "65fe58bee1f7c535d0d9b66cdb4a7d615a689acc"))
 
 
 def app07_missing_ref_origin(q, old_jobs, new_jobs, product, retain, product_raw, failed_raw, raw):
