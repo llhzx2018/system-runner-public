@@ -1327,6 +1327,26 @@ class TestApp101NavigationDiagnosticScope(unittest.TestCase):
             app101_diagnostic_reviewed(lambda method,path:[dict(review,author_association="MEMBER")],meta)
 
 
+    def test_exact_isolated_compression_scope(self):
+        from native_control_review import (APP101_COMPRESSION_IDENTITY, APP101_COMPRESSION_BLOBS,
+            APP101_DIAGNOSTIC_DIFF, app101_diagnostic_reviewed, app101_review_marker, OID, OWNER)
+        base,head,tree=APP101_COMPRESSION_IDENTITY
+        meta=dict(base=base,head=head,tree=tree,pr=446,paths=sorted(APP101_DIAGNOSTIC_DIFF),
+                  verified_files=[dict(filename=p,status="modified",sha=APP101_COMPRESSION_BLOBS[p])
+                                  for p in sorted(APP101_DIAGNOSTIC_DIFF)])
+        review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                    author_association="OWNER",submitted_at="fixture",
+                    body=app101_review_marker(meta,APP101_COMPRESSION_BLOBS))
+        self.assertEqual(app101_diagnostic_reviewed(lambda method,path:[review],meta),APP101_COMPRESSION_BLOBS)
+        for key in ("base","head","tree","pr"):
+            with self.assertRaises(ValueError):
+                app101_diagnostic_reviewed(lambda method,path:[review],{**meta,key:"0"*40})
+        for field in ("filename","status","sha"):
+            bad=copy.deepcopy(meta);bad["verified_files"][0][field]="invalid"
+            with self.assertRaises(ValueError):
+                app101_diagnostic_reviewed(lambda method,path:[review],bad)
+
+
 class TestApp101AdminProofScope(unittest.TestCase):
     def test_exact_control_and_product_only(self):
         from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,APP101_ADMIN_FIXTURE_IDENTITY,APP101_ADMIN_COMPAT_IDENTITY,
