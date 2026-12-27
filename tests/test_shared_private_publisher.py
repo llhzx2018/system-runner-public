@@ -4062,6 +4062,91 @@ class App07ControlledPublisherTests(unittest.TestCase):
         self.assertEqual(p.app07_owning_proofs(q)[0]["run"],10)
 
 
+    def test_exact_missing_reserved_ref_origin_and_proof_refs(self):
+        q=self.request()
+        q.update({"project":"APP07","version":"0.1.7","source":"e6a00e6dd8b9d9ea7979983d169bc650daa47799","tree":"8a6ebd29db0ba2d2a6b908fec282595a86fca84c","integrated_source":"40bf4419226689713518916d4d7b44168359f691","integrated_tree":"65fe58bee1f7c535d0d9b66cdb4a7d615a689acc","hold":"9443726e21e8e1708840d0372e31f53243b24018","hold_tree":"ece12680757f21361cf19402442a42726ad22cd3"})
+        q["assets"]=[dict(path="release-inputs/v0.1.7/"+name,blob=format(i+1,"040x"),
+                          bytes=i+10,sha256=format(i+1,"064x"))
+                     for i,name in enumerate(sorted(p.names("APP07","0.1.7")))]
+        q["proofs"]=[dict(repo="OWNING",run=52146900109,job=161248550689,head=q["source"],attempt=1,step=p.APP07_PRODUCT_STEP),
+                     dict(repo="OWNING",run=52151043989,job=161261791750,head=q["integrated_source"],attempt=1,step=p.APP07_RETAIN_STEP)]
+        product,retain=p.app07_owning_proofs(q)
+        self.assertTrue(p.app07_missing_ref_recovery(q,product,retain))
+        def job(proof,jid,name,status,required=(),failed=()):
+            return dict(id=jid,name=name,run_id=proof["run"],head_sha=proof["head"],status="completed",
+                        conclusion=status,runner_name="VF-P01-HyperV" if status!="skipped" else None,
+                        runner_id=21 if status!="skipped" else None,labels=["vf-p01"],
+                        steps=[dict(name=x,conclusion="success") for x in required]+
+                              [dict(name=x,conclusion="failure") for x in failed])
+        common=("Reserve run-owned Hold workspace","Read pinned shared Hold transport","Clean only run-owned shared checkout")
+        old=[job(product,product["job"],"native-heavy","success",(
+            "Trusted exact native request and fresh workspace","Exact native Git checkout (no external Action download)",
+            p.APP07_PRODUCT_STEP,"Retain qualified original spool for same-run private Hold","Always erase only admitted checkout")),
+             job(product,161249917355,"retained-stable-originals","failure",common,(p.APP07_RETAIN_STEP,)),
+             job(product,161249919972,"retained-development-experience","skipped")]
+        new=[job(retain,retain["job"],"retained-stable-originals","success",common+(p.APP07_RETAIN_STEP,)),
+             job(retain,161261793252,"native-heavy","skipped"),
+             job(retain,161261793556,"retained-development-experience","skipped")]
+        ledger={p.file_name(a):{k:a[k] for k in ("blob","bytes","sha256")} for a in q["assets"]}
+        record=dict(project="APP07",version=q["version"],source=q["source"],tree=q["tree"],main=q["source"],
+                    main_tree=q["tree"],pr=184,run_id=product["run"],assets=ledger)
+        repo,rid,_,_=p.profile("APP07")
+        remote=dict(repository=repo,repository_id=rid,ref="refs/heads/private-hold/app07-v0.1.7",
+                    **{k:q[k] for k in ("source","tree","hold","hold_tree","assets")})
+        def log(lines,name):
+            return "".join(name+"\tstep\t2026-01-01T00:00:00.000Z "+v+"\n" for v in lines).encode()
+        pl=log(["VF_NATIVE_SOURCE="+q["source"],"VF_NATIVE_TREE="+q["tree"],
+                "P11_PREPUBLICATION_LOCAL_TRANSACTION=PASS;FROM=0.1.5;TO=0.1.7;REMOTE_APPLY_NOT_CLAIMED",
+                "VF_STABLE_FINAL_ORIGINALS=PASS;VERSION=0.1.7","VF_STABLE_ORIGINAL_SPOOL=READY;NO_ARTIFACT_UPLOAD",
+                "VF_NATIVE_WORKSPACE_CLEANUP=PASS"],"native-heavy")
+        fl=log(["  VF_ACCEPTED_ORIGINALS: "+json.dumps(record),
+                '  File "/synthetic/shared_private_hold.py", line 303, in retain',
+                '  File "/synthetic/shared_private_hold.py", line 196, in check_reserved',
+                '  File "/synthetic/shared_private_hold.py", line 188, in checked_ref',
+                "urllib.error.HTTPError: HTTP Error 404: Not Found",
+                "VF_STABLE_HOLD_WORKSPACE_CLEANUP=PASS"],"retained-stable-originals")
+        rl=log(["VF_STABLE_HOLD_RECOVERY_ORIGIN=PASS;RUN=52146900109;JOB=161248550689;OLD_HOLD_JOB=161249917355",
+                "VF_STABLE_MISSING_REF_RECOVERY_PREFLIGHT=PASS","VF_STABLE_HOLD=PASS;ORIGIN_JOB=161248550689",
+                "VF_STABLE_REMOTE_ORIGINALS="+json.dumps(remote),"VF_STABLE_HOLD_WORKSPACE_CLEANUP=PASS"],"retained-stable-originals")
+        def verify(product_raw=pl,failed_raw=fl,raw=rl):
+            p.app07_recovery_witness(q,old,new,raw,product_raw=product_raw,failed_raw=failed_raw)
+        verify()
+        for wrong in (fl.replace(b"HTTP Error 404",b"HTTP Error 403"),
+                      fl.replace(b"in checked_ref",b"in push"),
+                      fl.replace(b'"pr": 184',b'"pr": 185'),
+                      fl.replace(b'"bytes": 10',b'"bytes": 99'),
+                      fl.replace(b"WORKSPACE_CLEANUP=PASS",b"WORKSPACE_CLEANUP=FAIL")):
+            self.assertNotEqual(fl,wrong)
+            with self.assertRaises(ValueError):verify(failed_raw=wrong)
+        for wrong in (rl.replace(b"OLD_HOLD_JOB=161249917355",b"OLD_HOLD_JOB=161249917356"),
+                      rl.replace(b"RECOVERY_PREFLIGHT=PASS",b"RECOVERY_PREFLIGHT=FAIL"),
+                      rl.replace(b"WORKSPACE_CLEANUP=PASS",b"WORKSPACE_CLEANUP=FAIL"),
+                      rl.replace(q["hold"].encode(),b"9"*40)):
+            with self.assertRaises(ValueError):verify(raw=wrong)
+        with self.assertRaises(ValueError):verify(product_raw=pl.replace(b"SPOOL=READY",b"SPOOL=FAIL"))
+        for row,patch_ in ((old[0],dict(conclusion="failure")),(old[1],dict(runner_id=22)),
+                           (old[1],dict(conclusion="cancelled")),(old[2],dict(conclusion="success")),
+                           (new[1],dict(steps=[{}])),(new[0],dict(head_sha="9"*40))):
+            with patch.dict(row,patch_),self.assertRaises(ValueError):verify()
+        with patch.dict(q,source="9"*40),self.assertRaises(ValueError):verify()
+        owner=dict(id=p.OID,login=p.OWNER)
+        def read(api,repository,path):
+            self.assertEqual(repository,repo)
+            for proof,rows,outcome in ((product,old,"failure"),(retain,new,"success")):
+                base="/actions/runs/"+str(proof["run"])
+                if path==base:return dict(id=proof["run"],repository=dict(id=rid),head_sha=proof["head"],
+                    run_attempt=1,status="completed",conclusion=outcome,event="issue_comment",head_branch="main",
+                    path=".github/workflows/vf-native-heavy.yml",actor=owner,triggering_actor=owner)
+                if path==base+"/attempts/1/jobs?per_page=100":return dict(total_count=len(rows),jobs=rows)
+            raise AssertionError(path)
+        history={(retain["run"],retain["job"]):rl,(product["run"],product["job"]):pl,(product["run"],161249917355):fl}
+        with patch.object(p,"get",side_effect=read),patch.object(p,"exact_history_log",side_effect=lambda repo,run,job:history[(run,job)]) as reader:
+            p.proof_refs(object(),q,repo)
+            self.assertEqual(reader.call_count,3)
+            with patch.dict(q,hold="9"*40),self.assertRaisesRegex(ValueError,"PROOF_RUN"):
+                p.proof_refs(object(),q,repo)
+
+
 class App08OriginalRecoveryTests(unittest.TestCase):
     def request(self, action="verify"):
         q=req("APP08","0.1.7")
