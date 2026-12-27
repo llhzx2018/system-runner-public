@@ -4133,7 +4133,7 @@ class App07ControlledPublisherTests(unittest.TestCase):
                 user=owner,merged_by=owner,head=dict(sha=head,repo=scope),
                 base=dict(ref="main",repo=scope),changed_files=1)
         source_commit=dict(sha=q["source"],tree=dict(sha=q["tree"]),parents=[dict(sha=parent),dict(sha=head)])
-        history=[dict(merge=q["integrated_source"])]
+        history=[dict(merge=q["integrated_source"],tree=q["integrated_tree"])]
         def check():
             with patch.object(p,"reviewed_control_pr_number",return_value=184),patch.object(p,"get",return_value=pr),patch.object(p,"commit_tree") as verify:
                 p.app07_original_release_origin(object(),repo,q,source_commit,history,product,retain)
@@ -4154,6 +4154,23 @@ class App07ControlledPublisherTests(unittest.TestCase):
         with patch.dict(q,hold="9"*40),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
             check()
         with patch.dict(product,head=q["integrated_source"]):
+            check()
+        # The exact historical retention remains the same after reviewed
+        # control-only merges. A different or absent retention merge/tree
+        # never qualifies, even when the current integrated main is valid.
+        later="83df54fddc3f6496b3215136a3b73ec04700f4f1"
+        later_tree="a320c3d1edd0ba1e6230038f91ecd8e1832854a5"
+        with patch.dict(q,integrated_source=later,integrated_tree=later_tree):
+            history.insert(0,dict(merge=later,tree=later_tree))
+            check()
+            with patch.dict(history[1],tree="9"*40),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
+                check()
+            anchor=history.pop()
+            with self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
+                check()
+            history.append(anchor)
+            history.pop(0)
+        with patch.dict(q,integrated_tree="9"*40),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
             check()
 
     def test_exact_missing_reserved_ref_origin_and_proof_refs(self):
@@ -4237,6 +4254,13 @@ class App07ControlledPublisherTests(unittest.TestCase):
         with patch.object(p,"get",side_effect=read),patch.object(p,"exact_history_log",side_effect=lambda repo,run,job:history[(run,job)]) as reader:
             p.proof_refs(object(),q,repo)
             self.assertEqual(reader.call_count,3)
+            with patch.dict(q,integrated_source="83df54fddc3f6496b3215136a3b73ec04700f4f1",
+                            integrated_tree="a320c3d1edd0ba1e6230038f91ecd8e1832854a5"):
+                self.assertEqual(p.app07_owning_proofs(q)[1]["head"],retain["head"])
+                p.proof_refs(object(),q,repo)
+                self.assertEqual(reader.call_count,6)
+                with patch.dict(q,hold="9"*40),self.assertRaisesRegex(ValueError,"APP07_OWNING_PROOFS"):
+                    p.app07_owning_proofs(q)
             with patch.dict(q,hold="9"*40),self.assertRaisesRegex(ValueError,"PROOF_RUN"):
                 p.proof_refs(object(),q,repo)
 
