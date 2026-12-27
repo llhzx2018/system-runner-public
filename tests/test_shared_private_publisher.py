@@ -4114,6 +4114,48 @@ class App07ControlledPublisherTests(unittest.TestCase):
         self.assertEqual(p.app07_owning_proofs(q)[0]["run"],10)
 
 
+    def test_exact_missing_ref_origin_is_original_normal_merge(self):
+        q=self.request()
+        q.update({"project":"APP07","version":"0.1.7","source":"e6a00e6dd8b9d9ea7979983d169bc650daa47799",
+                  "tree":"8a6ebd29db0ba2d2a6b908fec282595a86fca84c",
+                  "integrated_source":"40bf4419226689713518916d4d7b44168359f691",
+                  "integrated_tree":"65fe58bee1f7c535d0d9b66cdb4a7d615a689acc",
+                  "hold":"9443726e21e8e1708840d0372e31f53243b24018",
+                  "hold_tree":"ece12680757f21361cf19402442a42726ad22cd3"})
+        product=dict(run=52146900109,job=161248550689,head=q["source"],attempt=1)
+        retain=dict(run=52151043989,job=161261791750,head=q["integrated_source"],attempt=1)
+        repo,rid,_,_=p.profile("APP07")
+        parent="00f184f4ddf66b16dab5e9aca4ecbe5462d7b800"
+        head="b99097a6eb5a132c0ca2874ba4016b1ec64ad6e9"
+        owner=dict(id=p.OID,login=p.OWNER)
+        scope=dict(id=rid,full_name=repo,private=True)
+        pr=dict(number=184,state="closed",merged=True,merge_commit_sha=q["source"],
+                user=owner,merged_by=owner,head=dict(sha=head,repo=scope),
+                base=dict(ref="main",repo=scope),changed_files=1)
+        source_commit=dict(sha=q["source"],tree=dict(sha=q["tree"]),parents=[dict(sha=parent),dict(sha=head)])
+        history=[dict(merge=q["integrated_source"])]
+        def check():
+            with patch.object(p,"reviewed_control_pr_number",return_value=184),patch.object(p,"get",return_value=pr),patch.object(p,"commit_tree") as verify:
+                p.app07_original_release_origin(object(),repo,q,source_commit,history,product,retain)
+                if p.app07_missing_ref_recovery(q,product,retain):
+                    self.assertEqual(verify.call_args.args[1:],(repo,head,q["tree"]))
+        check()
+        for drift in (dict(merged=False),dict(number=185),dict(merge_commit_sha="9"*40),
+                      dict(merged_by={"id":p.OID+1,"login":p.OWNER}),
+                      dict(head=dict(sha="9"*40,repo=scope)),dict(changed_files=2),
+                      dict(base=dict(ref="main",repo=dict(scope,id=rid+1)))):
+            with patch.dict(pr,drift),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
+                check()
+        with patch.dict(source_commit,parents=[dict(sha=parent)]),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
+            check()
+        for drift in (dict(run=52146900110),dict(attempt=2),dict(head="9"*40)):
+            with patch.dict(product,drift),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
+                check()
+        with patch.dict(q,hold="9"*40),self.assertRaisesRegex(ValueError,"APP07_RECOVERY_ORIGIN_HISTORY"):
+            check()
+        with patch.dict(product,head=q["integrated_source"]):
+            check()
+
     def test_exact_missing_reserved_ref_origin_and_proof_refs(self):
         q=self.request()
         q.update({"project":"APP07","version":"0.1.7","source":"e6a00e6dd8b9d9ea7979983d169bc650daa47799","tree":"8a6ebd29db0ba2d2a6b908fec282595a86fca84c","integrated_source":"40bf4419226689713518916d4d7b44168359f691","integrated_tree":"65fe58bee1f7c535d0d9b66cdb4a7d615a689acc","hold":"9443726e21e8e1708840d0372e31f53243b24018","hold_tree":"ece12680757f21361cf19402442a42726ad22cd3"})
