@@ -368,5 +368,110 @@ class NativeHoldTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+    def evidence_fixture(self, profile):
+        import json
+        import struct
+        from scripts import shared_private_evidence as evidence
+        self.fixture(evidence.EVIDENCE_PROFILES[profile], "1.0.0")
+        self.evidence_profile = profile
+        _, _, _, self.ref, _ = evidence.evidence_binding(profile, self.source, self.tree, 42, 77)
+        self.git.run(self.remote, ["update-ref", self.ref, self.source])
+        def encode(value):
+            return json.dumps(value, sort_keys=True).encode()
+        if profile == "app08-ux":
+            scenes = ("login", "reader", "editor", "attachment-picker", "search-results",
+                      "reader-find", "populated-list", "settings-account", "settings-updates")
+            self.originals = {f"{s}-{w}.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" +
+                              struct.pack(">II", w, 900) + b"synthetic header"
+                              for s in scenes for w in (390, 768, 1440)}
+            captures = {name: {"bytes": len(raw), "sha256": p.sha(raw)}
+                        for name, raw in self.originals.items()}
+            self.originals["receipt.json"] = encode(dict(product_source=self.source,
+                product_tree=self.tree, test_source=self.source, test_tree=self.tree,
+                run="42", complete=True, captures=captures))
+            self.originals["measurements.json"] = encode(dict(source=self.source,
+                browser="123.0", viewport_height=900, workload="stage6-synthetic-workspace",
+                cache="warm", milliseconds={"search-warm": [1]*10, "reader-find-warm": [2]*10}))
+        else:
+            raw = b"const synthetic = 42;"
+            manifest = dict(schema="app101-generated-search/v1", repository_id=self.rid,
+                source=self.source, tree=self.tree, path="src/assets/js/modules/public-static-search.js",
+                bytes=len(raw), sha256=p.sha(raw), product="NOT_PROVEN")
+            manifest.update({name: "a"*64 for name in ("package.json", "package-lock.json",
+                "vite.config.mjs", "frontend/public-static-search.ts")})
+            self.originals = {"public-static-search.js": raw, "manifest.json": encode(manifest)}
+        self.receipt = {name: {"bytes": len(raw), "sha256": p.sha(raw), "blob": p.blob(raw)}
+                        for name, raw in self.originals.items()}
+
+    def retain_evidence(self, **changes):
+        from scripts import shared_private_evidence as evidence
+        kwargs = dict(profile=self.evidence_profile, source=self.source, tree=self.tree,
+                      main=self.source, run=42, job=77, originals=self.originals,
+                      receipt=self.receipt, revalidate_admission=self.admitted)
+        kwargs.update(changes)
+        with patch.object(evidence, "Git", self.local):
+            return evidence.retain_evidence(self.api, "synthetic-not-a-secret", self.workspace, **kwargs)
+
+    def test_development_evidence_actual_git_and_readback_only(self):
+        for profile in ("app08-ux", "app101-generated-search"):
+            with self.subTest(profile=profile):
+                self.evidence_fixture(profile)
+                proof = self.retain_evidence()
+                self.assertEqual(self.tip(), proof["hold"])
+                self.assertEqual(self.tip("refs/heads/main"), self.source)
+                self.assertEqual(proof["members"], self.receipt)
+                self.assertEqual(proof["release"], "NOT_PROVEN")
+                pushes = sum(c[0] == "push" for c in self.calls)
+                self.assertEqual(self.retain_evidence(readback_only=True)["hold"], proof["hold"])
+                self.assertEqual(sum(c[0] == "push" for c in self.calls), pushes)
+                with self.assertRaisesRegex(ValueError, "EVIDENCE_REF_DRIFT"):
+                    self.retain_evidence()
+                self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_development_evidence_rejects_invalid_inventory_ledger_and_identity(self):
+        import struct
+        for fault, reason in (("extra", "EVIDENCE_INVENTORY"), ("ledger", "EVIDENCE_LEDGER"),
+                              ("run", "EVIDENCE_VISUAL_RECEIPT"), ("dimensions", "EVIDENCE_PNG"),
+                              ("reserved", "EVIDENCE_NOT_RETAINED")):
+            with self.subTest(fault=fault):
+                self.evidence_fixture("app08-ux")
+                self.calls.clear()
+                changes = {}
+                if fault == "extra":
+                    self.originals["unexpected.txt"] = b"synthetic"
+                elif fault == "ledger":
+                    self.receipt["reader-390.png"]["sha256"] = "0"*64
+                elif fault == "run":
+                    changes["run"] = 43
+                elif fault == "dimensions":
+                    name = "reader-390.png"
+                    raw = self.originals[name][:16] + struct.pack(">II", 768, 900) + self.originals[name][24:]
+                    self.originals[name] = raw
+                    self.receipt[name] = {"bytes": len(raw), "sha256": p.sha(raw), "blob": p.blob(raw)}
+                else:
+                    changes["readback_only"] = True
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.retain_evidence(**changes)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.tip(), self.source)
+
+    def test_development_evidence_denied_write_is_not_retried(self):
+        self.evidence_fixture("app101-generated-search")
+        local, calls = self.local, self.calls
+        class Denied(local):
+            def run(self, repo, args, data=None, network=False, timeout=90):
+                if network and args[0] == "push":
+                    calls.append(tuple(args))
+                    raise ValueError("FIXTURE_DENIED")
+                return super().run(repo, args, data, network, timeout)
+        self.local = Denied
+        with self.assertRaisesRegex(ValueError, "FIXTURE_DENIED"):
+            self.retain_evidence()
+        self.assertEqual(sum(c[0] == "push" for c in calls), 1)
+        self.assertEqual(self.tip(), self.source)
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
