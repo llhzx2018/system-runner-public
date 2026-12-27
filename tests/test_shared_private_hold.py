@@ -392,8 +392,8 @@ class NativeHoldTests(unittest.TestCase):
             self.originals["measurements.json"] = encode(dict(source=self.source,
                 browser="123.0", viewport_height=900, workload="stage6-synthetic-workspace",
                 cache="warm", milliseconds={"search-warm": [1]*10, "reader-find-warm": [2]*10}))
-        elif profile == "app07-experience":
-            pngs = evidence.app07_inventory()
+        elif profile in ("app07-experience", "app01-experience"):
+            pngs = evidence.app07_inventory() if profile == "app07-experience" else evidence.app01_inventory()
             self.originals = {name: b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" +
                               struct.pack(">II", w, 900) + b"synthetic header"
                               for name, w in pngs.items()}
@@ -419,6 +419,12 @@ class NativeHoldTests(unittest.TestCase):
                 arch="x64", php="8.4.1",
                 sampleOrder="three sequential full local navigations per case; no cold-cache equivalence claimed",
                 pageErrors=1))
+            if profile == "app01-experience":
+                m = json.loads(self.originals["receipt.json"])
+                m.update(side="old", source="1"*40, tree="2"*40, testSource=self.source,
+                         testTree=self.tree, productMain=None, productMainTree=None,
+                         fullIdentity=None, searchSamples=[], sourceScope="EXACT_DISPOSABLE_GIT_TREE")
+                self.originals["receipt.json"] = encode(m)
         else:
             raw = b"const synthetic = 42;"
             manifest = dict(schema="app101-generated-search/v1", repository_id=self.rid,
@@ -440,7 +446,7 @@ class NativeHoldTests(unittest.TestCase):
             return evidence.retain_evidence(self.api, "synthetic-not-a-secret", self.workspace, **kwargs)
 
     def test_development_evidence_actual_git_and_readback_only(self):
-        for profile in ("app08-ux", "app101-generated-search", "app07-experience"):
+        for profile in ("app08-ux", "app101-generated-search", "app07-experience", "app01-experience"):
             with self.subTest(profile=profile):
                 self.evidence_fixture(profile)
                 proof = self.retain_evidence()
@@ -509,6 +515,37 @@ class NativeHoldTests(unittest.TestCase):
                     m["searchSamples"][-1] = m["searchSamples"][0]
                 else:
                     m["side"] = "old"
+                raw = json.dumps(m).encode()
+                self.originals["receipt.json"] = raw
+                self.receipt["receipt.json"] = dict(bytes=len(raw), sha256=p.sha(raw), blob=p.blob(raw))
+                with self.assertRaisesRegex(ValueError, code):
+                    self.retain_evidence()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.tip(), self.source)
+
+    def test_app01_experience_rejects_wrong_side_identity_inventory_and_partial_samples(self):
+        import json
+        for fault, code in (("side", "EVIDENCE_APP01_RECEIPT"), ("test-source", "EVIDENCE_APP01_RECEIPT"),
+                            ("test-tree", "EVIDENCE_APP01_RECEIPT"), ("product", "EVIDENCE_APP01_RECEIPT"),
+                            ("full", "EVIDENCE_APP01_RECEIPT"), ("search", "EVIDENCE_APP01_RECEIPT"),
+                            ("missing", "EVIDENCE_INVENTORY"), ("duplicate", "EVIDENCE_APP01_IMAGES"),
+                            ("partial", "EVIDENCE_APP01_ROWS"), ("timing", "EVIDENCE_APP01_SAMPLE")):
+            with self.subTest(fault=fault):
+                self.evidence_fixture("app01-experience")
+                self.calls.clear()
+                m = json.loads(self.originals["receipt.json"])
+                if fault == "side": m["side"] = "new"
+                elif fault == "test-source": m["testSource"] = "0"*40
+                elif fault == "test-tree": m["testTree"] = "0"*40
+                elif fault == "product": m["source"] = self.source
+                elif fault == "full": m["fullIdentity"] = {}
+                elif fault == "search": m["searchSamples"] = [{}]
+                elif fault == "missing":
+                    self.originals.pop("old-HOME_390_default.png")
+                    self.receipt.pop("old-HOME_390_default.png")
+                elif fault == "duplicate": m["images"][-1] = m["images"][0]
+                elif fault == "partial": m["rows"][0]["status"] = "NOT_PROVEN"
+                else: m["rows"][0]["samples"][0]["openMs"] = -1
                 raw = json.dumps(m).encode()
                 self.originals["receipt.json"] = raw
                 self.receipt["receipt.json"] = dict(bytes=len(raw), sha256=p.sha(raw), blob=p.blob(raw))
