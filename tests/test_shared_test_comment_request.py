@@ -1347,6 +1347,25 @@ class TestApp101NavigationDiagnosticScope(unittest.TestCase):
                 app101_diagnostic_reviewed(lambda method,path:[review],bad)
 
 
+    def test_exact_nav_emoji_pin_preserves_all_other_bytes(self):
+        from unittest.mock import patch
+        import native_control_review as n
+        base,head,tree=n.APP101_NAV_EMOJI_CONTROL
+        meta=dict(base=base,head=head,tree=tree,pr=447,paths=[n.APP101_FLOW],
+                  reviewed_blobs={n.APP101_FLOW:n.APP101_NAV_EMOJI_WORKFLOW})
+        old=b'\n'.join(a+b'\n'+a for a,b in n.APP101_NAV_EMOJI_REPLACEMENTS)
+        new=old
+        for a,b in n.APP101_NAV_EMOJI_REPLACEMENTS: new=new.replace(a,b)
+        with patch.object(n,'blob_id',side_effect=lambda raw:
+             n.APP101_COMPRESSION_BLOBS[n.APP101_FLOW] if raw==old else n.APP101_NAV_EMOJI_WORKFLOW):
+            n.app101_nav_emoji_surface(old,new,meta)
+            for k in ('base','head','tree','pr'):
+                with self.assertRaises(ValueError):
+                    n.app101_nav_emoji_surface(old,new,{**meta,k:'invalid'})
+            with self.assertRaises(ValueError):
+                n.app101_nav_emoji_surface(old,new+b'\npermissions: write-all',meta)
+
+
 class TestApp101AdminProofScope(unittest.TestCase):
     def test_exact_control_and_product_only(self):
         from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,APP101_ADMIN_FIXTURE_IDENTITY,APP101_ADMIN_COMPAT_IDENTITY,

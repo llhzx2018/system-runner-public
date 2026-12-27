@@ -1164,6 +1164,30 @@ def app101_generated_hold_surface(prior, current, meta):
     return new["jobs"]["native"], writer
 
 
+APP101_NAV_EMOJI_CONTROL = ("947396a5309ee783a8c399063d9b30964096f7a2","a6d6f426878071cce2e9b4ea95a04efc6579a631","90ecaf15169d471bf662901efdac3495bd6338d1")
+APP101_NAV_EMOJI_WORKFLOW = "13d86a07c76cd573b56ecb48a3bf6ee71612c08d"
+APP101_NAV_EMOJI_REPLACEMENTS = (
+    (b"35dc798ed7d093549a4461c242354e08dfe421f7",b"5fe89b3a9c38eae543d9fb22bfcfcbf74cc12184"),
+    (b"183a6fe261e51632af89772542cb3e0c7153c80f",b"8a94bed12ee1a28c2eb3de0cc417ab0e74dc475b"),
+    (b'["src/inc/theme-navigation-render.php","tests/s01-pr-frontend-navigation-wordpress-smoke.php"]',
+     b'["src/inc/theme-navigation-render.php","src/inc/enqueue.php","tests/s01-pr-frontend-navigation-wordpress-smoke.php"]'),
+)
+
+
+def app101_nav_emoji_surface(prior,current,meta):
+    need((meta["base"],meta["head"],meta["tree"])==APP101_NAV_EMOJI_CONTROL and
+         meta["pr"]==447 and meta["paths"]==[APP101_FLOW] and
+         meta["reviewed_blobs"]=={APP101_FLOW:APP101_NAV_EMOJI_WORKFLOW},
+         "CONTROL_FROZEN_IDENTITY")
+    need(blob_id(prior)==APP101_COMPRESSION_BLOBS[APP101_FLOW] and
+         blob_id(current)==APP101_NAV_EMOJI_WORKFLOW,"CONTROL_FROZEN_BLOB")
+    expected=prior
+    for old,new in APP101_NAV_EMOJI_REPLACEMENTS:
+        need(expected.count(old)==2 and new not in expected,"CONTROL_PRESERVE_EXISTING")
+        expected=expected.replace(old,new)
+    need(expected==current,"CONTROL_PRESERVE_EXISTING")
+
+
 def execution_review(root, gov, env, meta, git_bytes):
     import yaml
     repo = meta["repo"]
@@ -1185,6 +1209,13 @@ def execution_review(root, gov, env, meta, git_bytes):
             print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
             continue
         old, new = yaml.safe_load(prior), yaml.safe_load(current)
+        if repo == APP101_REPO and (meta["head"],meta["tree"])==APP101_NAV_EMOJI_CONTROL[1:]:
+            app101_nav_emoji_surface(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),meta)
+            need(len(syntax_blocks(new["jobs"]["native"],root,env))==4 and
+                 len(syntax_blocks(new["jobs"]["retained-generated-search"],root,env))==1,
+                 "CONTROL_PYTHON_COVERAGE")
+            print("APP101_NAV_EMOJI_CONTROL_SCOPE=PASS",flush=True)
+            continue
         if repo == APP101_REPO and (meta["head"], meta["tree"]) == APP101_GENERATED_HOLD_IDENTITY[1:]:
             native, writer = app101_generated_hold_surface(
                 git_bytes(root, "show", meta["base"] + ":" + path),
