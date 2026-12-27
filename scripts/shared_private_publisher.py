@@ -2196,28 +2196,110 @@ def gov_owning(api, q):
     return repo
 
 
-def app07_recovery_witness(q, old_jobs, new_jobs, raw):
+def app07_missing_ref_recovery(q, product, retain):
+    """Exact proven pre-push missing-reservation origin, not a generic failed Run."""
+    identity = {"project":"APP07","version":"0.1.7","source":"e6a00e6dd8b9d9ea7979983d169bc650daa47799","tree":"8a6ebd29db0ba2d2a6b908fec282595a86fca84c","integrated_source":"40bf4419226689713518916d4d7b44168359f691","integrated_tree":"65fe58bee1f7c535d0d9b66cdb4a7d615a689acc","hold":"9443726e21e8e1708840d0372e31f53243b24018","hold_tree":"ece12680757f21361cf19402442a42726ad22cd3"}
+    return (all(q.get(k) == v for k, v in identity.items())
+            and product["run"] == 52146900109 and product["job"] == 161248550689
+            and product["head"] == q["source"] and product["attempt"] == 1
+            and retain["run"] == 52151043989 and retain["job"] == 161261791750
+            and retain["head"] == q["integrated_source"] and retain["attempt"] == 1)
+
+
+def app07_missing_ref_origin(q, old_jobs, new_jobs, product, retain, product_raw, failed_raw, raw):
+    def job(rows, jid, name, proof, conclusion, required, failures=()):
+        found = [j for j in rows if j.get("id") == jid and j.get("name") == name
+                 and j.get("run_id") == proof["run"] and j.get("head_sha") == proof["head"]
+                 and j.get("status") == "completed" and j.get("conclusion") == conclusion
+                 and j.get("runner_id") == 21 and j.get("runner_name") == "VF-P01-HyperV"
+                 and j.get("labels") == ["vf-p01"]]
+        need(len(found) == 1, "APP07_MISSING_REF_JOBS")
+        rows = found[0].get("steps", [])
+        steps = {s["name"]: s["conclusion"] for s in rows}
+        need(len(rows) == len(steps) and all(steps.get(n) == "success" for n in required)
+             and all(c in ("success", "skipped", "failure") for c in steps.values())
+             and {n for n,c in steps.items() if c == "failure"} == set(failures),
+             "APP07_MISSING_REF_STEPS")
+
+    def skipped(rows, proof, inventory):
+        for jid,name in inventory:
+            found = [j for j in rows if j.get("id") == jid and j.get("name") == name
+                     and j.get("run_id") == proof["run"] and j.get("head_sha") == proof["head"]
+                     and j.get("status") == "completed" and j.get("conclusion") == "skipped"
+                     and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")]
+            need(len(found) == 1, "APP07_MISSING_REF_JOBS")
+
+    need(len(old_jobs) == len(new_jobs) == 3, "APP07_MISSING_REF_JOBS")
+    job(old_jobs, product["job"], "native-heavy", product, "success", (
+        "Trusted exact native request and fresh workspace",
+        "Exact native Git checkout (no external Action download)", APP07_PRODUCT_STEP,
+        "Retain qualified original spool for same-run private Hold", "Always erase only admitted checkout"))
+    common = ("Reserve run-owned Hold workspace", "Read pinned shared Hold transport",
+              "Clean only run-owned shared checkout")
+    job(old_jobs, 161249917355, "retained-stable-originals", product, "failure",
+        common, (APP07_RETAIN_STEP,))
+    job(new_jobs, retain["job"], "retained-stable-originals", retain, "success",
+        common + (APP07_RETAIN_STEP,))
+    skipped(old_jobs, product, ((161249919972,"retained-development-experience"),))
+    skipped(new_jobs, retain, ((161261793252,"native-heavy"),
+                               (161261793556,"retained-development-experience")))
+    # Reuse existing strict timestamped, uncolored log parsing.
+    pl = app08_log_lines(product_raw, "native-heavy")
+    need(all(pl.count(x) == 1 for x in ("VF_NATIVE_SOURCE="+q["source"], "VF_NATIVE_TREE="+q["tree"],
+        "P11_PREPUBLICATION_LOCAL_TRANSACTION=PASS;FROM=0.1.5;TO=0.1.7;REMOTE_APPLY_NOT_CLAIMED",
+        "VF_STABLE_FINAL_ORIGINALS=PASS;VERSION=0.1.7",
+        "VF_STABLE_ORIGINAL_SPOOL=READY;NO_ARTIFACT_UPLOAD", "VF_NATIVE_WORKSPACE_CLEANUP=PASS")),
+        "APP07_MISSING_REF_PRODUCT_LOG")
+    fl = app08_log_lines(failed_raw, "retained-stable-originals")
+    ledgers = [load(v.strip().removeprefix("VF_ACCEPTED_ORIGINALS: ")) for v in fl
+               if v.strip().startswith("VF_ACCEPTED_ORIGINALS: ")]
+    ledger = {file_name(a):{k:a[k] for k in ("bytes","sha256","blob")} for a in q["assets"]}
+    need(ledgers == [dict(project="APP07",version=q["version"],source=q["source"],tree=q["tree"],
+                         main=q["source"],main_tree=q["tree"],pr=184,run_id=product["run"],assets=ledger)],
+         "APP07_MISSING_REF_LEDGER")
+    seq = [(i,m.group(1)) for i,v in enumerate(fl)
+           if (m:=re.search(r'shared_private_hold[.]py", line [0-9]+, in (retain|check_reserved|checked_ref)$',v))]
+    http = [i for i,v in enumerate(fl) if v=="urllib.error.HTTPError: HTTP Error 404: Not Found"]
+    need(any(a<b<c<d for a,x in seq for b,y in seq for c,z in seq for d in http
+             if (x,y,z)==("retain","check_reserved","checked_ref"))
+         and all(v=="urllib.error.HTTPError: HTTP Error 404: Not Found" for v in fl
+                 if v.startswith("urllib.error.HTTPError:"))
+         and fl.count("VF_STABLE_HOLD_WORKSPACE_CLEANUP=PASS")==1
+         and not any(v.startswith(("VF_STABLE_HOLD=PASS","VF_STABLE_REMOTE_ORIGINALS=")) for v in fl),
+         "APP07_MISSING_REF_FAILURE_LOG")
+    lines = app08_log_lines(raw, "retained-stable-originals")
+    need(all(lines.count(x)==1 for x in ("VF_STABLE_MISSING_REF_RECOVERY_PREFLIGHT=PASS",
+             "VF_STABLE_HOLD_WORKSPACE_CLEANUP=PASS")), "APP07_MISSING_REF_RETAIN_LOG")
+    return 161249917355, lines
+
+
+def app07_recovery_witness(q, old_jobs, new_jobs, raw, *, product_raw=None, failed_raw=None):
     product, retain = app07_owning_proofs(q)
     need(product["run"] != retain["run"], "APP07_RECOVERY_SCOPE")
-    old = [j for j in old_jobs if j.get("name") == "retained-stable-originals"
-           and j.get("status") == "completed" and j.get("conclusion") == "cancelled"
-           and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")
-           and set(j.get("labels", [])) == {"self-hosted", "Linux", "X64", "vf-p01"}]
-    skipped = [j for j in new_jobs if j.get("name") == "native-heavy"
-               and j.get("status") == "completed" and j.get("conclusion") == "skipped"
-               and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")]
-    need(len(old_jobs) == len(new_jobs) == 2 and len(old) == len(skipped) == 1
-         and pos(old[0].get("id")) and old[0]["id"] not in (product["job"], retain["job"]),
-         "APP07_RECOVERY_ZERO_STEP")
-    # Use only timestamped records from the already-bound retention job.
-    # gh run view can add job/step display labels; never count script echoes.
-    need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "APP07_HISTORY_LOG_SIZE")
-    lines = []
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        m = re.fullmatch(r"(?:retained-stable-originals\t[^\t]+\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
-        if m:
-            lines.append(re.sub(r"\x1b\[[0-9;]+m", "", m.group(1)).strip(" \t"))
-    origin = "VF_STABLE_HOLD_RECOVERY_ORIGIN=PASS;RUN=" + str(product["run"]) + ";JOB=" + str(product["job"]) + ";OLD_HOLD_JOB=" + str(old[0]["id"])
+    if app07_missing_ref_recovery(q, product, retain):
+        old_id, lines = app07_missing_ref_origin(q, old_jobs, new_jobs, product, retain, product_raw, failed_raw, raw)
+    else:
+        need(product_raw is None and failed_raw is None, "APP07_RECOVERY_SCOPE")
+        old = [j for j in old_jobs if j.get("name") == "retained-stable-originals"
+               and j.get("status") == "completed" and j.get("conclusion") == "cancelled"
+               and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")
+               and set(j.get("labels", [])) == {"self-hosted", "Linux", "X64", "vf-p01"}]
+        skipped = [j for j in new_jobs if j.get("name") == "native-heavy"
+                   and j.get("status") == "completed" and j.get("conclusion") == "skipped"
+                   and not j.get("runner_id") and not j.get("runner_name") and not j.get("steps")]
+        need(len(old_jobs) == len(new_jobs) == 2 and len(old) == len(skipped) == 1
+             and pos(old[0].get("id")) and old[0]["id"] not in (product["job"], retain["job"]),
+             "APP07_RECOVERY_ZERO_STEP")
+        # Use only timestamped records from the already-bound retention job.
+        # gh run view can add job/step display labels; never count script echoes.
+        need(type(raw) is bytes and 0 < len(raw) <= 64 * 1024 * 1024, "APP07_HISTORY_LOG_SIZE")
+        lines = []
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            m = re.fullmatch(r"(?:retained-stable-originals\t[^\t]+\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z (.*)", line)
+            if m:
+                lines.append(re.sub(r"\x1b\[[0-9;]+m", "", m.group(1)).strip(" \t"))
+        old_id = old[0]["id"]
+    origin = "VF_STABLE_HOLD_RECOVERY_ORIGIN=PASS;RUN=" + str(product["run"]) + ";JOB=" + str(product["job"]) + ";OLD_HOLD_JOB=" + str(old_id)
     passed = "VF_STABLE_HOLD=PASS;ORIGIN_JOB=" + str(product["job"])
     witnesses = [x.removeprefix("VF_STABLE_REMOTE_ORIGINALS=") for x in lines if x.startswith("VF_STABLE_REMOTE_ORIGINALS=")]
     need(lines.count(origin) == lines.count(passed) == len(witnesses) == 1, "APP07_RECOVERY_LOG")
@@ -2274,6 +2356,7 @@ def sys02_consumer_proof(api, q, repo, proof, run, job):
 def proof_refs(api, q, repo):
     app07 = app07_owning_proofs(q) if app07_controlled(q) else None
     split = app07 is not None and app07[0]["run"] != app07[1]["run"]
+    missing_ref = split and app07_missing_ref_recovery(q, *app07)
     app07_jobs = {}
     app08 = app08_recovery_request(q) if app08_recovery(q) else None
     app08_jobs = {}
@@ -2288,7 +2371,7 @@ def proof_refs(api, q, repo):
         r = get(api, rrepo, "/actions/runs/" + str(p["run"]))
         j = get(api, rrepo, "/actions/runs/" + str(p["run"]) + "/attempts/" + str(p["attempt"]) + "/jobs?per_page=100")
         expected_outcome = ("failure" if app08 and p == app08[1] else
-                            "cancelled" if split and p == app07[0] else "success")
+                            ("failure" if missing_ref else "cancelled") if split and p == app07[0] else "success")
         need(r.get("id") == p["run"] and r.get("repository", {}).get("id") == rid and r.get("head_sha") == p["head"] and
              r.get("run_attempt") == p["attempt"] and r.get("status") == "completed" and r.get("conclusion") == expected_outcome and
              j.get("total_count", 101) == len(j.get("jobs", [])) <= 100, "PROOF_RUN")
@@ -2355,7 +2438,13 @@ def proof_refs(api, q, repo):
         # Same existing read-only exact-attempt path as SYS02/DEV01.
         # Select before a request, never fallback or change credentials.
         raw = exact_history_log(repo, app07[1]["run"], app07[1]["job"])
-        app07_recovery_witness(q, app07_jobs[APP07_PRODUCT_STEP], app07_jobs[APP07_RETAIN_STEP], raw)
+        if missing_ref:
+            product_raw = exact_history_log(repo, app07[0]["run"], app07[0]["job"])
+            failed_raw = exact_history_log(repo, app07[0]["run"], 161249917355)
+            app07_recovery_witness(q, app07_jobs[APP07_PRODUCT_STEP], app07_jobs[APP07_RETAIN_STEP], raw,
+                                   product_raw=product_raw, failed_raw=failed_raw)
+        else:
+            app07_recovery_witness(q, app07_jobs[APP07_PRODUCT_STEP], app07_jobs[APP07_RETAIN_STEP], raw)
 
 
 def owner(row):
@@ -4167,6 +4256,8 @@ def cli(phase):
                 "APP07_ORIGINAL_PROVENANCE", "APP07_ORIGINAL_SUMS",
                 "APP07_RECOVERY_ORIGIN_HISTORY", "APP07_RECOVERY_SCOPE", "APP07_RECOVERY_ZERO_STEP",
                 "APP07_RECOVERY_LOG", "APP07_RECOVERY_BYTES", "APP07_RECOVERY_ROUTING",
+                "APP07_MISSING_REF_JOBS", "APP07_MISSING_REF_STEPS", "APP07_MISSING_REF_PRODUCT_LOG",
+                "APP07_MISSING_REF_LEDGER", "APP07_MISSING_REF_FAILURE_LOG", "APP07_MISSING_REF_RETAIN_LOG",
                 "APP07_HISTORY_LOG_SIZE", "APP07_HISTORY_LOG_TRANSPORT",
                 "APP07_HISTORY_LOG_CLI_ARGUMENT", "APP07_HISTORY_LOG_UNCLASSIFIED",
                 "DEV03_PRIVATE_REQUIRED", "DEV03_VERSION", "DEV03_OWNING_PROOFS",
