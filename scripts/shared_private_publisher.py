@@ -1657,6 +1657,31 @@ def dev01_control_identity(api, repo, q, original, integrated, changed):
     main_is(api, repo, q["integrated_source"])
 
 
+def app07_original_release_origin(api, repo, q, source_commit, history, product, retain):
+    if not app07_missing_ref_recovery(q, product, retain):
+        need(product["head"] in {row["merge"] for row in history}, "APP07_RECOVERY_ORIGIN_HISTORY")
+        return
+    # The qualified original normal merge is the excluded lower bound of
+    # reviewed_control_history. Independently bind that exact original PR.
+    number = reviewed_control_pr_number(api, repo, q["source"])
+    pr = get(api, repo, "/pulls/" + str(number))
+    parents = [v.get("sha") for v in source_commit.get("parents", [])]
+    rid = profile("APP07")[1]
+    need(number == 184 and pr.get("number") == number and pr.get("state") == "closed"
+         and pr.get("merged") is True and pr.get("merge_commit_sha") == q["source"]
+         and owner(pr.get("user", {})) and owner(pr.get("merged_by", {}))
+         and pr.get("base", {}).get("ref") == "main"
+         and all(pr.get(side, {}).get("repo", {}).get("id") == rid
+                 and pr[side]["repo"].get("full_name") == repo
+                 and pr[side]["repo"].get("private") is True for side in ("head","base"))
+         and parents == ["00f184f4ddf66b16dab5e9aca4ecbe5462d7b800",
+                         "b99097a6eb5a132c0ca2874ba4016b1ec64ad6e9"]
+         and pr.get("head", {}).get("sha") == parents[1]
+         and pr.get("changed_files") == 1
+         and product["head"] == q["source"], "APP07_RECOVERY_ORIGIN_HISTORY")
+    commit_tree(api, repo, parents[1], q["tree"])
+
+
 def main_identity(api, repo, q):
     integrated_source = q.get("integrated_source", q["source"])
     integrated_tree = q.get("integrated_tree", q["tree"])
@@ -1793,7 +1818,7 @@ def main_identity(api, repo, q):
         history = reviewed_control_history(api, repo, q["source"], q["tree"], integrated_source, integrated_tree,
                                            None, original, integrated)
         product, retain = app07_owning_proofs(q)
-        need(product["head"] in {row["merge"] for row in history}, "APP07_RECOVERY_ORIGIN_HISTORY")
+        app07_original_release_origin(api, repo, q, source_commit, history, product, retain)
         return
     if reviewed:
         if app08_recovery(q):
