@@ -3956,6 +3956,37 @@ class App07ControlledPublisherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"APP07_ORIGINAL_SUMS"):
             p.app07_originals(q,receipt,b"incorrect")
 
+    def test_reviewed_control_locator_ignores_titles_and_rejects_ambiguity(self):
+        repo = p.profile("APP07")[0]
+        merge = "a" * 40
+        other = "b" * 40
+        route = "repos/" + repo + "/commits/" + merge + "/pulls?per_page=100"
+        class Reader:
+            def __init__(self, rows):
+                self.rows = rows
+                self.calls = []
+            def call(self, path, **kw):
+                self.calls.append((path, kw))
+                return self.rows
+        row = dict(number=185, state="closed", merged_at="2026-01-01T00:00:00Z",
+                   merge_commit_sha=merge)
+        for fields in ({}, {"title":"arbitrary edited title"},
+                       {"title":"Merge pull request #999 from example/other"},
+                       {"message":"Merge #999: misleading title"}):
+            reader=Reader([dict(row, **fields), dict(row, number=186, merge_commit_sha=other)])
+            self.assertEqual(p.reviewed_control_pr_number(reader, repo, merge),185)
+            self.assertEqual(reader.calls,[(route,{})])
+        for rows in ([], [dict(row, number=0)], [dict(row, number=True)],
+                     [dict(row, state="open")], [dict(row, merged_at=None)],
+                     [dict(row, merge_commit_sha=other)], [row,dict(row,number=186)],
+                     [row, row], [row]*100, {"items":[row]}, [None]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+                p.reviewed_control_pr_number(Reader(rows), repo, merge)
+        reader=Reader([row])
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+            p.reviewed_control_pr_number(reader,repo,"main")
+        self.assertEqual(reader.calls,[])
+
     def test_reviewed_history_restored_mode_and_no_product_drift(self):
         q=self.request()
         api=IntegrationAPI(q)
@@ -4000,6 +4031,27 @@ class App07ControlledPublisherTests(unittest.TestCase):
         p.main_identity(reader,repo,q)
         writer=p.App03MergeEvidence(Reader(),copy.deepcopy(reader.records),project="APP07")
         p.main_identity(writer,repo,q)
+        # Both actual merge records may have arbitrary or absent messages.
+        # The owning reader can consume the same complete history function,
+        # while the Publisher continues to require its independent files proof.
+        extra["/git/commits/"+previous]["message"]="not a PR title"
+        original_inventory=p.tree_inventory(Reader(),repo,q["tree"])
+        integrated_inventory=p.tree_inventory(Reader(),repo,q["integrated_tree"])
+        args=(Reader(),repo,q["source"],q["tree"],q["integrated_source"],q["integrated_tree"])
+        discovered=p.reviewed_control_history(*args,None,original_inventory,integrated_inventory)
+        pinned=p.reviewed_control_history(*args,37,original_inventory,integrated_inventory)
+        self.assertEqual(discovered,pinned)
+        self.assertEqual([x["pr"] for x in discovered],[37,30])
+        last=extra["/pulls/37"]
+        for drift in ({"merged":False},{"merge_commit_sha":"9"*40},
+                      {"head":dict(sha="9"*40,repo=scope)},
+                      {"base":dict(ref="main",repo=dict(scope,id=rid+1))},
+                      {"merged_by":dict(owner,id=p.OID+1)}):
+            with patch.dict(last,drift), self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+                p.reviewed_control_history(*args,None,original_inventory,integrated_inventory)
+        with self.assertRaisesRegex(ValueError,"REVIEWED_CONTROL_PR"):
+            p.reviewed_control_history(*args,None,original_inventory,integrated_inventory,latest_head="9"*40)
+
         # Actual PR-files shape for a pure mode change: explicit null SHA.
         # Deny null for content changes, an incorrect hash, missing SHA, or
         # a mode change that also changes the blob.
