@@ -229,7 +229,36 @@ def app101_admin_fixture_surface(old_flow,new_flow,old_fixture,new_fixture):
          blob_id(new_fixture)==APP101_ADMIN_FIXTURE_BLOBS[path],code)
 
 
+# Exact isolated core compatibility follow-up; no change to request guard.
+APP101_ADMIN_COMPAT_IDENTITY = ("6e5446df068d86f817e364111d83dcc56f640a17","a2b81323673cea8cace79fe61dc7011b65800950","d97b6fba0aa0e40eb317110ee75d799fa6875f77")
+APP101_ADMIN_COMPAT_BLOBS = {
+    APP101_FLOW:"40e16965e2996fc25a41cf909c5ff45cabb5a2de",
+    "tests/app101-maintenance-fixture.php":"6e1d47d37c1ac11e55b70c7440b5e67bd7fa44ac",
+}
+APP101_ADMIN_COMPAT_DIFF = dict.fromkeys(APP101_ADMIN_COMPAT_BLOBS,"modified")
+APP101_ADMIN_COMPAT_PREFS = b"    // Native 7.1.5 preference preload for the disposable administrator.\n    // A brand-new empty user otherwise triggers core preferences-persistence REST.\n    if (!defined('CONCATENATE_SCRIPTS') || CONCATENATE_SCRIPTS !== false) { throw new RuntimeException('ADMIN_FIXTURE_CORE_ASSETS'); }\n    global $wpdb;\n    $preferences_key = $wpdb->get_blog_prefix() . 'persisted_preferences';\n    $preferences = ['_modified'=>gmdate('c'),'core'=>['isPublishSidebarEnabled'=>true]];\n    if (metadata_exists('user',$user->ID,$preferences_key) ||\n        !add_user_meta($user->ID,$preferences_key,$preferences,true) ||\n        get_user_meta($user->ID,$preferences_key,true) !== $preferences) {\n        throw new RuntimeException('ADMIN_FIXTURE_PREFERENCES');\n    }\n"
+APP101_ADMIN_COMPAT_COMMAND = b"                          if maintenance_mode==\"admin\":\n                              phase(\"app101-admin-unbundled-core-assets\",wp_cmd+[\"config\",\"set\",\"CONCATENATE_SCRIPTS\",\"false\",\"--raw\"],cwd=private)\n"
+APP101_ADMIN_COMPAT_RUN = b"                          if maintenance_mode in (\"navigation\",\"reading\",\"admin\"):\n                              proof[\"run_wp\"]"
+
+
+def app101_admin_compat_surface(old_flow,new_flow,old_fixture,new_fixture):
+    path="tests/app101-maintenance-fixture.php"
+    code="CONTROL_APP101_MAINTENANCE_SCOPE"
+    need(blob_id(old_flow)==APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW] and
+         blob_id(old_fixture)==APP101_ADMIN_FIXTURE_BLOBS[path],code)
+    old_pin=APP101_ADMIN_FIXTURE_BLOBS[path].encode()
+    new_pin=APP101_ADMIN_COMPAT_BLOBS[path].encode()
+    anchor=b"    $expiration = time() + 1800;"
+    need(old_flow.count(old_pin)==old_flow.count(APP101_ADMIN_COMPAT_RUN)==old_fixture.count(anchor)==1,code)
+    need(new_flow==old_flow.replace(old_pin,new_pin,1).replace(APP101_ADMIN_COMPAT_RUN,APP101_ADMIN_COMPAT_COMMAND+APP101_ADMIN_COMPAT_RUN,1) and
+         new_fixture==old_fixture.replace(anchor,APP101_ADMIN_COMPAT_PREFS+anchor,1),code)
+    need(blob_id(new_flow)==APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW] and
+         blob_id(new_fixture)==APP101_ADMIN_COMPAT_BLOBS[path],code)
+
+
 def app101_admin_scope(source, tree):
+    if (source,tree)==APP101_ADMIN_COMPAT_IDENTITY[1:]:
+        return APP101_ADMIN_COMPAT_IDENTITY,APP101_ADMIN_COMPAT_BLOBS,APP101_ADMIN_COMPAT_DIFF
     if (source,tree)==APP101_ADMIN_FIXTURE_IDENTITY[1:]:
         return APP101_ADMIN_FIXTURE_IDENTITY,APP101_ADMIN_FIXTURE_BLOBS,APP101_ADMIN_FIXTURE_DIFF
     if (source, tree) == APP101_ADMIN_CONTROL_IDENTITY[1:]:
@@ -291,6 +320,12 @@ def app101_admin_review(root, gov, env, meta, git_bytes):
         app101_admin_fixture_surface(prior,current,git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes())
         need(len(syntax_blocks(yaml.safe_load(current)["jobs"]["native"],root,env))==3,"CONTROL_PYTHON_COVERAGE")
         print("APP101_ADMIN_FIXTURE_SCOPE=PASS",flush=True)
+    elif meta["head"]==APP101_ADMIN_COMPAT_IDENTITY[1]:
+        import yaml
+        path="tests/app101-maintenance-fixture.php"
+        app101_admin_compat_surface(prior,current,git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes())
+        need(len(syntax_blocks(yaml.safe_load(current)["jobs"]["native"],root,env))==3,"CONTROL_PYTHON_COVERAGE")
+        print("APP101_ADMIN_CORE_COMPAT_SCOPE=PASS",flush=True)
     else:
         need(prior==current and blob_id(prior)==APP101_DIAGNOSTIC_BLOBS[APP101_FLOW],"CONTROL_PRESERVE_EXISTING")
         print("APP101_ADMIN_PRODUCT_STATIC_SCOPE=PASS",flush=True)
@@ -341,7 +376,7 @@ def app101_product_proof_review(root, gov, env, meta, git_bytes):
 def app101_search_handoff_surface(old, new):
     """One successor: substitute the exact #433 generated-asset product pin only."""
     code = "CONTROL_APP101_MAINTENANCE_SCOPE"
-    need(blob_id(old) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW]), code)
+    need(blob_id(old) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW], APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW]), code)
     prior_source = "f2efdfccb0d71c59084a6d774a306bd728594541"
     prior_tree = "2759f509d30b5a0af090094802fa9d70427de8d3"
     old_a = f'              433:("{prior_source}","{prior_tree}","app101-search-build-output"),\n'
@@ -1046,7 +1081,7 @@ def execution_review(root, gov, env, meta, git_bytes):
                 and meta["pr"] not in APP101_PROFILES
                 and re.search(r"(?m)^ {10}maintenance=\{", current)):
             prior_bytes = git_bytes(root, "show", meta["base"] + ":" + path)
-            if blob_id(prior_bytes) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW]):
+            if blob_id(prior_bytes) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW], APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW]):
                 app101_search_handoff_surface(prior_bytes, (root / path).read_bytes())
             else:
                 app101_maintenance_surface(prior_bytes, (root / path).read_bytes(), meta["base"])
@@ -1149,7 +1184,7 @@ def _review_metadata(api, repo, source, tree):
         return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
-        if repo == APP101_REPO and (source,tree) in (APP101_ADMIN_CONTROL_IDENTITY[1:],APP101_ADMIN_PRODUCT_IDENTITY[1:],APP101_ADMIN_FIXTURE_IDENTITY[1:]):
+        if repo == APP101_REPO and (source,tree) in (APP101_ADMIN_CONTROL_IDENTITY[1:],APP101_ADMIN_PRODUCT_IDENTITY[1:],APP101_ADMIN_FIXTURE_IDENTITY[1:],APP101_ADMIN_COMPAT_IDENTITY[1:]):
             _,_,delta=app101_admin_scope(source,tree)
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
             blobs=app101_admin_reviewed(api,meta)
