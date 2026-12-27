@@ -1382,6 +1382,22 @@ class TestApp101NavigationDiagnosticScope(unittest.TestCase):
             n.app101_release_identity(meta,{**n.APP101_RELEASE_BLOBS,"new.py":"0"*40})
 
 
+
+    def test_exact_app101_issued_channel_identity(self):
+        import native_control_review as n
+        base,head,tree=n.APP101_ISSUED_IDENTITY
+        meta=dict(base=base,head=head,tree=tree,pr=450,paths=list(n.APP101_ISSUED_DIFF))
+        n.app101_release_identity(meta,n.APP101_ISSUED_BLOBS)
+        for key in ("base","head","tree","pr","paths"):
+            with self.assertRaises(ValueError):
+                n.app101_release_identity({**meta,key:"invalid"},n.APP101_ISSUED_BLOBS)
+        for path in n.APP101_ISSUED_BLOBS:
+            with self.assertRaises(ValueError):
+                n.app101_release_identity(meta,{**n.APP101_ISSUED_BLOBS,path:"0"*40})
+        with self.assertRaises(ValueError):
+            n.app101_release_identity(meta,{**n.APP101_ISSUED_BLOBS,"new.py":"0"*40})
+
+
 class TestApp101AdminProofScope(unittest.TestCase):
     def test_exact_control_and_product_only(self):
         from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,APP101_ADMIN_FIXTURE_IDENTITY,APP101_ADMIN_COMPAT_IDENTITY,
