@@ -1375,5 +1375,53 @@ class TestApp101AdminProofScope(unittest.TestCase):
         with self.assertRaises(ValueError): app101_admin_surface(b"permissions: read",b"permissions: write")
 
 
+class TestApp101GeneratedHoldScope(unittest.TestCase):
+    def test_exact_identity_and_separate_job(self):
+        import copy
+        import yaml
+        from unittest.mock import patch
+        from native_control_review import (APP101_FLOW, APP101_GENERATED_HOLD_IDENTITY,
+            app101_generated_hold_surface, blob_id)
+        old = {"permissions": {"contents": "read"}, "jobs": {
+            "static-source-contract": {"runs-on": "fixture"},
+            "native": {"permissions": {"contents": "read", "pull-requests": "read"},
+                "steps": [{"name": "origin", "run": "true"},
+                    {"uses": "actions/upload-artifact@fixture"}, {"run": "cleanup"}]}}}
+        new = copy.deepcopy(old)
+        native = new["jobs"]["native"]
+        native["outputs"] = {"generated_receipt": "${{ steps.generated_transport.outputs.receipt }}"}
+        native["steps"][-2] = {"id": "generated_transport", "run": "seal"}
+        new["jobs"]["retained-generated-search"] = {
+            "needs": "native", "runs-on": ["vf-s01-c01"],
+            "permissions": {"contents": "write", "pull-requests": "read", "actions": "read"},
+            "timeout-minutes": 35,
+            "if": "needs.native.result == 'success' && github.event.issue.number == 433 && github.event.repository.private == true",
+            "steps": [{"env": {"VF_REPO_TOKEN": "${{ github.token }}",
+                "VF_GENERATED_RECEIPT": "${{ needs.native.outputs.generated_receipt }}"}, "run": "retain"}]}
+        def raw(v): return yaml.safe_dump(v, sort_keys=True).encode()
+        prior, current = raw(old), raw(new)
+        meta = dict(zip(("base", "head", "tree"), APP101_GENERATED_HOLD_IDENTITY),
+                    pr=443, paths=[APP101_FLOW], reviewed_blobs={APP101_FLOW: blob_id(current)})
+        with patch("native_control_review.APP101_GENERATED_HOLD_PRIOR", blob_id(prior)), patch(
+                "native_control_review.APP101_GENERATED_HOLD_BLOB", blob_id(current)):
+            app101_generated_hold_surface(prior, current, meta)
+            for key in ("base", "head", "tree", "pr", "paths", "reviewed_blobs"):
+                wrong = {**meta, key: "wrong"}
+                with self.assertRaises(ValueError): app101_generated_hold_surface(prior, current, wrong)
+            with self.assertRaises(ValueError): app101_generated_hold_surface(prior, current+b"\n", meta)
+        # Even an independently pinned altered blob cannot broaden the existing native job.
+        mutations = []
+        bad = copy.deepcopy(new); bad["jobs"]["native"]["permissions"]["contents"]="write"; mutations.append(bad)
+        bad = copy.deepcopy(new); bad["jobs"]["retained-generated-search"]["needs"]="other"; mutations.append(bad)
+        bad = copy.deepcopy(new); bad["jobs"]["retained-generated-search"]["steps"][0]["env"]["OTHER"]="fixture"; mutations.append(bad)
+        bad = copy.deepcopy(new); bad["jobs"]["native"]["steps"][-1]["run"]="skip cleanup"; mutations.append(bad)
+        for bad in mutations:
+            value = raw(bad); digest = blob_id(value)
+            with patch("native_control_review.APP101_GENERATED_HOLD_PRIOR", blob_id(prior)), patch(
+                    "native_control_review.APP101_GENERATED_HOLD_BLOB", digest):
+                with self.assertRaises(ValueError): app101_generated_hold_surface(
+                    prior, value, {**meta, "reviewed_blobs": {APP101_FLOW: digest}})
+
+
 if __name__ == "__main__":
     unittest.main()

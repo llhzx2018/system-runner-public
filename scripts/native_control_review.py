@@ -1050,6 +1050,60 @@ def app101_maintenance_surface(old, new, live_base):
         raise ValueError(code) from None
 
 
+# Exact #443 development-evidence consumer review only. No generic writer admission.
+APP101_GENERATED_HOLD_IDENTITY = (
+    "227e17bc21002e32994ecf74db53aecb52427a25",
+    "7130c2f8c74dfd99f8acfc87d52c2c64dcefbdbf",
+    "3650c4731f81876ac325bd3f088458ad030b4e45",
+)
+APP101_GENERATED_HOLD_PRIOR = "40e16965e2996fc25a41cf909c5ff45cabb5a2de"
+APP101_GENERATED_HOLD_BLOB = "6061b7faca358b56166306fad7456cc0b25f4b76"
+
+
+def app101_generated_hold_surface(prior, current, meta):
+    """Verify immutable reviewed bytes and privilege separation; never execute them."""
+    import yaml
+    from copy import deepcopy
+    need((meta.get("base"), meta.get("head"), meta.get("tree")) ==
+         APP101_GENERATED_HOLD_IDENTITY and meta.get("pr") == 443 and
+         meta.get("paths") == [APP101_FLOW] and
+         meta.get("reviewed_blobs") == {APP101_FLOW: APP101_GENERATED_HOLD_BLOB} and
+         blob_id(prior) == APP101_GENERATED_HOLD_PRIOR and
+         blob_id(current) == APP101_GENERATED_HOLD_BLOB,
+         "CONTROL_APP101_MAINTENANCE_SCOPE")
+    old, new = yaml.safe_load(prior), yaml.safe_load(current)
+    need(set(new["jobs"]) == set(old["jobs"]) | {"retained-generated-search"},
+         "CONTROL_JOB_SCOPE")
+    restored = deepcopy(new)
+    writer = restored["jobs"].pop("retained-generated-search")
+    native = restored["jobs"]["native"]
+    previous = old["jobs"]["native"]
+    need(native.pop("outputs", None) ==
+         {"generated_receipt": "${{ steps.generated_transport.outputs.receipt }}"} and
+         len(native["steps"]) == len(previous["steps"]) and
+         previous["steps"][-2].get("uses", "").startswith("actions/upload-artifact@") and
+         native["steps"][-2].get("id") == "generated_transport" and
+         "uses" not in native["steps"][-2] and
+         "env" not in native["steps"][-2],
+         "CONTROL_PRESERVE_EXISTING")
+    native["steps"][-2] = previous["steps"][-2]
+    need(restored == old and previous["permissions"] ==
+         {"contents": "read", "pull-requests": "read"},
+         "CONTROL_PRESERVE_EXISTING")
+    need(writer["needs"] == "native" and writer["runs-on"] == ["vf-s01-c01"] and
+         writer["permissions"] == {"contents": "write", "pull-requests": "read", "actions": "read"} and
+         writer["timeout-minutes"] == 35 and len(writer["steps"]) == 1 and
+         "uses" not in writer["steps"][0] and
+         writer["steps"][0].get("env") == {
+             "VF_REPO_TOKEN": "${{ github.token }}",
+             "VF_GENERATED_RECEIPT": "${{ needs.native.outputs.generated_receipt }}"} and
+         "needs.native.result == 'success'" in writer["if"] and
+         "github.event.issue.number == 433" in writer["if"] and
+         "github.event.repository.private == true" in writer["if"],
+         "CONTROL_PRESERVE_EXISTING")
+    return new["jobs"]["native"], writer
+
+
 def execution_review(root, gov, env, meta, git_bytes):
     import yaml
     repo = meta["repo"]
@@ -1071,6 +1125,14 @@ def execution_review(root, gov, env, meta, git_bytes):
             print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
             continue
         old, new = yaml.safe_load(prior), yaml.safe_load(current)
+        if repo == APP101_REPO and (meta["head"], meta["tree"]) == APP101_GENERATED_HOLD_IDENTITY[1:]:
+            native, writer = app101_generated_hold_surface(
+                git_bytes(root, "show", meta["base"] + ":" + path),
+                (root / path).read_bytes(), meta)
+            need(len(syntax_blocks(native, root, env)) == 4 and
+                 len(syntax_blocks(writer, root, env)) == 1, "CONTROL_PYTHON_COVERAGE")
+            print("APP101_GENERATED_HOLD_CONTROL_SCOPE=PASS", flush=True)
+            continue
         if path == APP101_FLOW and "native-static" in new["jobs"] and "native-static" not in old["jobs"]:
             need(meta["paths"] == [APP101_FLOW], "CONTROL_JOB_SCOPE")
             pin = git_bytes(Path(__file__).resolve().parents[1], "rev-parse", "HEAD").decode().strip()
