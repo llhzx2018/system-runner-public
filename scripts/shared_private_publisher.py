@@ -1478,6 +1478,7 @@ def main_identity(api, repo, q):
     integrated_commit = (source_commit if integrated_source == q["source"] and integrated_tree == q["tree"]
                          else commit_tree(api, repo, integrated_source, integrated_tree))
     if q["project"]=="APP101" and "integrated_source" in q:
+        need(app101_release_transition(q),"INTEGRATION_MODE_NOT_ADOPTED")
         app101_main_identity(api,repo,q,integrated_commit)
         return
     if integrated_source == q["source"]:
