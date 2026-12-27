@@ -1398,6 +1398,30 @@ class TestApp101NavigationDiagnosticScope(unittest.TestCase):
             n.app101_release_identity(meta,{**n.APP101_ISSUED_BLOBS,"new.py":"0"*40})
 
 
+
+    def test_exact_app101_issued_canonical_scope(self):
+        import native_control_review as n
+        from unittest.mock import patch
+        base,head,tree=n.APP101_ISSUED_CANONICAL_IDENTITY
+        meta=dict(base=base,head=head,tree=tree,pr=451,paths=list(n.APP101_ISSUED_CANONICAL_DIFF))
+        n.app101_release_identity(meta,n.APP101_ISSUED_CANONICAL_BLOBS)
+        for key in ("base","head","tree","pr","paths"):
+            with self.assertRaises(ValueError):
+                n.app101_release_identity({**meta,key:"invalid"},n.APP101_ISSUED_CANONICAL_BLOBS)
+        for path in n.APP101_ISSUED_CANONICAL_BLOBS:
+            with self.assertRaises(ValueError):
+                n.app101_release_identity(meta,{**n.APP101_ISSUED_CANONICAL_BLOBS,path:"0"*40})
+        old_fixture=b"        $allowed=['https://api.github.com/repositories/1334867234','https://api.github.com/repositories/1332775599',"
+        new_fixture=old_fixture+b"\n            'https://api.github.com/repos/llhzx2018/system-updates','https://api.github.com/repos/llhzx2018/app-wp-theme',"
+        old_flow=b"pin="+n.blob_id(old_fixture).encode()
+        new_flow=b"pin="+n.blob_id(new_fixture).encode()
+        with patch.dict(n.APP101_ISSUED_BLOBS,{n.APP101_FLOW:n.blob_id(old_flow),n.APP101_ISSUED_FIXTURE:n.blob_id(old_fixture)}), patch.dict(n.APP101_ISSUED_CANONICAL_BLOBS,{n.APP101_FLOW:n.blob_id(new_flow),n.APP101_ISSUED_FIXTURE:n.blob_id(new_fixture)}):
+            n.app101_issued_canonical_surface(old_flow,new_flow,old_fixture,new_fixture)
+            for flow,fixture in ((old_flow,new_fixture),(new_flow,old_fixture),(new_flow,new_fixture+b"\nextra"),(new_flow+b"\nextra",new_fixture)):
+                with self.assertRaises(ValueError):
+                    n.app101_issued_canonical_surface(old_flow,flow,old_fixture,fixture)
+
+
 class TestApp101AdminProofScope(unittest.TestCase):
     def test_exact_control_and_product_only(self):
         from native_control_review import (APP101_ADMIN_CONTROL_IDENTITY,APP101_ADMIN_PRODUCT_IDENTITY,APP101_ADMIN_FIXTURE_IDENTITY,APP101_ADMIN_COMPAT_IDENTITY,

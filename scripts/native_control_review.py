@@ -1276,7 +1276,50 @@ def app101_issued_review(root,gov,env,meta,git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+
+APP101_ISSUED_CANONICAL_IDENTITY = ("4830b0985fd8f2c27f3d6e2cf7d8e20e5804ae07","adb1cc7aced5f21d839ba4b92688a0f4070c3135","2d6b23bc03d0198b58f8fe57fb654f74853eb607")
+APP101_ISSUED_CANONICAL_BLOBS = {APP101_FLOW:"b1f754d9bd32ca0f5e5ee2d28c7580585b588a05",APP101_ISSUED_FIXTURE:"2eb13e09e27e31c0369149109b2dc88a5692a512"}
+APP101_ISSUED_CANONICAL_DIFF = dict.fromkeys(APP101_ISSUED_CANONICAL_BLOBS,"modified")
+
+
+def app101_issued_canonical_identity(meta,blobs):
+    need((meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_ISSUED_CANONICAL_IDENTITY and
+         meta.get("pr")==451 and set(meta.get("paths",[]))==set(APP101_ISSUED_CANONICAL_DIFF) and
+         blobs==APP101_ISSUED_CANONICAL_BLOBS,"CONTROL_FROZEN_IDENTITY")
+
+
+def app101_issued_canonical_surface(old_flow,new_flow,old_fixture,new_fixture):
+    need(blob_id(old_flow)==APP101_ISSUED_BLOBS[APP101_FLOW] and
+         blob_id(old_fixture)==APP101_ISSUED_BLOBS[APP101_ISSUED_FIXTURE],"CONTROL_FROZEN_BLOB")
+    prior=APP101_ISSUED_BLOBS[APP101_ISSUED_FIXTURE].encode()
+    successor=APP101_ISSUED_CANONICAL_BLOBS[APP101_ISSUED_FIXTURE].encode()
+    anchor=b"        $allowed=['https://api.github.com/repositories/1334867234','https://api.github.com/repositories/1332775599',"
+    addition=b"\n            'https://api.github.com/repos/llhzx2018/system-updates','https://api.github.com/repos/llhzx2018/app-wp-theme',"
+    need(old_flow.count(prior)==old_fixture.count(anchor)==1 and
+         new_flow==old_flow.replace(prior,successor,1) and
+         new_fixture==old_fixture.replace(anchor,anchor+addition,1),"CONTROL_PRESERVE_EXISTING")
+    need(blob_id(new_flow)==APP101_ISSUED_CANONICAL_BLOBS[APP101_FLOW] and
+         blob_id(new_fixture)==APP101_ISSUED_CANONICAL_BLOBS[APP101_ISSUED_FIXTURE],"CONTROL_FROZEN_BLOB")
+
+
+def app101_issued_canonical_review(root,gov,env,meta,git_bytes):
+    import yaml
+    app101_issued_canonical_identity(meta,meta["reviewed_blobs"])
+    current=(root/APP101_FLOW).read_bytes()
+    fixture=(root/APP101_ISSUED_FIXTURE).read_bytes()
+    app101_issued_canonical_surface(git_bytes(root,"show",meta["base"]+":"+APP101_FLOW),current,
+        git_bytes(root,"show",meta["base"]+":"+APP101_ISSUED_FIXTURE),fixture)
+    need(len(syntax_blocks(yaml.safe_load(current)["jobs"]["native"],root,env))==6,"CONTROL_PYTHON_COVERAGE")
+    result=subprocess.run(["php","-n","-l",APP101_ISSUED_FIXTURE],cwd=root,env=env,capture_output=True,timeout=15)
+    need(result.returncode==0,"CONTROL_SYNTAX")
+    print("APP101_ISSUED_CANONICAL_SCOPE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_release_identity(meta, blobs):
+    if meta.get("head")==APP101_ISSUED_CANONICAL_IDENTITY[1]:
+        app101_issued_canonical_identity(meta,blobs)
+        return
     if meta.get("head")==APP101_ISSUED_IDENTITY[1]:
         app101_issued_identity(meta,blobs)
         return
@@ -1514,6 +1557,11 @@ def _review_metadata(api, repo, source, tree):
                                     profile=("llhzx2018/"+repo, rid, set(APP101_DIAGNOSTIC_DIFF)))
             blobs = app101_diagnostic_reviewed(api, meta)
             return dict(meta, repo=repo, reviewed_blobs=blobs, navigation_diagnostic=True)
+        if repo == APP101_REPO and (source,tree)==APP101_ISSUED_CANONICAL_IDENTITY[1:]:
+            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(APP101_ISSUED_CANONICAL_DIFF)))
+            blobs=reviewed_files(api,meta,APP101_REPO,APP101_ISSUED_CANONICAL_DIFF,"APP101")
+            app101_issued_canonical_identity(meta,blobs)
+            return dict(meta,repo=repo,reviewed_blobs=blobs,release_proof=True)
         if repo == APP101_REPO and (source,tree)==APP101_ISSUED_IDENTITY[1:]:
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(APP101_ISSUED_DIFF)))
             blobs=reviewed_files(api,meta,APP101_REPO,APP101_ISSUED_DIFF,"APP101")
@@ -1950,7 +1998,7 @@ def review():
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
         if release_proof:
-            delta_scope=APP101_ISSUED_DIFF if meta["head"]==APP101_ISSUED_IDENTITY[1] else APP101_RELEASE_DIFF
+            delta_scope=APP101_ISSUED_CANONICAL_DIFF if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1] else APP101_ISSUED_DIFF if meta["head"]==APP101_ISSUED_IDENTITY[1] else APP101_RELEASE_DIFF
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in delta_scope.items()}
         elif admin_proof:
             delta_scope=app101_admin_identity(meta,meta["reviewed_blobs"])
@@ -1969,7 +2017,9 @@ def review():
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
         if release_proof:
-            if meta["head"]==APP101_ISSUED_IDENTITY[1]:
+            if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1]:
+                app101_issued_canonical_review(root,gov,env,meta,git_bytes)
+            elif meta["head"]==APP101_ISSUED_IDENTITY[1]:
                 app101_issued_review(root,gov,env,meta,git_bytes)
             else:
                 app101_release_review(root,gov,env,meta,git_bytes)
