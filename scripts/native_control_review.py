@@ -1391,6 +1391,40 @@ def app101_release_review(root,gov,env,meta,git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+def app101_lock_update(prior, pin, blob):
+    """Only the lock moves. Reader, provider and execution pins remain immutable."""
+    boundary = "        id: native_proof\n"
+    start = prior.rfind("      - name: ", 0, prior.find(boundary))
+    old = ('              need(rev(public,"HEAD:scripts/shared_test_lock.py")=="'
+           '7b93773d40bcd1561246e2892ea89ee236ff8a4e","LOCK_ENGINE")\n'
+           '              sys.path.insert(0,str(public/"scripts"))\n'
+           '              from shared_test_lock import heavy_lock\n')
+    need(prior.count(boundary) == 1 and start >= 0 and prior.count(old) == 1
+         and prior.count('with heavy_lock("S01-C01")') == 3
+         and re.fullmatch("[a-f0-9]{40}", pin) and re.fullmatch("[a-f0-9]{40}", blob),
+         "CONTROL_LOCK_BOUNDARY")
+    checkout = (
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
+        "        if: steps.admit.outputs.profile != 'app101-issued-metadata'\n"
+        "        with:\n"
+        "          repository: llhzx2018/system-runner-public\n"
+        f"          ref: {pin}\n"
+        "          path: vf-app101-native-${{ github.run_id }}/coordination\n"
+        "          persist-credentials: false\n"
+        "          fetch-depth: 1\n"
+        "          sparse-checkout: scripts/shared_test_lock.py\n"
+        "          sparse-checkout-cone-mode: false\n")
+    guard = (
+        '              pool=work/"coordination"\n'
+        f'              need(rev(pool,"HEAD")=="{pin}" and\n'
+        f'                   rev(pool,"HEAD:scripts/shared_test_lock.py")=="{blob}" and\n'
+        '                   not git(pool,"status","--porcelain","--untracked-files=all"),"LOCK_ENGINE")\n'
+        '              sys.path.insert(0,str(pool/"scripts"))\n'
+        '              from shared_test_lock import heavy_lock\n'
+        '              sys.path[0]=str(public/"scripts")\n')
+    return (prior[:start] + checkout + prior[start:]).replace(old, guard)
+
+
 def execution_review(root, gov, env, meta, git_bytes):
     import yaml
     repo = meta["repo"]
@@ -1412,6 +1446,17 @@ def execution_review(root, gov, env, meta, git_bytes):
             print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
             continue
         old, new = yaml.safe_load(prior), yaml.safe_load(current)
+        if (repo == APP101_REPO and meta["paths"] == [APP101_FLOW]
+                and "sparse-checkout: scripts/shared_test_lock.py" in current
+                and "sparse-checkout: scripts/shared_test_lock.py" not in prior):
+            public = Path(__file__).resolve().parents[1]
+            pin = git_bytes(public, "rev-parse", "HEAD").decode().strip()
+            blob = git_bytes(public, "rev-parse", "HEAD:scripts/shared_test_lock.py").decode().strip()
+            expected = app101_lock_update(prior, pin, blob)
+            need((root / path).read_bytes() == expected.encode(), "CONTROL_LOCK_BOUNDARY")
+            need(len(syntax_blocks(new["jobs"]["native"], root, env)) >= 3, "CONTROL_PYTHON_COVERAGE")
+            print("APP101_SHARED_LOCK_SCOPE=PASS", flush=True)
+            continue
         if repo == APP101_REPO and (meta["head"],meta["tree"])==APP101_NAV_EMOJI_CONTROL[1:]:
             app101_nav_emoji_surface(git_bytes(root,"show",meta["base"]+":"+path),(root/path).read_bytes(),meta)
             need(len(syntax_blocks(new["jobs"]["native"],root,env))==4 and

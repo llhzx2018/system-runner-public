@@ -35,6 +35,46 @@ def admit(e):
 
 
 class TestOwnerCommentGateway(unittest.TestCase):
+    def test_s01_lock_only_update_preserves_reader_and_rejects_extra_delta(self):
+        from native_control_review import APP101_FLOW, APP101_REPO, app101_lock_update, blob_id, execution_review
+        import tempfile
+        from unittest.mock import patch
+        pin, blob = "a"*40, "b"*40
+        before = ('jobs:\n  native:\n    steps:\n'
+                  '      - name: Run proof\n        id: native_proof\n        run: |\n'
+                  '              need(rev(public,"HEAD:scripts/shared_test_lock.py")=="'
+                  '7b93773d40bcd1561246e2892ea89ee236ff8a4e","LOCK_ENGINE")\n'
+                  '              sys.path.insert(0,str(public/"scripts"))\n'
+                  '              from shared_test_lock import heavy_lock\n'
+                  + '              with heavy_lock("S01-C01"): pass\n'*3)
+        expected = app101_lock_update(before, pin, blob)
+        self.assertEqual(expected.count('with heavy_lock("S01-C01")'), 3)
+        self.assertEqual(expected.count("persist-credentials: false"), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / APP101_FLOW
+            work.parent.mkdir(parents=True)
+            def git_bytes(_root, cmd, ref):
+                if cmd == "show":
+                    return before.encode()
+                return (pin if ref == "HEAD" else blob).encode()
+            def verify(text):
+                work.write_bytes(text.encode())
+                meta = dict(repo=APP101_REPO, reviewed_blobs={APP101_FLOW: blob_id(text.encode())},
+                            paths=[APP101_FLOW], base="c"*40)
+                with patch("native_control_review.syntax_blocks", return_value=[1, 2, 3, 4]), \
+                        patch("native_control_review.s01_static") as static:
+                    execution_review(root, root, {}, meta, git_bytes)
+                    static.assert_called_once()
+            verify(expected)
+            for bad in (expected.replace(pin, "c"*40), expected.replace(blob, "c"*40),
+                        expected.replace("credentials: false", "credentials: true"),
+                        expected.replace('S01-C01', 'S01-C02'), expected + "permissions: write-all\n"):
+                with self.assertRaisesRegex(ValueError, "CONTROL_LOCK_BOUNDARY"):
+                    verify(bad)
+            with self.assertRaisesRegex(ValueError, "CONTROL_LOCK_BOUNDARY"):
+                app101_lock_update(before.replace("native_proof", "unexpected"), pin, blob)
+
     def test_s01_routing_regular_files_only(self):
         import subprocess
         import tempfile
