@@ -5,7 +5,8 @@ from scripts.shared_private_hold import Git, private_parent
 from scripts import shared_private_publisher as p
 
 # Development evidence is deliberately separate from versioned release originals.
-EVIDENCE_PROFILES = {"app08-ux": "APP08", "app101-generated-search": "APP101"}
+EVIDENCE_PROFILES = {"app08-ux": "APP08", "app101-generated-search": "APP101",
+                     "app07-experience": "APP07"}
 
 
 def evidence_binding(profile, source, tree, run, job):
@@ -18,30 +19,123 @@ def evidence_binding(profile, source, tree, run, job):
         "evidence-inputs/" + profile + "/" + str(run) + "/"
 
 
+APP07_WORKSPACES = ("HOME", "START", "INBOX", "CHANNELS", "WATCH", "NEWS",
+                    "MUSIC", "TOPICS", "COURSES", "PROJECTS", "TOOLS", "SOFTWARE")
+APP07_WIDTHS = (390, 768, 1440)
+
+
+def app07_inventory():
+    pngs = {f"new-{name}_{w}_{state}.png": w
+            for name in APP07_WORKSPACES for w in APP07_WIDTHS
+            for state in ("default", "management")}
+    pngs.update({f"new-SEARCH_{w}_default.png": w for w in APP07_WIDTHS})
+    return pngs
+
+
+def app07_receipt(raw, source, tree, ledger, pngs):
+    # This is the existing #173 synthetic installed-product receipt. Complete
+    # evidence is not a visual/behavior PASS: measured defects remain visible.
+    m = p.load(raw)
+    fields = {"schema", "side", "source", "tree", "productMain", "productMainTree",
+              "searchSamples", "fixture", "fixture_seed_sha256", "viewportHeight", "widths",
+              "samplesPerCase", "readyMetric", "sourceScope", "fullIdentity", "screenshots",
+              "rows", "images", "browser", "node", "platform", "arch", "php",
+              "sampleOrder", "pageErrors"}
+    p.need(isinstance(m, dict) and set(m) == fields and
+           m["schema"] == "vf-start-synthetic-independent-comparison-v1" and
+           m["side"] == "new" and m["source"] == source and m["tree"] == tree and
+           p.match(p.HEX, m["productMain"]) and p.match(p.HEX, m["productMainTree"]) and
+           m["fixture"] == "P01PAIR-27-resources-3-tracks-3-news" and
+           p.match(p.DIGEST, m["fixture_seed_sha256"]) and
+           m["viewportHeight"] == 900 and m["widths"] == list(APP07_WIDTHS) and
+           m["samplesPerCase"] == 3 and
+           m["readyMetric"] == "local-navigation-to-visible-management-opener-and-fixture-content-two-animation-frames" and
+           m["sourceScope"] == "CHECKOUT_AND_INSTALLED_FULL_MANIFEST_MATCH_ARCHIVE_PROOF_REQUIRED" and
+           m["screenshots"] == "PRIVATE_LOCAL_ONLY_REMOTE_RETENTION_NOT_CLAIMED" and
+           p.match(r"[0-9.]{1,40}", m["browser"]) and p.match(r"v[0-9.]{1,40}", m["node"]) and
+           m["platform"] == "linux" and m["arch"] == "x64" and p.match(r"[0-9.]{1,40}", m["php"]) and
+           m["sampleOrder"] == "three sequential full local navigations per case; no cold-cache equivalence claimed" and
+           type(m["pageErrors"]) is int and 0 <= m["pageErrors"] <= 100000, "EVIDENCE_APP07_RECEIPT")
+    full = m["fullIdentity"]
+    p.need(isinstance(full, dict) and set(full) == {"source", "version", "profile", "manifestSha256"}
+           and full["source"] == source and full["profile"] == "normal" and
+           p.match(r"[0-9]+\.[0-9]+\.[0-9]+", full["version"]) and
+           p.match(p.DIGEST, full["manifestSha256"]), "EVIDENCE_APP07_FULL")
+    images = m["images"]
+    p.need(isinstance(images, list) and len(images) == 75 and
+           all(isinstance(x, dict) and set(x) == {"name", "bytes", "sha256"} and
+               isinstance(x["name"], str) and x["name"] in pngs and
+               type(x["bytes"]) is int and x["bytes"] == ledger[x["name"]]["bytes"] and
+               x["sha256"] == ledger[x["name"]]["sha256"] for x in images) and
+           {x["name"] for x in images} == set(pngs), "EVIDENCE_APP07_IMAGES")
+
+    def duration(value):
+        return type(value) in (int, float) and 0 <= value <= 300000
+
+    tags = {f"{name}_{w}" for name in APP07_WORKSPACES for w in APP07_WIDTHS}
+    rows = m["rows"]
+    p.need(isinstance(rows, list) and len(rows) == 36 and
+           all(isinstance(row, dict) and set(row) == {"tag", "samples", "status"} and
+               isinstance(row["tag"], str) and row["tag"] in tags and row["status"] == "MEASURED" and
+               isinstance(row["samples"], list) and len(row["samples"]) == 3 for row in rows) and
+           {row["tag"] for row in rows} == tags, "EVIDENCE_APP07_ROWS")
+    for row in rows:
+        for i, s in enumerate(row["samples"], 1):
+            p.need(isinstance(s, dict) and set(s) == {"index", "readyMs", "visibleFixtureIds", "fit",
+                   "openMs", "noIframe", "closeMethod", "closeMs", "samePage", "focusReturn",
+                   "operationCount"} and type(s["index"]) is int and s["index"] == i and
+                   all(duration(s[k]) for k in ("readyMs", "openMs", "closeMs")) and
+                   isinstance(s["visibleFixtureIds"], list) and 1 <= len(s["visibleFixtureIds"]) <= 3 and
+                   all(type(n) is int and n in (1, 2, 3) for n in s["visibleFixtureIds"]) and
+                   len(set(s["visibleFixtureIds"])) == len(s["visibleFixtureIds"]) and
+                   all(type(s[k]) is bool for k in ("fit", "noIframe", "samePage", "focusReturn")) and
+                   s["closeMethod"] in ("BUTTON", "ESCAPE") and
+                   type(s["operationCount"]) is int and s["operationCount"] == 2,
+                   "EVIDENCE_APP07_SAMPLE")
+    search = m["searchSamples"]
+    p.need(isinstance(search, list) and len(search) == 9 and
+           all(isinstance(s, dict) and set(s) == {"width", "index", "status", "readyMs", "resultCount", "fit"} and
+               type(s["width"]) is int and s["width"] in APP07_WIDTHS and
+               type(s["index"]) is int and s["index"] in (1, 2, 3) and
+               s["status"] == "MEASURED" and duration(s["readyMs"]) and
+               type(s["resultCount"]) is int and s["resultCount"] == 1 and
+               type(s["fit"]) is bool for s in search) and
+           {(s["width"], s["index"]) for s in search} == {(w, i) for w in APP07_WIDTHS for i in (1, 2, 3)},
+           "EVIDENCE_APP07_SEARCH")
+
+
 def evidence_members(profile, source, tree, run, job, originals, receipt):
-    """Only the two admitted data-only inventories; no arbitrary path or release asset."""
+    """Only fixed admitted data-only inventories; no arbitrary path or release asset."""
     import struct
     _, _, rid, _, _ = evidence_binding(profile, source, tree, run, job)
     widths = (390, 768, 1440)
     scenes = ("login", "reader", "editor", "attachment-picker", "search-results", "reader-find",
               "populated-list", "settings-account", "settings-updates")
     pngs = {f"{scene}-{w}.png": w for scene in scenes for w in widths}
-    expected = set(pngs) | {"measurements.json", "receipt.json"} if profile == "app08-ux" else {
-        "public-static-search.js", "manifest.json"}
+    if profile == "app07-experience":
+        pngs = app07_inventory()
+        expected = set(pngs) | {"receipt.json"}
+    else:
+        expected = set(pngs) | {"measurements.json", "receipt.json"} if profile == "app08-ux" else {
+            "public-static-search.js", "manifest.json"}
     p.need(isinstance(originals, dict) and set(originals) == expected and
            isinstance(receipt, dict) and set(receipt) == expected, "EVIDENCE_INVENTORY")
     p.need(all(isinstance(raw, bytes) and 0 < len(raw) <= (2 * 1024 * 1024 if name.endswith(".png")
-           else 1024 * 1024 if name.endswith(".js") else 65536) for name, raw in originals.items())
+           else 1024 * 1024 if name.endswith(".js") else
+           256000 if profile == "app07-experience" else 65536) for name, raw in originals.items())
            and sum(map(len, originals.values())) <= 60_000_000, "EVIDENCE_SIZE")
     ledger = {name: {"bytes": len(raw), "sha256": p.sha(raw), "blob": p.blob(raw)}
               for name, raw in originals.items()}
     p.need(all(isinstance(receipt[name], dict) and type(receipt[name].get("bytes")) is int
                and receipt[name] == row for name, row in ledger.items()), "EVIDENCE_LEDGER")
-    if profile == "app08-ux":
+    if profile in ("app08-ux", "app07-experience"):
         for name, width in pngs.items():
             raw = originals[name]
             p.need(len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR"
                    and struct.unpack(">II", raw[16:24]) == (width, 900), "EVIDENCE_PNG")
+    if profile == "app07-experience":
+        app07_receipt(originals["receipt.json"], source, tree, ledger, pngs)
+    elif profile == "app08-ux":
         m = p.load(originals["receipt.json"])
         captures = {name: {k: ledger[name][k] for k in ("bytes", "sha256")} for name in pngs}
         p.need(isinstance(m, dict) and set(m) == {"product_source", "product_tree", "test_source",

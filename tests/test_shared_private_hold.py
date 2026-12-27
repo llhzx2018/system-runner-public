@@ -392,6 +392,33 @@ class NativeHoldTests(unittest.TestCase):
             self.originals["measurements.json"] = encode(dict(source=self.source,
                 browser="123.0", viewport_height=900, workload="stage6-synthetic-workspace",
                 cache="warm", milliseconds={"search-warm": [1]*10, "reader-find-warm": [2]*10}))
+        elif profile == "app07-experience":
+            pngs = evidence.app07_inventory()
+            self.originals = {name: b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" +
+                              struct.pack(">II", w, 900) + b"synthetic header"
+                              for name, w in pngs.items()}
+            images = [dict(name=name, bytes=len(raw), sha256=p.sha(raw))
+                      for name, raw in self.originals.items()]
+            rows = [dict(tag=f"{name}_{w}", status="MEASURED", samples=[
+                dict(index=i, readyMs=1.2, visibleFixtureIds=[1], fit=False, openMs=2,
+                     noIframe=True, closeMethod="BUTTON", closeMs=3, samePage=True,
+                     focusReturn=False, operationCount=2) for i in (1, 2, 3)])
+                for name in evidence.APP07_WORKSPACES for w in evidence.APP07_WIDTHS]
+            search = [dict(width=w, index=i, status="MEASURED", readyMs=4.5, resultCount=1, fit=True)
+                      for w in evidence.APP07_WIDTHS for i in (1, 2, 3)]
+            self.originals["receipt.json"] = encode(dict(
+                schema="vf-start-synthetic-independent-comparison-v1", side="new",
+                source=self.source, tree=self.tree, productMain=self.source, productMainTree=self.tree,
+                searchSamples=search, fixture="P01PAIR-27-resources-3-tracks-3-news",
+                fixture_seed_sha256="a"*64, viewportHeight=900, widths=[390, 768, 1440], samplesPerCase=3,
+                readyMetric="local-navigation-to-visible-management-opener-and-fixture-content-two-animation-frames",
+                sourceScope="CHECKOUT_AND_INSTALLED_FULL_MANIFEST_MATCH_ARCHIVE_PROOF_REQUIRED",
+                fullIdentity=dict(source=self.source, version="0.1.6", profile="normal", manifestSha256="b"*64),
+                screenshots="PRIVATE_LOCAL_ONLY_REMOTE_RETENTION_NOT_CLAIMED",
+                rows=rows, images=images, browser="123.0", node="v22.16.0", platform="linux",
+                arch="x64", php="8.4.1",
+                sampleOrder="three sequential full local navigations per case; no cold-cache equivalence claimed",
+                pageErrors=1))
         else:
             raw = b"const synthetic = 42;"
             manifest = dict(schema="app101-generated-search/v1", repository_id=self.rid,
@@ -413,7 +440,7 @@ class NativeHoldTests(unittest.TestCase):
             return evidence.retain_evidence(self.api, "synthetic-not-a-secret", self.workspace, **kwargs)
 
     def test_development_evidence_actual_git_and_readback_only(self):
-        for profile in ("app08-ux", "app101-generated-search"):
+        for profile in ("app08-ux", "app101-generated-search", "app07-experience"):
             with self.subTest(profile=profile):
                 self.evidence_fixture(profile)
                 proof = self.retain_evidence()
@@ -452,6 +479,41 @@ class NativeHoldTests(unittest.TestCase):
                     changes["readback_only"] = True
                 with self.assertRaisesRegex(ValueError, reason):
                     self.retain_evidence(**changes)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.tip(), self.source)
+
+    def test_app07_evidence_rejects_incomplete_or_unbound_receipt(self):
+        import json
+        for fault, code in (("missing", "EVIDENCE_INVENTORY"), ("source", "EVIDENCE_APP07_RECEIPT"),
+                            ("duplicate-image", "EVIDENCE_APP07_IMAGES"), ("partial", "EVIDENCE_APP07_ROWS"),
+                            ("duplicate-row", "EVIDENCE_APP07_ROWS"), ("timing", "EVIDENCE_APP07_SAMPLE"),
+                            ("duplicate-search", "EVIDENCE_APP07_SEARCH"), ("old-side", "EVIDENCE_APP07_RECEIPT")):
+            with self.subTest(fault=fault):
+                self.evidence_fixture("app07-experience")
+                self.calls.clear()
+                m = json.loads(self.originals["receipt.json"])
+                if fault == "missing":
+                    self.originals.pop("new-HOME_390_default.png")
+                    self.receipt.pop("new-HOME_390_default.png")
+                elif fault == "source":
+                    m["source"] = "0"*40
+                elif fault == "duplicate-image":
+                    m["images"][-1] = m["images"][0]
+                elif fault == "partial":
+                    m["rows"][0]["status"] = "NOT_PROVEN"
+                elif fault == "duplicate-row":
+                    m["rows"][-1] = m["rows"][0]
+                elif fault == "timing":
+                    m["rows"][0]["samples"][0]["readyMs"] = -1
+                elif fault == "duplicate-search":
+                    m["searchSamples"][-1] = m["searchSamples"][0]
+                else:
+                    m["side"] = "old"
+                raw = json.dumps(m).encode()
+                self.originals["receipt.json"] = raw
+                self.receipt["receipt.json"] = dict(bytes=len(raw), sha256=p.sha(raw), blob=p.blob(raw))
+                with self.assertRaisesRegex(ValueError, code):
+                    self.retain_evidence()
                 self.assertEqual(self.calls, [])
                 self.assertEqual(self.tip(), self.source)
 
