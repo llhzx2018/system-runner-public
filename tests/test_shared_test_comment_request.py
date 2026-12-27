@@ -1263,6 +1263,11 @@ class TestApp101ProductProofScope(unittest.TestCase):
         new=old.replace(a.encode(),src.encode()).replace(b.encode(),tree.encode()).replace(
             b"app101-search-build-output",b"app101-static-search-browser").replace(
             b'"tests/public-static-search-browser.cjs"]),',b'"tests/public-static-search-browser.cjs","src/assets/js/modules/public-static-search.js"]),')
+        digest=__import__("hashlib").sha1(b"blob "+str(len(old)).encode()+b"\0"+old).hexdigest()
+        with patch("native_control_review.APP101_GENERATED_HOLD_BLOB",digest):
+            app101_search_handoff_surface(old,new)
+            with self.assertRaises(ValueError):
+                app101_search_handoff_surface(old,new+b"\npermissions: write\n")
         with patch.dict(APP101_PROOF_BLOBS,{APP101_FLOW:__import__("hashlib").sha1(b"blob "+str(len(old)).encode()+b"\0"+old).hexdigest()}):
             app101_search_handoff_surface(old,new)
             for bad in (old, new.replace(b"permissions: read",b"permissions: write"),

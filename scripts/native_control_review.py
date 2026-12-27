@@ -376,7 +376,7 @@ def app101_product_proof_review(root, gov, env, meta, git_bytes):
 def app101_search_handoff_surface(old, new):
     """One successor: substitute the exact #433 generated-asset product pin only."""
     code = "CONTROL_APP101_MAINTENANCE_SCOPE"
-    need(blob_id(old) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW], APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW]), code)
+    need(blob_id(old) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW], APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW], APP101_GENERATED_HOLD_BLOB), code)
     prior_source = "f2efdfccb0d71c59084a6d774a306bd728594541"
     prior_tree = "2759f509d30b5a0af090094802fa9d70427de8d3"
     old_a = f'              433:("{prior_source}","{prior_tree}","app101-search-build-output"),\n'
@@ -1143,12 +1143,19 @@ def execution_review(root, gov, env, meta, git_bytes):
                 and meta["pr"] not in APP101_PROFILES
                 and re.search(r"(?m)^ {10}maintenance=\{", current)):
             prior_bytes = git_bytes(root, "show", meta["base"] + ":" + path)
-            if blob_id(prior_bytes) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW], APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW]):
+            if blob_id(prior_bytes) in (APP101_PROOF_BLOBS[APP101_FLOW], APP101_DIAGNOSTIC_BLOBS[APP101_FLOW], APP101_ADMIN_CONTROL_BLOBS[APP101_FLOW], APP101_ADMIN_FIXTURE_BLOBS[APP101_FLOW], APP101_ADMIN_COMPAT_BLOBS[APP101_FLOW], APP101_GENERATED_HOLD_BLOB):
                 app101_search_handoff_surface(prior_bytes, (root / path).read_bytes())
             else:
                 app101_maintenance_surface(prior_bytes, (root / path).read_bytes(), meta["base"])
-            need(len(syntax_blocks(new["jobs"]["native"], root, env)) == 3,
-                 "CONTROL_PYTHON_COVERAGE")
+            # The already adopted #443 adds only a sealed ledger block and its
+            # separate private writer. The existing two-record handoff must
+            # preserve both; do not compare against the retired three-block flow.
+            retained_prior = blob_id(prior_bytes) == APP101_GENERATED_HOLD_BLOB
+            need(len(syntax_blocks(new["jobs"]["native"], root, env)) ==
+                 (4 if retained_prior else 3), "CONTROL_PYTHON_COVERAGE")
+            if retained_prior:
+                need(len(syntax_blocks(new["jobs"]["retained-generated-search"], root, env)) == 1,
+                     "CONTROL_PYTHON_COVERAGE")
             print("APP101_MAINTENANCE_CONTROL_SCOPE=PASS", flush=True)
             continue
         if path == APP101_FLOW:
