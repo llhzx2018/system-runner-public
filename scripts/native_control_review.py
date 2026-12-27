@@ -1391,6 +1391,11 @@ def app101_release_review(root,gov,env,meta,git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+# The separately reviewed deployment does not move with unrelated public commits.
+NATIVE_LOCK_DEPLOYMENT = ("41f067ec5f16ceda943a13ae69ee8c566c8b632e",
+                          "7ca3df3ed63200369d9e8f62d1c4bb71e59dd773")
+
+
 def app101_lock_update(prior, pin, blob):
     """Only the lock moves. Reader, provider and execution pins remain immutable."""
     boundary = "        id: native_proof\n"
@@ -1453,7 +1458,11 @@ def execution_review(root, gov, env, meta, git_bytes):
             pin = git_bytes(public, "rev-parse", "HEAD").decode().strip()
             blob = git_bytes(public, "rev-parse", "HEAD:scripts/shared_test_lock.py").decode().strip()
             expected = app101_lock_update(prior, pin, blob)
-            need((root / path).read_bytes() == expected.encode(), "CONTROL_LOCK_BOUNDARY")
+            deployed_pin, deployed_blob = NATIVE_LOCK_DEPLOYMENT
+            raw = (root / path).read_bytes()
+            if raw != expected.encode() and blob == deployed_blob:
+                expected = app101_lock_update(prior, deployed_pin, deployed_blob)
+            need(raw == expected.encode(), "CONTROL_LOCK_BOUNDARY")
             need(len(syntax_blocks(new["jobs"]["native"], root, env)) >= 3, "CONTROL_PYTHON_COVERAGE")
             print("APP101_SHARED_LOCK_SCOPE=PASS", flush=True)
             continue
