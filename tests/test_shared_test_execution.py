@@ -28,7 +28,7 @@ class HeavyLockTests(unittest.TestCase):
             folder.mkdir(mode=0o700)
         self.host = self.queue / "host.lock"
         self.host.touch(mode=0o600)
-        stack.enter_context(patch.dict(os.environ, GITHUB_RUN_ID="901"))
+        stack.enter_context(patch.dict(os.environ, GITHUB_RUN_ID="901", GITHUB_EVENT_NAME="push"))
         stack.enter_context(patch.object(lock, "GLOBAL", self.host))
         stack.enter_context(patch.object(lock, "QUEUE", self.queue))
         stack.enter_context(patch.object(lock, "_resources"))
@@ -70,6 +70,137 @@ class HeavyLockTests(unittest.TestCase):
             wait.assert_called_once_with(1)
         self.assertEqual(list(self.tickets.iterdir()), [])
         self.attempt(self.host)
+
+    def test_existing_host_holder_outlives_legacy_wait_and_same_ticket_resumes(self):
+        import fcntl
+        for component, elapsed in (("P01", 490), ("P02", 520), ("S01-C01", 910)):
+            with self.subTest(component=component), self.host.open("rb") as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                now = [0]
+                tickets = []
+                def advance(delay):
+                    self.assertEqual(delay, 1)
+                    ticket, = self.tickets.iterdir()
+                    tickets.append((ticket.name, ticket.stat().st_ino))
+                    self.attempt(self.queue / "locks" / ("project-" + component + ".lock"))
+                    if now[0] >= elapsed:
+                        fcntl.flock(holder, fcntl.LOCK_UN)
+                    now[0] += elapsed
+                entry = self.lock.native_heavy_lock if component.startswith("P") else self.lock.heavy_lock
+                with patch.object(self.lock.time, "monotonic", side_effect=lambda: now[0]), \
+                        patch.object(self.lock.time, "sleep", side_effect=advance), \
+                        patch.object(self.lock.os, "geteuid", return_value=self.queue.stat().st_uid):
+                    with entry(component):
+                        self.assertEqual(len(tickets), 2)
+                        self.assertEqual(len(set(tickets)), 1)
+                        self.assertFalse(list(self.tickets.iterdir()))
+                        with self.assertRaises(BlockingIOError):
+                            self.attempt(self.host)
+                self.attempt(self.host)
+
+    def test_bounded_even_under_permanent_contention_and_orphan_is_preserved(self):
+        import fcntl
+        peer = self.tickets / "a.json"
+        peer.touch(mode=0o600)
+        peer.write_text('{"resources":["heavy"]}')
+        for busy, reason in ((True, "JOB_BUDGET"), (False, "IDLE")):
+            now = [0]
+            with self.host.open("rb") as holder:
+                if busy:
+                    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch.object(self.lock.time, "monotonic", side_effect=lambda: now[0]), \
+                        patch.object(self.lock.time, "sleep", side_effect=lambda _: now.__setitem__(0, now[0]+901)):
+                    with self.assertRaisesRegex(ValueError, "RESOURCE_WAIT_TIMEOUT:" + reason):
+                        with self.lock.heavy_lock("S01-C01"):
+                            self.fail()
+            self.assertEqual(list(self.tickets.iterdir()), [peer])
+        self.capacity.assert_not_called()
+
+    def test_duplicate_never_runs_or_inherits_success_and_fresh_request_is_independent(self):
+        event = self.queue / "event"
+        def submit(body, second):
+            event.write_text(json.dumps({"issue": {"number": 1}, "comment": {
+                "body": body, "created_at": f"2026-01-01T00:00:{second:02d}Z"}}))
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="issue_comment", GITHUB_EVENT_PATH=str(event),
+                        GITHUB_SHA="a"*40, GITHUB_REPOSITORY_ID="123"), \
+                patch.object(self.lock.time, "time", return_value=1767225610):
+            submit("exact private profile A", 0)
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                with self.lock.heavy_lock("S01-C01"):
+                    raise RuntimeError("original")
+            os.environ["GITHUB_RUN_ID"] = "902"
+            submit("independent profile B", 1)
+            with self.lock.heavy_lock("S01-C01"):
+                pass
+            submit("exact private profile A", 5)
+            os.environ["GITHUB_RUN_ID"] = "903"
+            with self.assertRaisesRegex(ValueError, "VF_NATIVE_DUPLICATE ORIGINAL_RUN=901"):
+                with self.lock.heavy_lock("S01-C01"):
+                    self.fail()
+            self.assertEqual(self.capacity.call_count, 2)
+            with patch.dict(os.environ, GITHUB_SHA="b"*40):
+                with self.lock.heavy_lock("S01-C01"):
+                    pass
+            os.environ["GITHUB_RUN_ID"] = "904"
+            submit("exact private profile A", 11)
+            with self.lock.heavy_lock("S01-C01"):
+                pass
+        self.assertEqual(self.capacity.call_count, 4)
+        receipt, = (self.queue / "locks").glob("*.recent")
+        self.assertNotIn("profile", receipt.read_text())
+        self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o600)
+        self.assertEqual(list(self.tickets.iterdir()), [])
+
+    def test_queued_duplicate_rechecks_after_first_cleanup(self):
+        request = ("f"*64, 1)
+        receipt = self.queue / "locks/project-S01-C01.recent"
+        with self.host.open("rb") as first:
+            self.lock.fcntl.flock(first, self.lock.fcntl.LOCK_EX)
+            def finish(_):
+                self.lock._remember(receipt, request, "123")
+                first.close()
+            with patch.object(self.lock, "_request", return_value=request), \
+                    patch.object(self.lock.time, "sleep", side_effect=finish):
+                with self.assertRaisesRegex(ValueError, "ORIGINAL_RUN=123"):
+                    with self.lock.heavy_lock("S01-C01"):
+                        self.fail()
+        self.capacity.assert_not_called()
+        self.assertFalse(list(self.tickets.iterdir()))
+        self.attempt(self.host)
+
+    def test_refuse_corrupt_receipt_and_preserve_foreign_ticket(self):
+        ticket = self.tickets / "app101-901.json"
+        ticket.write_text("foreign")
+        with self.assertRaisesRegex(ValueError, "QUEUE_TICKET_EXISTS"):
+            with self.lock.heavy_lock("S01-C01"):
+                self.fail()
+        self.assertEqual(ticket.read_text(), "foreign")
+        ticket.unlink()
+        receipt = self.queue / "locks/project-S01-C01.recent"
+        receipt.symlink_to(self.host)
+        with patch.object(self.lock, "_request", return_value=("a"*64, 1)):
+            with self.assertRaises(OSError):
+                with self.lock.heavy_lock("S01-C01"):
+                    self.fail()
+        self.assertFalse(list(self.tickets.iterdir()))
+        self.capacity.assert_not_called()
+
+    def test_departed_peer_and_invalid_peer_have_distinct_outcomes(self):
+        peer = self.tickets / "a.json"
+        peer.touch(mode=0o600)
+        peer.write_text('{"resources":false}')
+        with self.assertRaisesRegex(ValueError, "QUEUE_FORMAT"):
+            with self.lock.heavy_lock("S01-C01"):
+                self.fail()
+        original = os.open
+        def acquired(path, *args, **kwargs):
+            fd = original(path, *args, **kwargs)
+            if path == peer:
+                peer.unlink()
+            return fd
+        with patch.object(self.lock.os, "open", side_effect=acquired):
+            with self.lock.heavy_lock("S01-C01"):
+                self.assertFalse(list(self.tickets.iterdir()))
 
     def test_bad_lock_and_unknown_project(self):
         self.host.chmod(0o644)
