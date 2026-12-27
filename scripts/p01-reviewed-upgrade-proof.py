@@ -1798,7 +1798,22 @@ APP08_V016_CHANNEL_BASE = "d1cef4fc1faa0c7f6d81ccc4bc270cb6c2f00a4a"
 APP08_V016_CHANNEL_BLOB = "4fcb0fc7408985c0beaee17ebe519529861d0257"
 APP08_V015_FULL = {"id":883823617,"bytes":8306312,"sha256":"82a3347dab9b04353d5bf8e8e11d5e201f1e6e01f870e67f8b7187054398adc6"}
 APP08_V016_ATOMIC = {"id":922869630,"bytes":135677,"sha256":"aeb6164830ed335fc7ba2d989c602dad3b070d87ef6c98af6444d1d5e186924d"}
+# Exact released v0.1.7; one reviewed original-retention control merge.
+APP08_V017_CHANNEL = {
+    "source": "060476c0dd77fe800072a447c1ae725f751083aa",
+    "tree": "a817cfd6e42e952aad84d6c9501c9b5166930e02",
+    "integrated_source": "307dab9530ab15548cba88b24e557fcd52c6eef4",
+    "integrated_tree": "18ec5e4347f0a2edd5de71e4d674ea8c1c7cd1e9",
+    "channel_source": "c589b339ca13e5e4734a94b50cc6031b4927d507",
+    "channel_tree": "1237da7fbb9615b3cbe9fce25e5f74f584a3c931",
+}
+APP08_V017_CHANNEL_BASE = "ac9d9b3634c42c042b5fcb3cb2f66337568ada6e"
+APP08_V017_CHANNEL_BLOB = "11cd47bfce48d4d652db63d21235d3590045a181"
+APP08_V016_FULL = {"id":922869368,"bytes":8306888,"sha256":"b4bbfae2dee23cf200cd5ea667b5dcfc777ca87b3060050303ed0a445e94f140"}
+APP08_V017_ATOMIC = {"id":953747373,"bytes":221429,"sha256":"9067f131479c2d3d36fdcdabc379579bdf84879e0e98a876a63c9a1a46b422af"}
 APP08_REMOTE_PROFILES = {
+    "app08-v017-channel": (276, APP08_V017_CHANNEL),
+    "app08-v017-live": (276, APP08_V017_CHANNEL),
     "app08-v015-channel": (208, APP08_V015_CHANNEL),
     "app08-v016-channel": (226, APP08_V016_CHANNEL),
     "app08-v016-live": (226, APP08_V016_CHANNEL),
@@ -1811,6 +1826,12 @@ def app08_profile(req):
             old_tree=APP08_V014_TREE,old_release=481933851,full=APP08_V014_FULL,
             atomic=APP08_V015_ATOMIC,release=482810441,channel_pr=1018,
             base=APP08_CHANNEL_BASE,channel_blob=APP08_CHANNEL_BLOB,live=False)
+    if req["remote"] in ("app08-v017-channel","app08-v017-live"):
+        return dict(old="0.1.6",new="0.1.7",old_source=APP08_V016_CHANNEL["source"],
+            old_tree=APP08_V016_CHANNEL["tree"],old_release=493218914,full=APP08_V016_FULL,
+            atomic=APP08_V017_ATOMIC,release=499866625,channel_pr=1032,
+            base=APP08_V017_CHANNEL_BASE,channel_blob=APP08_V017_CHANNEL_BLOB,
+            live=req["remote"]=="app08-v017-live")
     return dict(old="0.1.5",new="0.1.6",old_source=APP08_V015_CHANNEL["source"],
         old_tree=APP08_V015_CHANNEL["tree"],old_release=482810441,full=APP08_V015_FULL,
         atomic=APP08_V016_ATOMIC,release=493218914,channel_pr=1025,
@@ -1829,15 +1850,37 @@ def app08_channel_inputs(api,req):
     shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP08")
     repo=shared.scope(api,"APP08")
     identity={k:q[k] for k in ("source","tree","integrated_source","integrated_tree")}
-    shared.main_identity(api,repo,dict(identity,project="APP08",version=p["new"]))
-    pr=shared.get(api,repo,"/pulls/"+str(req["candidate_pr"]))
-    parents=shared.get(api,repo,"/git/commits/"+q["source"])["parents"] if p["new"]=="0.1.6" else []
-    need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
-         and (pr["head"]["sha"]==q["source"] if p["new"]=="0.1.5" else
-              len(parents)==2 and parents[1]["sha"]==pr["head"]["sha"])
-         and shared.owner(pr.get("user",{})) and shared.owner(pr.get("merged_by",{}))
-         and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1467167002
-         and pr["base"]["ref"]=="main","APP08_EXACT_MERGE")
+    if p["new"]=="0.1.7":
+        shared.main_is(api,repo,q["integrated_source"])
+        shared.commit_tree(api,repo,q["source"],q["tree"])
+        shared.commit_tree(api,repo,q["integrated_source"],q["integrated_tree"])
+        original=shared.tree_inventory(api,repo,q["tree"])
+        integrated=shared.tree_inventory(api,repo,q["integrated_tree"])
+        need(set(original)==set(integrated) and
+             {n for n in original if original[n]!=integrated[n]}==shared.APP08_RECOVERY_FILES,
+             "APP08_V017_CONTROL_DIFF")
+        history=shared.reviewed_control_history(api,repo,q["source"],q["tree"],
+            q["integrated_source"],q["integrated_tree"],276,original,integrated,
+            latest_head="9cfc6d860a45d7be4684b9eee6cdcafeb63b04d9")
+        need(history==[dict(pr=276,source="9cfc6d860a45d7be4684b9eee6cdcafeb63b04d9",
+                          tree=q["integrated_tree"],merge=q["integrated_source"])],
+             "APP08_V017_CONTROL_HISTORY")
+        release_pr=shared.get(api,repo,"/pulls/269")
+        need(release_pr.get("merged") is True and release_pr.get("merge_commit_sha")==q["source"]
+             and shared.owner(release_pr.get("user",{})) and shared.owner(release_pr.get("merged_by",{}))
+             and release_pr["base"]["ref"]=="main"
+             and all(release_pr[k]["repo"]["id"]==1467167002 and release_pr[k]["repo"]["private"] is True for k in ("head","base")),
+             "APP08_V017_RELEASE_MERGE")
+    else:
+        shared.main_identity(api,repo,dict(identity,project="APP08",version=p["new"]))
+        pr=shared.get(api,repo,"/pulls/"+str(req["candidate_pr"]))
+        parents=shared.get(api,repo,"/git/commits/"+q["source"])["parents"] if p["new"]=="0.1.6" else []
+        need(pr.get("merged") is True and pr.get("merge_commit_sha")==q["integrated_source"]
+             and (pr["head"]["sha"]==q["source"] if p["new"]=="0.1.5" else
+                  len(parents)==2 and parents[1]["sha"]==pr["head"]["sha"])
+             and shared.owner(pr.get("user",{})) and shared.owner(pr.get("merged_by",{}))
+             and pr["head"]["repo"]["id"]==pr["base"]["repo"]["id"]==1467167002
+             and pr["base"]["ref"]=="main","APP08_EXACT_MERGE")
     need(shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()==p["new"]
          and shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"],
          "APP08_OWNING_CURRENT")
@@ -1864,7 +1907,7 @@ def app08_channel_inputs(api,req):
     old=shared.tree_inventory(api,ch,base); new=shared.tree_inventory(api,ch,q["channel_tree"])
     path="projects/VF-DOC-PERMANENT.json"
     need((path not in old if p["new"]=="0.1.5" else
-          shared.text_at(api,ch,base,path)[1]==APP08_CHANNEL_BLOB)
+          shared.text_at(api,ch,base,path)[1]==(APP08_V016_CHANNEL_BLOB if p["new"]=="0.1.7" else APP08_CHANNEL_BLOB))
          and {k for k in set(old)|set(new) if old.get(k)!=new.get(k)}=={path}
          and new[path][:2]==("blob","100644"),"APP08_CHANNEL_DIFF")
     need(shared.text_at(api,ch,base,"projects/VF-DOC.json")[1]==APP08_LEGACY_BLOB
@@ -1991,7 +2034,7 @@ try {
        &&$offer["target_version"]===$new&&$offer["release_id"]===$m["release_id"]&&$offer["asset_id"]===$m["asset_id"]
        &&$offer["release_product_commit"]===$m["release_product_commit"]&&$offer["release_product_tree"]===$m["release_product_tree"]
        &&$offer["bytes"]===$m["asset_bytes"]&&$offer["sha256"]===$m["asset_sha256"]&&$offer["asset_name"]===$m["asset_name"],"APP08_AVAILABLE");
-    foreach(["0.1.3","0.1.2","99.0.0"] as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
+    foreach(array_diff(["0.1.3","0.1.2","0.1.4","0.1.5","0.1.6","99.0.0"],[$old]) as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
     foreach(["repository_id"=>1332761996,"channel_repository_id"=>1,"schema_to"=>"wrong",
              "from_versions"=>["0.1.3"],"backup_required"=>false,"rollback_supported"=>false] as $k=>$v) {
         $bad=$m;$bad[$k]=$v;denied(fn()=>$i->validateOffer($bad,$old),"APP08_INVALID_OFFER");
@@ -2539,7 +2582,7 @@ def admit():
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
     need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel","app08-v016-channel","app08-v016-live","app03-v2814-channel","app03-v2814-live-http"),"REQUEST_SCOPE")
+         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel","app08-v016-channel","app08-v016-live","app08-v017-channel","app08-v017-live","app03-v2814-channel","app03-v2814-live-http"),"REQUEST_SCOPE")
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
