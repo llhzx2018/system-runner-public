@@ -788,6 +788,65 @@ class IntegrationAPI:
 
 
 
+
+class App101ExactReleaseTests(unittest.TestCase):
+    def request(self,action="verify"):
+        q=req("APP101","1.35.231")
+        q.update(p.APP101_RELEASE,action=action)
+        q["assets"]=[dict(path="release-inputs/v1.35.231/"+n,bytes=v[0],sha256=v[1],blob=v[2])
+                     for n,v in p.APP101_RELEASE_ASSETS.items()]
+        q["proofs"]=copy.deepcopy(list(p.APP101_RELEASE_PROOFS))
+        if action=="issue":
+            q["proofs"].append(dict(repo="SYS03",run=31,job=32,head=q["control"],attempt=1,
+                                    step="Read-only verify approved Private originals and owning identity"))
+        return q
+
+    def test_exact_private_identity_and_proof_binding(self):
+        for action in ("verify","issue"):
+            q=self.request(action)
+            self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+            with self.assertRaisesRegex(ValueError,"APP101_PRIVATE_REQUIRED"):
+                parse(q)
+            ticket=dict(project="APP101",action=action,control=q["control"],private_ticket="9"*32)
+            self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
+            with self.assertRaisesRegex(ValueError,"PRIVATE_TICKET"):
+                p.public_input(p.PREFIX+json.dumps(dict(ticket,action="resume")))
+            for key in ("source","tree","integrated_source","integrated_tree","hold","hold_tree"):
+                with self.assertRaises(ValueError):
+                    p.validate(p.PREFIX+json.dumps(dict(q,**{key:"9"*40})),private=True)
+            for change in (dict(run=99),dict(job=99),dict(head="9"*40),dict(attempt=2),dict(step="wrong")):
+                bad=copy.deepcopy(q); bad["proofs"][0].update(change)
+                with self.assertRaises(ValueError):
+                    p.validate(p.PREFIX+json.dumps(bad),private=True)
+            bad=copy.deepcopy(q); bad["assets"][0]["sha256"]="9"*64
+            with self.assertRaisesRegex(ValueError,"APP101_ORIGINAL_IDENTITY"):
+                p.validate(p.PREFIX+json.dumps(bad),private=True)
+        q=self.request("issue");q["proofs"].pop()
+        with self.assertRaisesRegex(ValueError,"APP101_VERIFICATION"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+
+    def test_exact_two_control_files_and_normal_merge(self):
+        q=self.request()
+        old={"VERSION":("blob","100644","a"*40,8),
+             "src/functions.php":("blob","100644","b"*40,100),
+             p.APP101_RELEASE_FLOW:("blob","100644","13d86a07c76cd573b56ecb48a3bf6ee71612c08d",100)}
+        new={**old,p.APP101_RELEASE_FLOW:("blob","100644","e70948f165e6e0e7cb73a98d1e475a6104556279",110),
+             p.APP101_RELEASE_FIXTURE:("blob","100644","1101d4fd76f9a0e4012871a1f4a8316a2559da0a",100)}
+        integrated={"parents":[{"sha":p.APP101_PARENT},{"sha":q["source"]}]}
+        api=IntegrationAPI(q);repo=p.profile("APP101")[0]
+        with patch.object(p,"commit_tree"),patch.object(p,"tree_inventory",side_effect=[old,new,new]):
+            p.app101_main_identity(api,repo,q,integrated)
+        for bad in (dict(new,**{"src/functions.php":("blob","100644","f"*40,100)}),
+                    dict(new,**{p.APP101_RELEASE_FIXTURE:("blob","100755","1101d4fd76f9a0e4012871a1f4a8316a2559da0a",100)})):
+            with patch.object(p,"commit_tree"),patch.object(p,"tree_inventory",side_effect=[old,bad,new]),self.assertRaisesRegex(ValueError,"APP101_CONTROL_DIFF"):
+                p.app101_main_identity(api,repo,q,integrated)
+        with self.assertRaisesRegex(ValueError,"APP101_PRODUCT_PARENTS"):
+            p.app101_main_identity(api,repo,q,{"parents":integrated["parents"][::-1]})
+        api.behind_by=1
+        with patch.object(p,"commit_tree"),self.assertRaisesRegex(ValueError,"ORIGINAL_SOURCE_NOT_MERGED"):
+            p.app101_main_identity(api,repo,q,integrated)
+
+
 class Dev03PrivateIntegrationTests(unittest.TestCase):
     def request(self, action="verify"):
         q = req("DEV03","1.2.3")

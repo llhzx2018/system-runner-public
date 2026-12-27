@@ -258,6 +258,155 @@ APP102_RETAIN_STEP = "Retain qualified originals and verify remote bytes"
 APP103_PRODUCT_STEP = "Exact source, existing shared package and isolated WordPress diagnostics"
 
 
+
+# APP101's first private normal-merge theme release after the independently
+# reviewed #449 control addition. This exact two-file transition is not an
+# arbitrary workflow allowlist and does not authorize future or historical releases.
+APP101_RELEASE = {
+    "project":"APP101", "version":"1.35.231",
+    "source":"8e770d74214d17d905a1dc6e2feb1100d6fd465c",
+    "tree":"2205b033c1c5fa238a996c7e600410798a74c28e",
+    "integrated_source":"ad5241da0325edb8fe2caaaceeb92e941ac6f563",
+    "integrated_tree":"17a52e607e47fc2851fe38596a9b9d91db3487d6",
+    "hold":"c0867c5db511e3344435864d2f5b7f1c13838eeb",
+    "hold_tree":"ca60e52a5f4b72149391b4e6caa64b686bb81d15",
+}
+APP101_PARENT = "81748c76785d262a01c3c02275b35427d9345265"
+APP101_CONTROL_TREE = "48491a78078b252278bc3c39d7a6a4017de5e8b9"
+APP101_RELEASE_FLOW = ".github/workflows/s01-static-modernization-contract.yml"
+APP101_RELEASE_FIXTURE = "tests/app101-release-upgrade.php"
+APP101_PRODUCT_STEP = "Exact source, locked build where applicable, isolated WordPress install and CLI checks"
+APP101_RETAIN_STEP = "Preserve exact version originals using reviewed public Hold"
+APP101_RELEASE_PROOFS = (
+    dict(repo="OWNING",run=52132689099,job=161203013248,head=APP101_PARENT,attempt=1,step=APP101_PRODUCT_STEP),
+    dict(repo="OWNING",run=52132689099,job=161203467828,head=APP101_PARENT,attempt=1,step=APP101_RETAIN_STEP),
+    dict(repo="SYS03",run=52132419993,job=161202153004,head="3b6acfe5e1fe490c787e486cec7e74a49676f2ec",attempt=1,step="Verify exact SHA and run public-safe check"),
+)
+APP101_RELEASE_ASSETS = {
+    "vf-tools-theme_V1.35.231.zip":(2058282,"e6ddc7b6dd3e27ee4cefb0a63ed861ffa87703cbeb5d51ec68bfa2c7cb1e35c7","e8f961cf3b5213fd5863fa7a724dbf9fd45f72af"),
+    "RELEASE_PROVENANCE.json":(615,"7668cc00addb04e9fcbbe12a336be6578dabb0289da200b8733ba1524b87b36d","ff31a52a3c4896b2e89be54fac63d874ffbd1027"),
+    "SHA256SUMS":(95,"9b0bf6f702f9e27dd8b849f94c0640af4f21b4d07697e9c1178acd46c7d78757","d07fd4be4c4e803a26638d2832770653939917f5"),
+}
+
+
+def app101_release_transition(q):
+    return (all(q.get(k)==v for k,v in APP101_RELEASE.items())
+            and q.get("action") in ("verify","issue") and "reviewed_control" not in q)
+
+
+def app101_release_proofs(q):
+    need(app101_release_transition(q),"APP101_RELEASE_IDENTITY")
+    rows=q["proofs"]
+    need(all(rows.count(v)==1 for v in APP101_RELEASE_PROOFS),"APP101_OWNING_PROOFS")
+    extra=[v for v in rows if v not in APP101_RELEASE_PROOFS]
+    need((q["action"]=="verify" and not extra) or
+         (q["action"]=="issue" and len(extra)==1 and extra[0]["repo"]=="SYS03"
+          and extra[0]["head"]==q["control"] and extra[0]["attempt"]==1
+          and extra[0]["step"]=="Read-only verify approved Private originals and owning identity"),
+         "APP101_VERIFICATION")
+    specs=assets(q)
+    need(set(specs)==set(APP101_RELEASE_ASSETS) and all(
+        specs[n]==dict(path="release-inputs/v1.35.231/"+n,bytes=v[0],sha256=v[1],blob=v[2])
+        for n,v in APP101_RELEASE_ASSETS.items()),"APP101_ORIGINAL_IDENTITY")
+
+
+def app101_main_identity(api,repo,q,integrated):
+    app101_release_proofs(q)
+    need(repo==profile("APP101")[0] and [x.get("sha") for x in integrated.get("parents",[])]
+         ==[APP101_PARENT,q["source"]],"APP101_PRODUCT_PARENTS")
+    commit_tree(api,repo,APP101_PARENT,APP101_CONTROL_TREE)
+    cmp=get(api,repo,"/compare/"+q["source"]+"..."+q["integrated_source"])
+    need(cmp.get("too_large") is not True and cmp.get("status")=="ahead" and
+         cmp.get("behind_by")==0 and cmp.get("merge_base_commit",{}).get("sha")==q["source"],
+         "ORIGINAL_SOURCE_NOT_MERGED")
+    original=tree_inventory(api,repo,q["tree"])
+    final=tree_inventory(api,repo,q["integrated_tree"])
+    parent=tree_inventory(api,repo,APP101_CONTROL_TREE)
+    changed={k for k in set(original)|set(final) if original.get(k)!=final.get(k)}
+    need(changed=={APP101_RELEASE_FLOW,APP101_RELEASE_FIXTURE} and
+         APP101_RELEASE_FIXTURE not in original and
+         original.get(APP101_RELEASE_FLOW,())[:3]==("blob","100644","13d86a07c76cd573b56ecb48a3bf6ee71612c08d") and
+         final.get(APP101_RELEASE_FLOW,())[:3]==("blob","100644","e70948f165e6e0e7cb73a98d1e475a6104556279") and
+         final.get(APP101_RELEASE_FIXTURE,())[:3]==("blob","100644","1101d4fd76f9a0e4012871a1f4a8316a2559da0a") and
+         all(final[k]==parent.get(k) for k in changed),"APP101_CONTROL_DIFF")
+
+
+def app101_originals(q,receipt,sums):
+    app101_release_proofs(q)
+    name="vf-tools-theme_V1.35.231.zip"
+    spec=assets(q)[name]
+    need(all(receipt.get(k)==q[k] for k in ("version","source","tree")) and
+         receipt.get("issued") is False and receipt.get("provider_mode")=="SYNTHETIC_UNISSUED_TARGET" and
+         receipt.get("native_acceptance_run")==52132689099 and
+         receipt.get("asset_name")==name and receipt.get("asset_bytes")==spec["bytes"] and
+         receipt.get("asset_sha256")==spec["sha256"] and receipt.get("predecessor")=={
+             "version":"1.35.230","release_id":477998014,"asset_id":864825065,"bytes":2053226,
+             "sha256":"ec0342eae2be21f6383ecfc88d36186dc3695f048f48869412905f924e58d1b7"},
+         "APP101_ORIGINAL_PROVENANCE")
+    need(sums==(spec["sha256"]+"  "+name+"\n").encode("ascii"),"APP101_ORIGINAL_SUMS")
+
+
+def app101_delivery_structure(api,q,root,repo):
+    # Reuse the already reviewed isolated read-only Git transport. Do not
+    # execute product code or rebuild. The real retained ZIP is the input to
+    # the existing GOV delivery structural gate.
+    import tempfile
+    from scripts.shared_private_hold import Git
+    app101_release_proofs(q)
+    need(repo==profile("APP101")[0],"APP101_RELEASE_IDENTITY")
+    main_is(api,GOV,q["gov"])
+    token=os.environ.get("GH_TOKEN","")
+    need(bool(token),"APP101_STRUCTURE_READ")
+    with tempfile.TemporaryDirectory(prefix="app101-delivery-",dir=root) as tmp:
+        work=Path(tmp)
+        git=Git(work,token)
+        source_bare=work/"product.git"
+        gov_bare=work/"gov.git"
+        product=work/"product"
+        gov=work/"gov"
+        need(git.fetch(source_bare,"https://github.com/"+repo+".git",q["source"])==q["source"] and
+             git.run(source_bare,["rev-parse",q["source"]+"^{tree}"]).decode().strip()==q["tree"],
+             "APP101_STRUCTURE_SOURCE")
+        need(git.fetch(gov_bare,"https://github.com/"+GOV+".git",q["gov"])==q["gov"],
+             "APP101_STRUCTURE_GOV")
+        git.run(source_bare,["worktree","add","--detach",str(product),q["source"]])
+        git.run(gov_bare,["worktree","add","--detach",str(gov),q["gov"]])
+        script=gov/"governance/public-authority/tools/task_delivery_contract_lint.py"
+        router=gov/"governance/public-authority/VF_PUBLIC_AUTHORITY_APPLICABILITY_ROUTER_V1.0.json"
+        need(script.is_file() and not script.is_symlink() and router.is_file() and not router.is_symlink() and
+             blob(script.read_bytes())=="9caeae90f77b7b54ed9d2ab07a398c84113048e7" and
+             blob(router.read_bytes())=="7b307976ddb9850432a1cf045783e7d277831be7",
+             "APP101_STRUCTURE_GOV")
+        name="vf-tools-theme_V1.35.231.zip"
+        receipt={"schema":"vf.public-authority.task-delivery-check.v1","project":"S01-C01","source":q["source"],
+                 "project_authority":{"agents":"AGENTS.md","current":"docs/authority/CURRENT.md",
+                     "acceptance":"docs/authority/ACCEPTANCE_MATRIX.md","applicability":"docs/authority/PUBLIC_AUTHORITY_APPLICABILITY.md"},
+                 "acceptance_markers":["原生保存、认证、nonce、升级回退及跨owner保护保持","真实 WordPress、独立静态制品"],
+                 "required_domains":["INSTALL","UPGRADE","SECURITY","TESTING","DATA_SCHEMA","API_PROVIDER","SEO","OBSERVABILITY","GIT","UA_UI"],
+                 "task_capabilities":["full_package","clean_install","update","existing_install_transition","rollback","backup","restore","persistent_user_data","credentials","external_api","candidate","release","source_change","merge","release_source","release_visibility","upgrade_visibility","admin_surface"],
+                 "delivery":{"profile":"web_full_zip","entrypoint":"vf-tools-theme/style.css","requires_git":False,
+                             "requires_manual_source_copy":False,"artifact":name,"sha256":assets(q)[name]["sha256"]}}
+        scope={"category":"N_A","scope_source":q["source"],"scope_tree":q["tree"],
+               "scope_ref":"#448 exact version-only diff from 526da136fbfbde6a826f24706bcf0034bb93ad28",
+               "reason":"Only version metadata changes; existing independently machine-accepted product scopes remain unchanged."}
+        write_private(work/"delivery.json",json.dumps(receipt).encode())
+        write_private(work/"scope.json",json.dumps(scope).encode())
+        env={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":str(work),"TMPDIR":str(work),
+             "LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1","GIT_CONFIG_NOSYSTEM":"1",
+             "GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+        result=subprocess.run([sys.executable,"-I","-B",str(script),"--phase","delivery",
+             "--receipt",str(work/"delivery.json"),"--project-root",str(product),"--artifact-root",str(root),
+             "--public-router",str(router),"--ux-baseline",str(work/"scope.json"),"--owner-ux-status","PENDING"],
+             cwd=work,env=env,capture_output=True,timeout=120)
+        need(result.returncode==0 and b"CONTRACT_CHECK=STRUCTURAL_PASS" in result.stdout.splitlines()
+             and ("EXACT_SOURCE="+q["source"]).encode() in result.stdout.splitlines() and
+             ("ARTIFACT_SHA256="+assets(q)[name]["sha256"]).encode() in result.stdout.splitlines(),
+             "APP101_DELIVERY_STRUCTURE")
+        # Full product and governance worktrees are private transient data.
+    need(not work.exists(),"APP101_STRUCTURE_CLEANUP")
+    print("APP101_RETAINED_DELIVERY_STRUCTURE=PASS",flush=True)
+
+
 def app103_successor(q):
     v = q.get("version")
     return (q.get("project") == "APP103"
@@ -444,6 +593,9 @@ def validate(body, *, private=False):
                  or ((q["action"]=="issue" or history_resume) and len(refs)==1
                      and refs[0]["head"]==(q["resume_issue"]["head"] if history_resume else q["control"])),
                  "DEV01_RECOVERY_VERIFY_REQUIRED")
+    if q["project"]=="APP101" and "integrated_source" in q:
+        need(private,"APP101_PRIVATE_REQUIRED")
+        app101_release_proofs(q)
     if q["project"] == "APP103" and "integrated_source" in q:
         need(wordpress_regular(q), "APP103_NORMAL_MERGE_REQUIRED")
     if wordpress_regular(q):
@@ -1325,6 +1477,10 @@ def main_identity(api, repo, q):
     source_commit = commit_tree(api, repo, q["source"], q["tree"])
     integrated_commit = (source_commit if integrated_source == q["source"] and integrated_tree == q["tree"]
                          else commit_tree(api, repo, integrated_source, integrated_tree))
+    if q["project"]=="APP101" and "integrated_source" in q:
+        need(app101_release_transition(q),"INTEGRATION_MODE_NOT_ADOPTED")
+        app101_main_identity(api,repo,q,integrated_commit)
+        return
     if integrated_source == q["source"]:
         need("reviewed_control" not in q and integrated_tree == q["tree"], "INTEGRATED_TREE_MISMATCH")
         return
@@ -1841,6 +1997,10 @@ def gov_owning(api, q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "APP07_HOLD_PARENT")
         ref = get(api, repo, "/git/ref/heads/private-hold/app07-v" + q["version"])
         need(ref.get("object", {}).get("sha") == q["hold"], "APP07_HOLD_REF")
+    if app101_release_transition(q):
+        need([p.get("sha") for p in hold.get("parents",[])]==[q["source"]],"APP101_HOLD_PARENT")
+        ref=get(api,repo,"/git/ref/heads/private-hold/app101-v1.35.231")
+        need(ref.get("object",{}).get("sha")==q["hold"],"APP101_HOLD_REF")
     if dev03_dual(q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "DEV03_HOLD_PARENT")
         ref = get(api, repo, "/git/ref/heads/private-hold/dev03-v" + q["version"])
@@ -1966,6 +2126,19 @@ def proof_refs(api, q, repo):
                  and job.get("runner_name") == "VF-P01-HyperV"
                  and all(any(s.get("name") == name and s.get("conclusion") == "success"
                              for s in job.get("steps", [])) for name in checks), "APP07_MACHINE_PROOF")
+        if app101_release_transition(q) and p["repo"]=="OWNING":
+            retain=p["step"]==APP101_RETAIN_STEP
+            job=found[0]
+            steps=(APP101_RETAIN_STEP,) if retain else (
+                "Admit exact same-repository Owner request","Verify exact issued APP101 predecessor original",
+                APP101_PRODUCT_STEP,"Always clean this admitted checkout")
+            need(r.get("event")=="issue_comment" and r.get("head_branch")=="main" and
+                 r.get("path","").split("@")[0]==APP101_RELEASE_FLOW and
+                 owner(r.get("actor",{})) and owner(r.get("triggering_actor",{})) and
+                 job.get("name")==("retain-version-package" if retain else "native") and
+                 job.get("runner_name")=="VF-S01-C01-HyperV" and all(
+                     any(x.get("name")==step and x.get("conclusion")=="success" for x in job.get("steps",[]))
+                     for step in steps),"APP101_MACHINE_PROOF")
         if dev03_dual(q) and p["repo"] == "OWNING":
             retain = p["step"] == DEV03_RETAIN_STEP
             job = found[0]
@@ -2078,9 +2251,9 @@ def public_input(body):
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "SYS02", "APP102", "APP103")
+         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "SYS02", "APP101", "APP102", "APP103")
          and ticket["action"] in ("verify", "issue", "resume")
-         and (ticket["project"] not in ("APP102", "APP103") or ticket["action"] in ("verify", "issue")) and
+         and (ticket["project"] not in ("APP101", "APP102", "APP103") or ticket["action"] in ("verify", "issue")) and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -2123,6 +2296,7 @@ def private_request(api, ticket, event, *, historical=False):
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
     binding = (q["source"] == main if ticket["project"]=="SYS02" else
+               q["source"]==pr["head"]["sha"] and number=="448" and app101_release_transition(q) if ticket["project"]=="APP101" else
                q["source"] == pr["head"]["sha"] and wordpress_regular(q) and q["integrated_tree"] == q["tree"] if ticket["project"] in ("APP102","APP103") else
                q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
                q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
@@ -2452,7 +2626,7 @@ def resume_publish(api, q, root):
 
 
 def dev01_prior_verify(api,q, *, project="DEV01"):
-    need(project in ("DEV01", "DEV03", "APP07", "SYS02") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
+    need(project in ("DEV01", "DEV03", "APP07", "SYS02", "APP101") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
     refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
           p["step"]=="Read-only verify approved Private originals and owning identity"]
     need(len(refs)==1,"DEV01_RECOVERY_VERIFY_REQUIRED")
@@ -2757,6 +2931,9 @@ def stage_originals(api, q, root, repo, recovery):
         raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True, **tree_args)
                if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
         write_private(root / name, raw)
+    if app101_release_transition(q):
+        app101_originals(q,load(local_file(root,"RELEASE_PROVENANCE.json")),local_file(root,"SHA256SUMS"))
+        app101_delivery_structure(api,q,root,repo)
     if sys02_module(q):
         sys02_archive(api, q, root, repo)
     if dev03_dual(q):
@@ -2780,6 +2957,8 @@ def stage(api, q, root):
             dev03_resume_read("PROOFS", proof_refs, api, q, repo)
         else:
             proof_refs(api, q, repo)
+    if app101_release_transition(q) and q["action"]=="issue":
+        dev01_prior_verify(api,q,project="APP101")
     if dev01_split_recovery(q) and q["action"]=="issue":
         dev01_prior_verify(api,q)
     if dev03_dual(q) and q["action"]=="issue":
@@ -3762,6 +3941,10 @@ def cli(phase):
                 "DEV01_RECOVERY_HOLD_RECEIPT", "DEV01_RECOVERY_HOLD_PARENT", "DEV01_RECOVERY_HOLD_REF",
                 "DEV01_RECOVERY_VERIFY_REQUIRED", "DEV01_RECOVERY_VERIFY_RUN",
                 "DEV01_RECOVERY_VERIFY_IDENTITY", "DEV01_RECOVERY_BROWSER_REPORT",
+                "APP101_PRIVATE_REQUIRED","APP101_RELEASE_IDENTITY","APP101_OWNING_PROOFS","APP101_VERIFICATION",
+                "APP101_ORIGINAL_IDENTITY","APP101_PRODUCT_PARENTS","APP101_CONTROL_DIFF","APP101_HOLD_PARENT",
+                "APP101_HOLD_REF","APP101_MACHINE_PROOF","APP101_ORIGINAL_PROVENANCE","APP101_ORIGINAL_SUMS",
+                "APP101_STRUCTURE_READ","APP101_STRUCTURE_SOURCE","APP101_STRUCTURE_GOV","APP101_DELIVERY_STRUCTURE","APP101_STRUCTURE_CLEANUP",
                 "APP102_PRIVATE_REQUIRED", "APP102_OWNING_PROOFS", "APP102_PRODUCT_PARENTS",
                 "APP103_NORMAL_MERGE_REQUIRED", "APP103_PRIVATE_REQUIRED", "APP103_OWNING_PROOFS", "APP103_PRODUCT_PARENTS",
                 "INTEGRATION_MODE_NOT_ADOPTED", "INTEGRATION_IDENTICAL_TREE_INVENTORY",
