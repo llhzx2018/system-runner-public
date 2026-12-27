@@ -247,6 +247,9 @@ For already-issued APP08 v0.1.5 only, the existing reviewed-self-upgrade entry a
 
 APP08 issued v0.1.6 reuses the same reviewed read-only transport lane and four identical issued transport blobs from the exact v0.1.5 FULL. The approved profile binds merged #226, Release 493218914 / Atomic 922869630, exact SYS02 #1025 single-file replacement and unchanged legacy manifest. Staged mode requires the unchanged v0.1.5 live channel and one immutable candidate GET per check; live mode requires the exact normal channel merge, exact main tree and no staged redirect. Both independently verify original client discovery, numeric identities, release/tag/tree, download bytes, invalid-offer rejection, same-version no-repeat and cleanup. No product apply, new credential, workflow, release or channel write. The historical v0.1.5 profile stays separately pinned.
 
+APP08 issued v0.1.7 reuses this exact read-only lane for its official v0.1.6 predecessor. The tested release Source/Tree and the single reviewed original-only recovery control merge (#276) are separately checked using the existing complete-inventory reviewed control helper; no product change is permitted. Staged SYS02 #1032 replaces only the permanent manifest, preserving the legacy manifest and all other channels. The same four pinned original transport files, exact released FULL, Atomic ID/bytes/digest, numeric identities, negative cases and immutable candidate/live distinction apply. Live mode remains unavailable until the exact normal channel merge and separate authorization. No release, apply, credential change or Production.
+
+
 APP08 v0.1.5 only: the exact #208 normal Merge Commit may bind the original
 tested Source/Tree to its reviewed Integrated Main Source/Tree. Only the
 three actual regular test-control file replacements are allowed, with exact
