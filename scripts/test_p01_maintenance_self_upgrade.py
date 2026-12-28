@@ -611,4 +611,67 @@ class App03LiveHttpScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"APP03_EXACT_LIVE_HTTP_PROFILE"):
                 proof.app03_live_request(bad)
 
+class ReviewedAdmissionRouting(unittest.TestCase):
+    def test_all_existing_modes_and_unknown_fail_closed(self):
+        build_modes = {"none", "legacy", "permanent", "legacy-bootstrap", "issued-channel"}
+        read_modes = {"app02-issued-channel", "app01-v520-channel", "app01-v521-channel",
+                      "app03-v2814-channel", "app03-v2814-live-http",
+                      "app08-v015-channel", "app08-v016-channel", "app08-v016-live",
+                      "app08-v017-channel", "app08-v017-live"}
+        self.assertEqual(set(proof.APP08_REMOTE_PROFILES),
+                         {mode for mode in read_modes if mode.startswith("app08-")})
+        for mode in build_modes:
+            self.assertIs(proof.reviewed_build_required(mode), True)
+        for mode in read_modes:
+            self.assertIs(proof.reviewed_build_required(mode), False)
+        for mode in (None, True, [], {}, "", "unknown", "app08-v018-channel", "legacy\nremote=none"):
+            with self.assertRaisesRegex(ValueError, "REQUEST_SCOPE"):
+                proof.reviewed_build_required(mode)
+
+    def test_output_is_control_derived_not_request_supplied(self):
+        from unittest import mock
+        for mode, required in (("issued-channel", "yes"), ("app08-v017-live", "no"),
+                               ("app03-v2814-live-http", "no"), ("legacy-bootstrap", "yes")):
+            with tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                output = root/"output"
+                with mock.patch.dict(proof.os.environ, {"GITHUB_OUTPUT": str(output)}):
+                    proof.write_reviewed_admission(root, {"remote":mode}, H,
+                                                   history_fpm=mode=="app03-v2814-live-http")
+                self.assertEqual(json.loads((root/"request.json").read_text()), {"remote":mode})
+                expected = ["source="+H, "remote="+mode, "build_required="+required]
+                if mode=="app03-v2814-live-http":
+                    expected.append("history_fpm=yes")
+                self.assertEqual(output.read_text().splitlines(), expected)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with mock.patch.dict(proof.os.environ, {"GITHUB_OUTPUT": str(root/"output")}):
+                for mode, source in (("unknown", H), ("legacy", "bad")):
+                    with self.assertRaises(ValueError):
+                        proof.write_reviewed_admission(root, {"remote":mode}, source)
+                self.assertFalse((root/"request.json").exists())
+                self.assertFalse((root/"output").exists())
+
+    def test_existing_workflow_uses_one_positive_build_decision(self):
+        flow=(PROOF.parents[1]/".github/workflows/p01-maintenance-release.yml").read_text()
+        self.assertEqual(flow.count("if: steps.admit.outputs.build_required == 'yes'"), 2)
+        self.assertIn("if: (steps.admit.outputs.remote == 'legacy-bootstrap' || steps.admit.outputs.remote == 'issued-channel')", flow)
+        self.assertIn("steps.prove.outcome == 'success'", flow)
+
+    def test_app08_receipt_binds_exact_product_and_channel(self):
+        from unittest import mock
+        for mode, (number, review) in proof.APP08_REMOTE_PROFILES.items():
+            request={"control":H,"gov":"b"*40,"owning":"c"*40,"candidate_pr":number,
+                     "remote":mode,"review":copy.deepcopy(review)}
+            with tempfile.TemporaryDirectory() as d:
+                root=Path(d)
+                (root/"request.json").write_text(json.dumps(request))
+                with mock.patch.object(proof, "stage", return_value=root):
+                    self.assertEqual(proof.reviewed_phase_identity(), review)
+                    request["review"]["channel_tree"]="0"*40
+                    (root/"request.json").write_text(json.dumps(request))
+                    with self.assertRaisesRegex(ValueError, "APP08_EXACT_READ_PROFILE"):
+                        proof.reviewed_phase_identity()
+
+
 if __name__=="__main__":unittest.main()

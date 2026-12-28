@@ -2542,6 +2542,30 @@ def app03_live_http(root,req):
          "APP03_LIVE_CONFIG_OR_CHANNEL_DRIFT")
     print("APP03_V2814_ORIGINAL_FPM_HTTP=PASS;LIVE_MAIN=YES;PRODUCT_APPLY=NOT_RUN;DATA_CONFIG_PRESERVED=YES",flush=True)
 
+def reviewed_build_required(remote):
+    """Classify only existing admitted modes; unknown modes never get a checkout."""
+    if isinstance(remote, str):
+        if remote in ("none", "legacy", "permanent", "legacy-bootstrap", "issued-channel"):
+            return True
+        if remote in APP08_REMOTE_PROFILES or remote in (
+                "app02-issued-channel", "app01-v520-channel", "app01-v521-channel",
+                "app03-v2814-channel", "app03-v2814-live-http"):
+            return False
+    raise ValueError("REQUEST_SCOPE")
+
+
+def write_reviewed_admission(root, request, source, *, history_fpm=False):
+    """Emit trusted routing only after the caller's exact request checks."""
+    build_required = reviewed_build_required(request["remote"])
+    need(isinstance(source, str) and re.fullmatch(HEX, source), "EXACT_CONTROL_REQUEST")
+    shared.write_private(root/"request.json", json.dumps(request).encode())
+    with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+        f.write("source="+source+"\nremote="+request["remote"]+"\n")
+        f.write("build_required="+("yes" if build_required else "no")+"\n")
+        if history_fpm:
+            f.write("history_fpm=yes\n")
+
+
 def admit():
     e=shared.load(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     need(e.get("repository",{}).get("id")==shared.RID and
@@ -2581,59 +2605,44 @@ def admit():
     jobs=shared.get(api,CONTROL,"/actions/runs/"+str(valid[0]["id"])+"/jobs?per_page=100")
     need(any(j.get("name")==pages.SECURITY_CHECK and j.get("conclusion")=="success" and j.get("steps")
              for j in jobs.get("jobs",[])), "MAIN_SECURITY_JOB")
-    need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0 and
-         request.get("remote") in ("none","legacy","permanent","legacy-bootstrap","issued-channel","app02-issued-channel","app01-v520-channel","app01-v521-channel","app08-v015-channel","app08-v016-channel","app08-v016-live","app08-v017-channel","app08-v017-live","app03-v2814-channel","app03-v2814-live-http"),"REQUEST_SCOPE")
+    need(type(request.get("candidate_pr")) is int and request["candidate_pr"]>0, "REQUEST_SCOPE")
+    reviewed_build_required(request.get("remote"))
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
     if request["remote"]=="app03-v2814-live-http":
         q=app03_live_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["integrated_source"]+"\nremote=app03-v2814-live-http\nhistory_fpm=yes\n")
+        write_reviewed_admission(root, request, q["integrated_source"], history_fpm=True)
         print("APP03_LIVE_REVIEWED_REQUEST=PASS")
         return
     if request["remote"]=="app03-v2814-channel":
         q=app03_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["integrated_source"]+"\nremote=app03-v2814-channel\n")
+        write_reviewed_admission(root, request, q["integrated_source"])
         print("APP03_REVIEWED_REQUEST=PASS")
         return
     if request["remote"] in APP08_REMOTE_PROFILES:
         q=app08_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["integrated_source"]+"\nremote="+request["remote"]+"\n")
+        write_reviewed_admission(root, request, q["integrated_source"])
         print("APP08_REVIEWED_REQUEST=PASS")
         return
     if request["remote"]=="app01-v521-channel":
         q=v521_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["integrated_source"]+"\nremote=app01-v521-channel\n")
+        write_reviewed_admission(root, request, q["integrated_source"])
         print("P01_V521_REVIEWED_REQUEST=PASS")
         return
     if request["remote"]=="app01-v520-channel":
         q=v520_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["integrated_source"]+"\nremote=app01-v520-channel\n")
-            if q==V520_HISTORY_FPM:f.write("history_fpm=yes\n")
+        write_reviewed_admission(root, request, q["integrated_source"], history_fpm=q==V520_HISTORY_FPM)
         print("P01_V520_REVIEWED_REQUEST=PASS")
         return
     if request["remote"]=="app02-issued-channel":
         q=app02_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["source"]+"\nremote=app02-issued-channel\n")
+        write_reviewed_admission(root, request, q["source"])
         print("APP02_REVIEWED_REQUEST=PASS")
         return
     if request["remote"]=="issued-channel":
         q=issued_request(request)
-        shared.write_private(root/"request.json",json.dumps(request).encode())
-        with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-            f.write("source="+q["target_sha"]+"\nremote=issued-channel\n")
+        write_reviewed_admission(root, request, q["target_sha"])
         print("P01_REVIEWED_REQUEST=PASS")
         return
     q=build.reviewed_inputs(root/"review.json")
@@ -2648,10 +2657,7 @@ def admit():
         write_recipient(request.get("recipient_der"),root)
     else:
         need("recipient_der" not in request and "review_comment" not in request,"INSPECT_ONLY_NO_HANDOFF")
-    shared.write_private(root/"request.json",json.dumps(request).encode())
-    with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-        f.write("source="+q["target_sha"]+"\nremote="+request["remote"]+"\n")
-        if build.is_v521_review(q):f.write("history_fpm=yes\n")
+    write_reviewed_admission(root, request, q["target_sha"], history_fpm=build.is_v521_review(q))
     print("P01_REVIEWED_REQUEST=PASS")
 
 
@@ -3110,6 +3116,9 @@ def reviewed_phase_identity():
     if not path.is_file():return {}
     req=shared.load(shared.local_file(path.parent,path.name))
     q=req["review"]
+    if req["remote"] in APP08_REMOTE_PROFILES:
+        q = app08_request(req)
+        return {k:q[k] for k in ("source","tree","integrated_source","integrated_tree","channel_source","channel_tree")}
     if req["remote"] in ("app03-v2814-channel","app03-v2814-live-http"):
         return {k:q[k] for k in ("source","tree","integrated_source","integrated_tree","channel_source","channel_tree")}
     if req["remote"]=="app01-v521-channel":
