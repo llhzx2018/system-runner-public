@@ -14,6 +14,7 @@ import sys
 
 from scripts import shared_private_publisher as shared
 from scripts.issued_channel_evidence import release_assets
+from scripts import private_joint_release as joint_release
 from scripts import pages_runtime as pages
 from scripts.shared_test_result import emit_phase_receipt
 
@@ -1932,16 +1933,9 @@ def app08_regular_release(api, repo, m):
 
 
 JOINT_PREFIX = "VF-APP08-JOINT-GO-V1 "
-JOINT_SCOPES = ["FORMAL_RELEASE_GO", "CHANNEL_ACTIVATION_GO_CONDITIONAL"]
-JOINT_PUBLISHER_STEPS = (
-    "Bind fresh exact Owner request and reviewed protected main",
-    "Read-only verify approved Private originals and owning identity",
-    "Recheck live GOV and owning identity before issuance",
-    "Recheck live Owner GO and trusted main immediately before write",
-    "Existing isolated Publisher for exact approved original bytes",
-    "Independently re-download all official remote assets read-only",
-    "Always clean exact run-owned private staging",
-)
+JOINT_SCOPES = joint_release.SCOPES
+JOINT_PUBLISHER_STEPS = joint_release.PUBLISH_STEPS
+joint_manifest_plan = joint_release.manifest_plan
 
 
 def joint_time(value):
@@ -1958,13 +1952,6 @@ def joint_owner_comment(row, identifier, repo, pr):
     return joint_time(row.get("created_at"))
 
 
-def joint_manifest_plan(m):
-    """Only server-assigned values are excluded from the preapproved plan."""
-    return shared.sha(json.dumps({k:v for k,v in m.items() if k not in
-                      ("release_id","asset_id","released_at")},sort_keys=True,separators=(",",":"),
-                      ensure_ascii=False).encode("utf-8"))
-
-
 def app08_joint_gate(api, req, old_blob, m, *, now=None):
     """Conditional channel scope only; never a release, merge or production writer.
 
@@ -1979,17 +1966,9 @@ def app08_joint_gate(api, req, old_blob, m, *, now=None):
     created=joint_owner_comment(owner,j["owner_comment"],repo,req["candidate_pr"])
     need(owner["body"].startswith(JOINT_PREFIX) and len(owner["body"])<=4096,"APP08_JOINT_OWNER")
     approval=shared.load(owner["body"][len(JOINT_PREFIX):])
-    need(isinstance(approval,dict) and set(approval)=={"scopes","project","version",
-         "publisher_request_sha256","predecessor_blob","manifest_plan_sha256","expires_at"}
-         and approval["scopes"]==JOINT_SCOPES and approval["project"]=="APP08"
-         and approval["version"]==m["target_version"]
-         and approval["predecessor_blob"]==old_blob
-         and approval["manifest_plan_sha256"]==joint_manifest_plan(m)
-         and shared.match(shared.DIGEST,approval["publisher_request_sha256"]), "APP08_JOINT_SCOPE")
-    expires=joint_time(approval["expires_at"])
     now=dt.datetime.now(dt.timezone.utc) if now is None else now
-    need(created<=now<expires and dt.timedelta(0)<expires-created<=dt.timedelta(hours=24),
-         "APP08_JOINT_EXPIRED")
+    expires=joint_release.conditional_scope(approval, "APP08", old_blob, m, created, now,
+                                            prefix="APP08_JOINT")
     comment=shared.get(api,CONTROL,"/issues/comments/"+str(j["publisher_comment"]))
     # Anchor is the existing merged Publisher PR #5008, never a new issue.
     issued_at=joint_owner_comment(comment,j["publisher_comment"],CONTROL,5008)
@@ -2047,13 +2026,9 @@ def app08_joint_gate(api, req, old_blob, m, *, now=None):
     # whatever same-tag release currently happens to be visible.
     log=shared.get(api,CONTROL,"/actions/jobs/"+str(j["publisher_job"])+"/logs",binary=True)
     lines=shared.app06_job_lines(log)
-    expected={"SHARED_PUBLISHER_REMOTE_ASSET=PASS;RELEASE="+str(release["id"])+
-              ";ASSET="+str(assets[name]["id"])+";BYTES="+str(a["bytes"])+";SHA256="+a["sha256"]
-              for name,a in specs.items()}
-    observed=[line for line in lines if line.startswith("SHARED_PUBLISHER_REMOTE_ASSET=")]
-    need(len(observed)==len(expected)==len(specs) and set(observed)==expected
-         and lines.count("SHARED_PUBLISHER_FORMAL_RELEASE=PASS;ASSETS="+str(len(specs)))==1
-         and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS")==1,"APP08_JOINT_PUBLISHER_RECEIPT")
+    joint_release.verify_public_bytes(lines, specs, release["id"],
+                                      {name:row["id"] for name,row in assets.items()},
+                                      "APP08_JOINT_PUBLISHER_RECEIPT")
     atomic=specs[m["asset_name"]]
     need(atomic["bytes"]==m["asset_bytes"] and atomic["sha256"]==m["asset_sha256"]
          and assets[m["asset_name"]]["id"]==m["asset_id"],"APP08_JOINT_ORIGINAL")

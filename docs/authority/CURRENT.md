@@ -508,3 +508,41 @@ GOV/control/product identities and SYS02 owning channel admission.
 Any absent proof, timestamp ambiguity or drift requires the independent
 explicit CHANNEL_ACTIVATION_GO route; do not retry a denied write.
 Ordinary live channel readback and Owner manual Production upgrade remain.
+
+### Shared conditional scope for registered software
+
+Use the existing joint decision once. Prefer the existing combined client
+proof when it applies. For other ordinary releases, the read-only Publisher
+can check the conditional decision separately from the actual client test.
+Software membership and channel location come from issued_channel_evidence.
+Do not add per-version lists, workflows, or extra public control requests.
+The issued client, compatibility, rollback, and normal merge gates remain
+mandatory. No real decision, publication, or activation is made here.
+
+* Use the exact private GO and cancellation formats above on the ordinary
+  product merge PR before issuance. Use one fresh opaque 32-lowercase-hex
+  correlation, also used by the original private issue ticket when applicable.
+  The approved request digest covers the full canonical resolved issue JSON.
+  Use private_joint_release.canonical and manifest_plan(manifest, project).
+  Exclude only release_id, asset_id and released_at plus the server-assigned
+  full_asset_id of the dual package or release_asset_id of the local alias.
+  All other fields including bytes and digests remain bound. Verify assigned
+  values against the issued assets. Do not move private requests into public
+  comments. Existing Publisher issue permissions and gates apply unchanged.
+* After successful normal issue and independent readback, on the same private
+  PR use the existing locator prefix VF-S03-JOINT-CHANNEL-V1 followed by a
+  space, the correlation, newline, then a JSON object with publisher_comment,
+  publisher_run, publisher_job, channel_pr (positive integers) and
+  channel_source (exact single-file draft head). This is evidence, no new GO.
+* On the existing Publisher anchor use the ordinary opaque ticket format with
+  action `joint-scope`, project, private_ticket and control only. It runs the
+  existing joint-channel read step. Require the exact corresponding successful
+  run, job, cleanup and marker
+  `SHARED_PUBLISHER_CONDITIONAL_SCOPE=PASS;CLIENT=NOT_PROVEN;ACTIVATION=NOT_GRANTED;WRITES=0`.
+  Only the same or identical-tree ordinary product merge and next adjacent
+  patch are eligible. Additional origins must already be supported by the
+  predecessor and individually proven. Never use for historical recovery,
+  resume, migration, scope changes, or as a substitute for required native
+  proof. Missing or stale evidence stops the affected operation. Follow the
+  owning channel's independent premerge checks, live readback and manual
+  Production boundary.
