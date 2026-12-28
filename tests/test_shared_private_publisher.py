@@ -1840,6 +1840,8 @@ class Fake:
             return copy.deepcopy(self.rel)
         if part=="/releases/"+str(self.release_id) and method=="PATCH":
             self.rel["draft"]=False
+            if "body" in data:
+                self.rel["body"]=data["body"]
             return copy.deepcopy(self.rel)
         if part=="/releases/"+str(self.release_id) or part.startswith("/releases/tags/"):
             return copy.deepcopy(self.rel)
@@ -4645,3 +4647,218 @@ class App08OriginalRecoveryTests(unittest.TestCase):
         with patch.dict(merge,parents=[dict(sha=r["source"])]),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)
         with patch.dict(original,merged=False),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)
         with patch.dict(pr,changed_files=1),self.assertRaises(ValueError):p.main_identity(Reader(),repo,q)
+
+
+class PrivateJointReleaseTests(unittest.TestCase):
+    def q(self,project):
+        v={"APP102":"1.21.1123","APP103":"1.25.108"}[project]
+        q=req(project,v)
+        q.update(integrated_source="2"*40,integrated_tree=q["tree"],
+                 proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,
+                              step=p.APP102_PRODUCT_STEP if project=="APP102" else p.APP103_PRODUCT_STEP),
+                         dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP),
+                         dict(repo="SYS03",run=13,job=14,head=q["control"],attempt=1,step=p.PUBLISHER_VERIFY_STEP)])
+        return q
+
+    def mark(self,q):
+        return dict(run="20",comment=21,request=dict(action="issue",project=q["project"],
+                    control=q["control"],private_ticket="9"*32),
+                    private=dict(request=q,comment=22,created="2026-01-01T00:02:00Z"))
+
+    def test_private_receipt_is_written_only_at_existing_publish_and_verified(self):
+        from scripts import private_joint_release as j
+        for project in j.PROFILES:
+            q=self.q(project);mark=self.mark(q)
+            self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+            self.assertTrue(j.supported(q))
+            b=j.binding_from_mark(q,mark)
+            self.assertIsNone(j.binding_from_mark(q,dict(mark,request=q)))
+            self.assertFalse(j.supported(dict(q,action="resume")))
+            self.assertFalse(j.supported(dict(q,reviewed_control={})))
+            self.assertFalse(j.supported(dict(q,integrated_tree="9"*40)))
+            with self.assertRaises(ValueError):
+                j.binding_from_mark(q,dict(mark,private=dict(request=q,comment=False)))
+            with tempfile.TemporaryDirectory() as td,patch.object(p,"main_identity"),patch.object(p,"sole_draft"):
+                root=Path(td);PublishTests().setup_stage(root,q);api=Fake(q)
+                p.publish(api,q,root,joint_binding=b)
+                issued=json.loads((root/"issued.json").read_text())
+                self.assertEqual(j.parse_receipt(api.rel["body"]),dict(binding=b,**issued))
+                self.assertEqual(api.mutations[-1],("PATCH","/releases/42"))
+                n=len(api.mutations)
+                p.readback(api,q,root,joint_binding=b)
+                self.assertEqual(len(api.mutations),n)
+                api.rel["body"]+="\nchanged"
+                with self.assertRaisesRegex(ValueError,"PRIVATE_JOINT_RECEIPT"):
+                    p.readback(api,q,root,joint_binding=b)
+                self.assertEqual(len(api.mutations),n)
+
+    def fixture(self,project):
+        from scripts import private_joint_release as j
+        from scripts import issued_channel_evidence as e
+        q=self.q(project);mark=self.mark(q);b=j.binding_from_mark(q,mark)
+        repo,rid,protocol,_=p.profile(project);ch,cid=p.profile("SYS02")[:2]
+        rr=dict(id=rid,full_name=repo,private=True,default_branch="main")
+        cc=dict(id=cid,full_name=ch,private=True,default_branch="main")
+        owner=dict(id=p.OID,login=p.OWNER)
+        def time(minute):return "2026-01-01T00:%02d:00Z"%minute
+        def comment(n,r,pr,body,minute):
+            return dict(id=n,user=owner,author_association="OWNER",body=body,created_at=time(minute),
+                        updated_at=time(minute),issue_url="https://api.github.com/repos/"+r+"/issues/"+str(pr))
+        path,package,wp=e.ROUTES[project];v=q["version"];prior=v.rsplit(".",1)[0]+"."+str(int(v.rsplit(".",1)[1])-1)
+        specs=p.assets(q);ids={name:100+i for i,name in enumerate(sorted(specs))}
+        target=package.format(v=v)
+        m=dict(schema_version="wp-component-1.0",project_id="S01",component_id=protocol,
+               enabled=True,identity_mode="permanent-v1",repository=repo,repository_id=rid,
+               channel_repository_id=cid,backup_required=True,rollback_supported=True,
+               target_version=v,from_versions=[prior],schema_from="same",schema_to="same",
+               release_tag="v"+v,release_id=42,asset_name=target,asset_id=ids[target],
+               asset_bytes=specs[target]["bytes"],asset_sha256=specs[target]["sha256"],
+               release_product_commit=q["source"],release_product_tree=q["tree"],released_at=time(10),
+               component_type=wp[0],package_slug=wp[1],runtime_contract="VF_WP_COMPONENT_RUNTIME_AUTHORITY_V1",
+               runtime_files=1,runtime_fingerprint="d"*64)
+        release=dict(id=42,tag_name="v"+v,target_commitish=q["source"],draft=False,prerelease=False,
+                     author=owner,name=project+" v"+v,body=j.receipt_notes(q,b,42,ids),
+                     created_at=time(6),published_at=time(10),updated_at=time(10),
+                     assets=[dict(id=ids[n],name=n,size=a["bytes"],digest="sha256:"+a["sha256"],
+                                  state="uploaded",created_at=time(7),updated_at=time(8)) for n,a in specs.items()])
+        oldraw=json.dumps(dict(target_version=prior));raw=json.dumps(m);oldblob=p.blob(oldraw.encode());blob=p.blob(raw.encode())
+        base,head,bt,ht="3"*40,"4"*40,"5"*40,"6"*40
+        facts=dict(channel_pr=30,channel_base=base,channel_source=head,channel_tree=ht,manifest_blob=blob,
+                   predecessor_blob=oldblob,product_source=q["source"],product_tree=q["tree"],version=v,
+                   release_id=42,asset_id=ids[target],bytes=m["asset_bytes"],sha256=m["asset_sha256"])
+        approval=dict(scopes=list(j.SCOPES),project=project,version=v,publisher_request_sha256=p.sha(j.canonical(q)),
+                      predecessor_blob=oldblob,manifest_plan_sha256=j.manifest_plan(m),expires_at="2026-01-01T12:00:00Z")
+        ticket=dict(mark["request"],action="joint-channel")
+        go=comment(23,repo,41,j.GO+b["ticket"]+"\n"+json.dumps(approval),1)
+        private=comment(22,repo,41,"VF-S03-PRIVATE-V1 "+b["ticket"]+"\n"+p.PREFIX+json.dumps(q),2)
+        pub=comment(21,p.REPO,5008,p.PREFIX+json.dumps(mark["request"]),3)
+        refs=dict(channel_pr=30,client_run=31,client_job=32,client_comment=33)
+        client=comment(33,repo,41,"VFTEST-NATIVE-HEAVY-V1 SOURCE="+q["source"]+" TREE="+q["tree"]+
+                       " TEST="+project.lower()+"-issued-channel",16)
+        evidence=comment(34,repo,41,j.INPUT+b["ticket"]+"\n"+json.dumps(refs),25)
+        event=comment(35,p.REPO,5008,p.PREFIX+json.dumps(ticket),26)
+        def run(n,rid,head,workflow,minute,title="native"):
+            return dict(id=n,repository=dict(id=rid),head_sha=head,head_branch="main",
+                        path=".github/workflows/"+workflow,event="issue_comment",run_attempt=1,status="completed",
+                        conclusion="success",actor=owner,triggering_actor=owner,display_title=title,created_at=time(minute))
+        def job(n,run_id,name,steps,start,done):
+            return dict(id=n,run_id=run_id,name=name,status="completed",conclusion="success",
+                        started_at=time(start),completed_at=time(done),
+                        steps=[dict(name=s,conclusion="success",number=i,started_at=time(a),completed_at=time(z))
+                               for i,(s,a,z) in enumerate(steps,1)])
+        pubjob=job(24,20,"publish",[(s,*times) for s,times in zip(j.PUBLISH_STEPS,
+                   [(4,4),(4,5),(5,5),(5,5),(6,11),(11,13),(13,14)])],4,14)
+        _,workflow,bind,test=j.PROFILES[project]
+        nativejob=job(32,31,"native",[(s,18+i,19+i) for i,s in enumerate(
+            ("Admit exact same-repository Owner request","Verify exact issued predecessor original",bind,test,
+             "Always clean this admitted checkout"))],18,24)
+        def log(lines):return "".join(time(13)+" "+x+"\n" for x in lines).encode()
+        publog=log(["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase for phase in
+                    ("admit","verify","authority-recheck","recheck","issue","readback")]+
+                   ["SHARED_PUBLISHER_PRIVATE_JOINT_RECEIPT=PASS","SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"])
+        clientlog=log([project+"_ISSUED_CHANNEL_CONSUMPTION=PASS;"+json.dumps(facts),
+                       project+"_ISSUED_INPUTS=PASS",project+"_NATIVE_CLEANUP=PASS"])
+        def commit(s,t,parents=()):return dict(sha=s,tree=dict(sha=t),parents=[dict(sha=x) for x in parents])
+        rows={
+            (repo,""):rr,(ch,""):cc,(repo,"/git/ref/heads/main"):dict(object=dict(sha=q["integrated_source"])),
+            (p.REPO,"/git/ref/heads/main"):dict(object=dict(sha=q["control"])),
+            (ch,"/git/ref/heads/main"):dict(object=dict(sha=base)),
+            (repo,"/issues/41/comments?per_page=100"):[go,private,client,evidence],
+            (repo,"/issues/comments/23"):go,(repo,"/issues/comments/22"):private,
+            (repo,"/issues/comments/33"):client,(repo,"/issues/comments/34"):evidence,
+            (p.REPO,"/issues/comments/21"):pub,(p.REPO,"/issues/comments/35"):event,
+            (repo,"/releases/tags/v"+v):release,
+            (repo,"/git/ref/tags/v"+v):dict(ref="refs/tags/v"+v,object=dict(type="commit",sha=q["source"])),
+            (repo,"/git/commits/"+q["source"]):commit(q["source"],q["tree"]),
+            (ch,"/pulls/30"):dict(number=30,state="open",draft=True,user=owner,
+                 base=dict(ref="main",sha=base,repo=cc),head=dict(sha=head,repo=cc)),
+            (ch,"/git/commits/"+base):commit(base,bt),(ch,"/git/commits/"+head):commit(head,ht,[base]),
+            (p.REPO,"/actions/runs/20"):run(20,p.RID,q["control"],p.WORKFLOW,4,"VF Shared Publisher comment-21"),
+            (p.REPO,"/actions/runs/20/attempts/1/jobs?per_page=100"):dict(total_count=1,jobs=[pubjob]),
+            (p.REPO,"/actions/jobs/24/logs"):publog,
+            (repo,"/actions/runs/31"):run(31,rid,q["integrated_source"],workflow,17),
+            (repo,"/actions/runs/31/attempts/1/jobs?per_page=100"):dict(total_count=1,jobs=[nativejob]),
+            (repo,"/actions/jobs/32/logs"):clientlog,
+        }
+        legacy=("blob","100644","7"*40,20)
+        inventories={bt:{path:("blob","100644",oldblob,len(oldraw)),path.replace("-PERMANENT",""):legacy},
+                     ht:{path:("blob","100644",blob,len(raw)),path.replace("-PERMANENT",""):legacy}}
+        return dict(q=q,ticket=ticket,event=event,repo=repo,ch=ch,rows=rows,release=release,go=go,
+                    evidence=evidence,approval=approval,manifest=m,oldraw=oldraw,raw=raw,bt=bt,ht=ht,
+                    path=path,inventories=inventories,pubjob=pubjob,nativejob=nativejob,mark=mark)
+
+    def invoke(self,f):
+        from scripts import private_joint_release as j
+        def get(api,repo,path="",**kw):
+            self.assertNotIn("method",kw)
+            return copy.deepcopy(f["rows"][(repo,path)])
+        def text_at(api,repo,tree,path):
+            self.assertEqual((repo,path),(f["ch"],f["path"]))
+            raw=f["oldraw"] if tree==f["bt"] else f["raw"]
+            return raw,p.blob(raw.encode())
+        with patch.object(p,"get",side_effect=get),patch.object(p,"reviewed_control_pr_number",return_value=41), \
+             patch.object(p,"private_request",return_value=f["mark"]["private"]), \
+             patch.object(p,"gov_registry",return_value={}),patch.object(p,"registry_scope"),patch.object(p,"gov_owning"), \
+             patch.object(p,"tree_inventory",side_effect=lambda api,repo,tree:f["inventories"][tree]), \
+             patch.object(p,"text_at",side_effect=text_at):
+            return j.gate(None,f["ticket"],f["event"],now=j.stamp("2026-01-01T00:30:00Z"))
+
+    def test_two_private_profiles_joint_end_to_end_and_fail_closed(self):
+        from scripts import private_joint_release as j
+        for project in j.PROFILES:
+            self.assertIs(self.invoke(self.fixture(project)),True)
+            for mutation in ("edited_go","expired","single_scope","cancel","no_receipt","replaced_release",
+                             "late_asset","publisher_failed","missing_readback","missing_cleanup",
+                             "client_failed","wrong_client_receipt","channel_not_draft","unrelated_diff","main_drift"):
+                f=self.fixture(project);r=f["rows"];repo=f["repo"]
+                if mutation=="edited_go": f["go"]["updated_at"]="2026-01-01T00:02:00Z"
+                elif mutation in ("expired","single_scope"):
+                    a=f["approval"]
+                    if mutation=="expired":a["expires_at"]="2026-01-01T00:20:00Z"
+                    else:a["scopes"]=["FORMAL_RELEASE_GO"]
+                    f["go"]["body"]=j.GO+f["ticket"]["private_ticket"]+"\n"+json.dumps(a)
+                elif mutation=="cancel":r[(repo,"/issues/41/comments?per_page=100")].append(
+                    dict(user=dict(id=p.OID,login=p.OWNER),body=j.CANCEL+f["ticket"]["private_ticket"]))
+                elif mutation=="no_receipt":f["release"]["body"]=p.release_notes(f["q"])
+                elif mutation=="replaced_release":f["release"]["updated_at"]="2026-01-01T00:29:00Z"
+                elif mutation=="late_asset":f["release"]["assets"][0]["created_at"]="2026-01-01T00:28:00Z"
+                elif mutation=="publisher_failed":r[(p.REPO,"/actions/runs/20")]["conclusion"]="failure"
+                elif mutation=="missing_readback":f["pubjob"]["steps"][5]["conclusion"]="skipped"
+                elif mutation=="missing_cleanup":r[(p.REPO,"/actions/jobs/24/logs")]=r[(p.REPO,"/actions/jobs/24/logs")].replace(b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS",b"missing")
+                elif mutation=="client_failed":f["nativejob"]["conclusion"]="failure"
+                elif mutation=="wrong_client_receipt":r[(repo,"/actions/jobs/32/logs")]=r[(repo,"/actions/jobs/32/logs")].replace(b'"channel_pr": 30',b'"channel_pr": 999')
+                elif mutation=="channel_not_draft":r[(f["ch"],"/pulls/30")]["draft"]=False
+                elif mutation=="unrelated_diff":f["inventories"][f["ht"]]["projects/unrelated.json"]=("blob","100644","9"*40,1)
+                elif mutation=="main_drift":r[(f["ch"],"/git/ref/heads/main")]["object"]["sha"]="9"*40
+                with self.subTest(project=project,mutation=mutation),self.assertRaises(ValueError):
+                    self.invoke(f)
+
+    def test_private_dispatch_is_status_only_and_writer_ineligible(self):
+        import contextlib
+        import yaml
+        from scripts import private_joint_release as j
+        ticket=dict(action="joint-channel",project="APP102",control=H,private_ticket="9"*32)
+        self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
+        for change in (dict(project="APP101"),dict(project="APP08"),dict(project="DEV01"),
+                       dict(private_ticket="x"),dict(channel_pr=1),dict(action="resume")):
+            with self.assertRaises(ValueError):p.public_input(p.PREFIX+json.dumps(dict(ticket,**change)))
+        workflow=Path(__file__).resolve().parents[1]/".github/workflows/shared-private-publisher.yml"
+        steps=yaml.safe_load(workflow.read_text())["jobs"]["publish"]["steps"]
+        step=next(x for x in steps if x.get("run")=="python3 -B -m scripts.shared_private_publisher joint-channel")
+        self.assertEqual(step["if"],"steps.admission.outputs.mode == 'joint-channel'")
+        self.assertEqual(step["env"],{"GH_TOKEN":"${{ secrets.VF_PRIVATE_READ_TOKEN }}"})
+        for x in steps:
+            if "VF_RELEASE_WRITE_TOKEN" in str(x.get("env",{})):self.assertNotIn("joint-channel",x.get("if",""))
+        stream=io.StringIO()
+        def private_result(*args):
+            print("PRIVATE_ASSET_ID_AND_DIGEST")
+            return True
+        with tempfile.TemporaryDirectory() as td,patch.dict(p.os.environ,{
+                "GITHUB_EVENT_PATH":str(Path(td)/"event.json"),"RUNNER_TEMP":td,"GITHUB_RUN_ID":"90",
+                "GITHUB_OUTPUT":str(Path(td)/"output")}),patch.object(p.Path,"read_bytes",return_value=b"{}"), \
+                patch.object(p,"context",return_value=(ticket,dict(id=1),5008)), \
+                patch.object(p,"execute_phase",side_effect=private_result),patch.object(p.os,"umask"), \
+                contextlib.redirect_stdout(stream):
+            p.cli("joint-channel")
+        self.assertEqual(stream.getvalue().splitlines(),["SHARED_PUBLISHER_PRIVATE_JOINT_CHANNEL=PASS;WRITES=0",
+                         "SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=joint-channel"])

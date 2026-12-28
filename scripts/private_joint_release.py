@@ -38,6 +38,7 @@ def canonical(v):
 def supported(q):
     return (q.get("project") in PROFILES and q.get("action")=="issue"
             and p.wordpress_regular(q) and q["integrated_tree"]==q["tree"]
+            and version_tuple(q["version"])[:2]==PROFILES[q["project"]][0][:2]
             and version_tuple(q["version"])>PROFILES[q["project"]][0]
             and set(q)=={"action","project","version","source","tree","integrated_source",
                          "integrated_tree","hold","hold_tree","gov","owning","control","assets","proofs"})
@@ -274,5 +275,9 @@ def gate(api,ticket,event,*,now=None):
     p.need(snapshot(final)==snapshot(rel)
            and channel_candidate(api,q,refs["channel_pr"],final,receipt)==(old,m,facts),"PRIVATE_JOINT_DRIFT")
     p.gov_registry(api,q["gov"]);p.main_is(api,repo,main);p.main_is(api,p.REPO,ticket["control"])
+    live=p.get(api,p.REPO,"/issues/comments/"+str(event["id"]))
+    owner_comment(live,p.REPO,5008,event["id"])
+    p.need(all(live.get(k)==event.get(k) for k in ("id","body","created_at","updated_at","issue_url")),
+           "PRIVATE_JOINT_DRIFT")
     p.need((dt.datetime.now(dt.timezone.utc) if live_clock else now)<expires,"PRIVATE_JOINT_EXPIRED")
     return True
