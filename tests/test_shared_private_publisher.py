@@ -4704,14 +4704,81 @@ class App08OriginalRecoveryTests(unittest.TestCase):
 
 class PrivateJointReleaseTests(unittest.TestCase):
     def q(self,project):
-        v={"APP102":"1.21.1123","APP103":"1.25.108"}[project]
+        v={"APP101":"1.35.240","APP102":"1.21.1123","APP103":"1.25.108"}[project]
         q=req(project,v)
         q.update(integrated_source="2"*40,integrated_tree=q["tree"],
                  proofs=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,
                               step=p.APP102_PRODUCT_STEP if project=="APP102" else p.APP103_PRODUCT_STEP),
                          dict(repo="OWNING",run=10,job=12,head="8"*40,attempt=1,step=p.APP102_RETAIN_STEP),
                          dict(repo="SYS03",run=13,job=14,head=q["control"],attempt=1,step=p.PUBLISHER_VERIFY_STEP)])
+        if project=="APP101":
+            q["proofs"][0]["step"]=p.APP101_PRODUCT_STEP
+            q["proofs"][1]["step"]=p.APP101_RETAIN_STEP
+            for a in q["assets"]:
+                a["path"]="release-inputs/v"+v+"/"+a["path"].split("/")[-1]
         return q
+
+    def test_ordinary_theme_private_only_and_predecessor(self):
+        from scripts import private_joint_release as j
+        q=self.q("APP101")
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        self.assertEqual(j.proof_route(q,private=True),"joint-channel")
+        with self.assertRaises(ValueError): parse(q)
+        for change in (dict(action="resume"), dict(version=p.APP101_RELEASE["version"]),
+                       dict(integrated_tree="9"*40),dict(integrated_source=q["source"]),
+                       dict(proofs=q["proofs"][:-1]),dict(proofs=q["proofs"][1:])):
+            with self.assertRaises(ValueError):p.validate(p.PREFIX+json.dumps(dict(q,**change)),private=True)
+        name=next(n for n in p.assets(q) if n.endswith(".zip"))
+        a=p.assets(q)[name]
+        receipt=dict(version=q["version"],source=q["source"],tree=q["tree"],issued=False,
+                     provider_mode="SYNTHETIC_UNISSUED_TARGET",native_acceptance_run=10,
+                     asset_name=name,asset_bytes=a["bytes"],asset_sha256=a["sha256"],
+                     predecessor=dict(version="1.35.239",asset_id=20,release_id=30,bytes=12,sha256="a"*64))
+        sums=(a["sha256"]+"  "+name+"\n").encode()
+        p.app101_originals(q,receipt,sums)
+        for change in (dict(native_acceptance_run=9),dict(source="0"*40),dict(asset_sha256="f"*64),
+                       dict(predecessor=dict(receipt["predecessor"],version=q["version"]))):
+            with self.assertRaises(ValueError):p.app101_originals(q,dict(receipt,**change),sums)
+
+    def test_theme_version_only_inventory(self):
+        q=self.q("APP101"); parent=p.wordpress_owning_parent(q)
+        source=dict(parents=[dict(sha=parent)])
+        before={name:("blob","100644","2"*40,9) for name in
+                ("VERSION","CHANGELOG.md","src/style.css","src/inc/runtime-constants.php")}
+        after={name:("blob","100644","3"*40,9) for name in before}
+        with patch.object(p,"get",return_value=dict(sha=parent,tree=dict(sha="4"*40))), \
+             patch.object(p,"tree_inventory",return_value=before), \
+             patch.object(p,"text_at",side_effect=[("1.35.239",""),(q["version"],"")]):
+            p.theme_patch_identity(None,"repo",q,source,parent,after)
+            for bad in (dict(after,extra=before["VERSION"]),dict(after,VERSION=("blob","100755","3"*40,9)),before):
+                with self.assertRaises(ValueError):p.theme_patch_identity(None,"repo",q,source,parent,bad)
+
+    def test_theme_proof_logs_bind_native_and_hold(self):
+        q=self.q("APP101");q["proofs"]=q["proofs"][:2];q["action"]="verify"
+        repo,rid=p.profile("APP101")[:2];owner=dict(id=p.OID,login=p.OWNER)
+        r=dict(id=10,repository=dict(id=rid),head_sha="8"*40,run_attempt=1,status="completed",
+               conclusion="success",event="issue_comment",head_branch="main",actor=owner,triggering_actor=owner,
+               path=p.APP101_RELEASE_FLOW)
+        def job(n,name,steps):
+            return dict(id=n,run_id=10,name=name,runner_name="VF-S01-C01-HyperV",conclusion="success",
+                        steps=[dict(name=x,conclusion="success") for x in steps])
+        jobs=[job(11,"native",["Admit exact same-repository Owner request",
+              "Verify exact issued APP101 predecessor original",p.APP101_PRODUCT_STEP,"Always clean this admitted checkout"]),
+              job(12,"retain-version-package",[p.APP101_RETAIN_STEP])]
+        a=next(v for k,v in p.assets(q).items() if k.endswith(".zip"))
+        stamp="2026-01-01T00:10:00Z "
+        logs={"/actions/jobs/11/logs":(stamp+"APP101_VERSION_UPGRADE=PASS;SOURCE="+q["source"]+";TREE="+q["tree"]
+              +";BYTES="+str(a["bytes"])+";SHA256="+a["sha256"]+";ISSUED=NO;PRODUCTION=NO").encode(),
+              "/actions/jobs/12/logs":(stamp+"APP101_VERSION_HOLD=PASS;RUN=10;JOB=11;HOLD="+q["hold"]+
+              ";TREE="+q["hold_tree"]+";FILES=3;ISSUED=NO").encode()}
+        def get(api,repo,path,binary=False):
+            if binary:return logs[path]
+            if path=="/actions/runs/10":return r
+            return dict(total_count=2,jobs=jobs)
+        with patch.object(p,"get",side_effect=get):
+            p.proof_refs(None,q,repo)
+            for k in logs:
+                with patch.dict(logs,{k:logs[k]+b"drift"}),self.assertRaises(ValueError):p.proof_refs(None,q,repo)
 
     def mark(self,q):
         return dict(run="20",comment=21,request=dict(action="issue",project=q["project"],
@@ -4803,7 +4870,8 @@ class PrivateJointReleaseTests(unittest.TestCase):
                    [(4,4),(4,5),(5,5),(5,5),(6,11),(11,13),(13,14)])],4,14)
         _,workflow,bind,test=j.PROFILES[project]
         nativejob=job(32,31,"native",[(s,18+i,19+i) for i,s in enumerate(
-            ("Admit exact same-repository Owner request","Verify exact issued predecessor original",bind,test,
+            ("Admit exact same-repository Owner request",
+             "Verify exact issued APP101 predecessor original" if project=="APP101" else "Verify exact issued predecessor original",bind,test,
              "Always clean this admitted checkout"))],18,24)
         def log(lines):return "".join(time(13)+" "+x+"\n" for x in lines).encode()
         publog=log(["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase for phase in
@@ -4856,7 +4924,7 @@ class PrivateJointReleaseTests(unittest.TestCase):
              patch.object(p,"text_at",side_effect=text_at):
             return j.gate(None,f["ticket"],f["event"],now=j.stamp("2026-01-01T00:30:00Z"))
 
-    def test_two_private_profiles_joint_end_to_end_and_fail_closed(self):
+    def test_private_profiles_joint_end_to_end_and_fail_closed(self):
         from scripts import private_joint_release as j
         for project in j.PROFILES:
             self.assertIs(self.invoke(self.fixture(project)),True)
@@ -4892,7 +4960,10 @@ class PrivateJointReleaseTests(unittest.TestCase):
         from scripts import private_joint_release as j
         ticket=dict(action="joint-channel",project="APP102",control=H,private_ticket="9"*32)
         self.assertEqual(p.public_input(p.PREFIX+json.dumps(ticket)),ticket)
-        for change in (dict(project="APP101"),dict(project="APP08"),dict(project="DEV01"),
+        for project in j.PROFILES:
+            request=dict(ticket,project=project)
+            self.assertEqual(p.public_input(p.PREFIX+json.dumps(request)),request)
+        for change in (dict(project="APP07"),dict(project="APP08"),dict(project="DEV01"),
                        dict(private_ticket="x"),dict(channel_pr=1),dict(action="resume")):
             with self.assertRaises(ValueError):p.public_input(p.PREFIX+json.dumps(dict(ticket,**change)))
         workflow=Path(__file__).resolve().parents[1]/".github/workflows/shared-private-publisher.yml"
