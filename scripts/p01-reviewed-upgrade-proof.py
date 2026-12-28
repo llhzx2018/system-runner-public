@@ -2212,7 +2212,8 @@ try {
     if(version_compare($new,"0.1.8",">=")) {
         $unsupported[]="0.1.7";
         $unsupported[]="0.1.".((int)substr($old,4)-1);
-        $unsupported[]=$new;
+        // An already installed target must yield UP_TO_DATE, tested below.
+        $unsupported=array_diff($unsupported,[$new]);
     }
     foreach(array_diff(array_unique($unsupported),[$old]) as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
     foreach(["repository_id"=>1332761996,"channel_repository_id"=>1,"schema_to"=>"wrong",
