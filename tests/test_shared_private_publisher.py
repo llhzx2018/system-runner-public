@@ -3743,6 +3743,105 @@ class PublisherStageSeparationTests(unittest.TestCase):
             self.assertEqual(stream.getvalue(), "")
 
 
+
+class CommonIssuedMetadataTests(unittest.TestCase):
+    def fixture(self, project):
+        from scripts import issued_channel_evidence as e
+        path, package, wp=e.ROUTES[project]
+        repo,rid,protocol,_=p.profile(project)
+        ch,cid=(repo,rid) if project=="APP07" else p.profile("SYS02")[:2]
+        version="2.3.4"; source="a"*40; tree="b"*40
+        m=dict(schema_version="wp-component-1.0" if wp else "1.0",
+               project_id="S01" if wp else {"APP07":"P01_STARTNEW","APP08":"VF-DOC"}.get(project,protocol),
+               component_id=protocol if wp else "APP",enabled=True,identity_mode="permanent-v1",
+               repository=repo,repository_id=rid,channel_repository_id=cid,
+               backup_required=True,rollback_supported=True,target_version=version,from_versions=["2.3.3"],
+               schema_from="same",schema_to="same",release_tag="v"+version,release_id=1,
+               asset_name=package.format(v=version),asset_id=10,asset_bytes=1234,asset_sha256="c"*64,
+               release_product_commit=source,release_product_tree=tree,released_at="2026-01-01T00:00:00Z")
+        if wp:
+            m.update(component_type=wp[0],package_slug=wp[1],runtime_contract="VF_WP_COMPONENT_RUNTIME_AUTHORITY_V1",
+                     runtime_files=1,runtime_fingerprint="d"*64)
+        else:
+            m["update_type"]="ATOMIC"
+        if project=="APP06":
+            m.update(production_auto_apply=False,project_slug="vf-adops",channel="stable",signature_required=False,
+                     target_sha=source,source_sha="e"*40,source_full_manifest_sha256="f"*64,
+                     full_asset_name="VF_AdOps_V"+version+"_FULL.zip",full_asset_id=11,
+                     full_asset_bytes=4321,full_asset_sha256="1"*64)
+        if project=="APP07":
+            m.update(production_auto_apply=False,project_key="P01_STARTNEW",artifact_type="vf-startnew-atomic-v1",
+                     version=version,supported_from=["2.3.3"],source_sha=source,from_source_sha="e"*40,
+                     release_asset=m["asset_name"],release_asset_id=10,release_asset_bytes=1234,
+                     release_asset_sha256="c"*64,repository="llhzx2018/vf-startnew")
+        rows=[dict(name=n,id=i,state="uploaded",size=123,digest="sha256:"+"2"*64)
+              for i,n in enumerate(sorted(p.names(project,version)),100)]
+        next(x for x in rows if x["name"]==m["asset_name"]).update(id=10,size=1234,digest="sha256:"+"c"*64)
+        if project=="APP06":
+            next(x for x in rows if x["name"]==m["full_asset_name"]).update(id=11,size=4321,digest="sha256:"+"1"*64)
+        rel=dict(id=1,tag_name="v"+version,target_commitish=source,draft=False,prerelease=False,
+                 published_at=m["released_at"],assets=rows)
+        return [project,path,m,dict(id=rid,full_name=repo,private=True,default_branch="main"),
+                dict(id=cid,full_name=ch,private=True,default_branch="main"),rel,
+                dict(ref="refs/tags/v"+version,object=dict(type="commit",sha=source)),
+                dict(sha=source,tree=dict(sha=tree))]
+
+    def test_all_adopted_software_profiles_metadata_only(self):
+        from scripts import issued_channel_evidence as e
+        self.assertEqual(len(e.ROUTES),9)
+        for project in e.ROUTES:
+            args=self.fixture(project)
+            receipt=e.issued_metadata(*args)
+            self.assertEqual(receipt["observation"],"METADATA_MATCH")
+            self.assertEqual(receipt["client_consumption"],"NOT_PROVEN")
+            self.assertEqual(receipt["authorization"],"NOT_GRANTED")
+            self.assertEqual(receipt["asset_id"],10)
+
+    def test_common_identity_and_policy_mutations(self):
+        from scripts import issued_channel_evidence as e
+        for project in e.ROUTES:
+            args=self.fixture(project)
+            for field,value in (("project_id","other"),("component_id","other"),("repository_id",True),
+                                ("channel_repository_id",9),("identity_mode","legacy"),("backup_required",False),
+                                ("rollback_supported",False),("enabled",1),("schema_to","migration"),
+                                ("from_versions",["2.3.4"]),("from_versions",[]),("release_id",True),
+                                ("asset_id",True),("asset_bytes",0),("asset_sha256","invalid"),
+                                ("asset_name","wrong.zip"),("release_product_tree","e"*40)):
+                bad=copy.deepcopy(args);bad[2][field]=value
+                with self.assertRaises(ValueError,msg=(project,field)):
+                    e.issued_metadata(*bad)
+            for i,field,value in ((1,None,"projects/other.json"),(3,"private",False),(4,"id",4),
+                                  (5,"draft",True),(5,"prerelease",True),(5,"id",False),
+                                  (5,"published_at","wrong"),(6,"ref","refs/tags/v9.0.0"),
+                                  (7,"sha","e"*40)):
+                bad=copy.deepcopy(args)
+                if field is None:bad[i]=value
+                else:bad[i][field]=value
+                with self.assertRaises(ValueError,msg=(project,i,field)):
+                    e.issued_metadata(*bad)
+            for change in ("missing","duplicate","wrong_digest","wrong_size","duplicate_id","boolean_size"):
+                bad=copy.deepcopy(args);rows=bad[5]["assets"];asset=next(x for x in rows if x["id"]==10)
+                if change=="missing":rows.pop()
+                elif change=="duplicate":rows.append(rows[0])
+                elif change=="wrong_digest":asset["digest"]="sha256:"+"0"*64
+                elif change=="wrong_size":asset["size"]=1235
+                elif change=="duplicate_id":next(x for x in rows if x is not asset)["id"]=10
+                else:asset["size"]=True
+                with self.assertRaises(ValueError,msg=(project,change)):
+                    e.issued_metadata(*bad)
+
+    def test_owning_protocol_differences_are_not_interchangeable(self):
+        from scripts import issued_channel_evidence as e
+        for project,field,value in (("APP101","package_slug","vf-ops"),("APP102","runtime_files",True),
+                                    ("APP103","runtime_fingerprint","x"),("APP06","full_asset_id",10),
+                                    ("APP06","production_auto_apply",True),("APP07","release_asset_bytes",1235),
+                                    ("APP07","supported_from",["2.3.2"]),("APP07","production_auto_apply",True)):
+            args=self.fixture(project);args[2][field]=value
+            with self.assertRaises(ValueError,msg=(project,field)):
+                e.issued_metadata(*args)
+        with self.assertRaises(ValueError):
+            e.issued_metadata("DEV01",None,None,None,None,None,None,None)
+
 if __name__ == "__main__":
     unittest.main()
 

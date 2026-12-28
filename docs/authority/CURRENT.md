@@ -121,6 +121,21 @@ Once APP102 maintenance is present, preserve the full job including admission an
 
 ## Shared retained-original Private software Publisher
 
+The existing read-only evidence helper `scripts/issued_channel_evidence.py`
+normalizes the already registered APP01/02/03/06/07/08 and APP101/102/103
+permanent channel metadata using stable product differences, existing
+Publisher repository/asset profiles, exact tag and commit/tree, and complete
+issued asset inventories. It accepts observations from independently admitted
+owning readers only; it performs no network or write operation. APP08's
+ordinary lane reuses its asset inventory function. The interface can be
+consumed by the existing owning WordPress and Web read paths when their next
+applicable control is adopted; it is not a replacement for their actual
+client, byte, runtime, data, recovery, candidate delta or authorization gates.
+Metadata agreement is explicitly NOT_PROVEN for client consumption and
+NOT_GRANTED for authorization. Historical issuance/recovery and the existing
+separate Owner GO gates are unchanged.
+
+
 The reviewed protected main admits one reusable exact Owner request comment on
 the merged common Publisher control PR. Ordinary requests bind project,
 version, original tested Source/Tree, live GOV and owning Current, immutable

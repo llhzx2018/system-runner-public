@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from scripts import shared_private_publisher as shared
+from scripts.issued_channel_evidence import release_assets
 from scripts import pages_runtime as pages
 from scripts.shared_test_result import emit_phase_receipt
 
@@ -1912,12 +1913,7 @@ def app08_regular_release(api, repo, m):
     shared.commit_tree(api, repo, m["release_product_commit"], m["release_product_tree"])
     rel = shared.get(api, repo, "/releases/tags/v"+version)
     shared.release_identity(rel, "v"+version, m["release_product_commit"], False, m["release_id"])
-    rows = rel.get("assets")
-    need(isinstance(rows,list) and len(rows) == len(shared.names("APP08",version))
-         and all(isinstance(x,dict) and shared.pos(x.get("id")) for x in rows)
-         and {x.get("name") for x in rows} == shared.names("APP08",version)
-         and len({x["id"] for x in rows}) == len(rows), "APP08_REGULAR_RELEASE_ASSETS")
-    assets = {x["name"]:x for x in rows}
+    assets = release_assets("APP08",version,rel)
     atomic = app08_regular_asset(dict(id=m["asset_id"],bytes=m["asset_bytes"],sha256=m["asset_sha256"]))
     shared.asset_receipt(assets[m["asset_name"]],m["asset_name"],atomic,atomic["id"])
     full_name = "VF_Doc_V"+version+"_FULL.zip"
