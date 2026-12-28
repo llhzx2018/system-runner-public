@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from types import SimpleNamespace
 
@@ -810,6 +811,15 @@ class App08OrdinaryIssuedProfile(unittest.TestCase):
             self.assertEqual(raw,current_raw);self.assertEqual(profile["old"],"0.1.7")
             self.assertEqual(profile["full"],full);self.assertEqual(profile["atomic"],atomic)
             self.assertFalse(profile["live"]);methods["main_is"].assert_any_call(None,ch,channel_base)
+            joint=copy.deepcopy(req);joint["review"]["joint"]=dict(owner_comment=1,publisher_comment=2,
+                                                                    publisher_run=3,publisher_job=4)
+            with mock.patch.object(proof,"app08_joint_gate",return_value={"authorization":"CONDITIONAL_ONLY"}) as gate:
+                _,joint_profile=proof.app08_regular_inputs(None,joint)
+                self.assertEqual(joint_profile["joint"],{"authorization":"CONDITIONAL_ONLY"})
+                gate.assert_called_once_with(None,joint,entry(previous_raw)[2],current)
+                gate.side_effect=ValueError("APP08_JOINT_EXPIRED")
+                with self.assertRaisesRegex(ValueError,"APP08_JOINT_EXPIRED"):
+                    proof.app08_regular_inputs(None,joint)
             channel.update(state="closed",draft=False,merged=True,merged_by=person,merge_commit_sha=merged_channel)
             live=dict(req,remote="app08-issued-live")
             self.assertTrue(proof.app08_regular_inputs(None,live)[1]["live"])
@@ -881,16 +891,24 @@ class App08JointConditionalScope(unittest.TestCase):
             (proof.CONTROL,"/actions/runs/12"):dict(id=12,repository=dict(id=proof.shared.RID),
                 head_sha=q["control"],head_branch="main",path=".github/workflows/"+proof.shared.WORKFLOW,
                 display_title="VF Shared Publisher comment-11",event="issue_comment",run_attempt=1,
-                status="completed",conclusion="success",actor=owner,triggering_actor=owner),
+                status="completed",conclusion="success",actor=owner,triggering_actor=owner,
+                created_at="2026-01-01T00:06:00Z"),
             (proof.CONTROL,"/actions/runs/12/attempts/1/jobs?per_page=100"):dict(total_count=1,jobs=[
                 dict(id=13,run_id=12,name="publish",status="completed",conclusion="success",
-                     steps=[dict(name=n,conclusion="success") for n in proof.JOINT_PUBLISHER_STEPS])]),
+                     started_at="2026-01-01T00:07:00Z",completed_at="2026-01-01T00:22:00Z",
+                     steps=[dict(name=n,conclusion="success",number=i) for i,n in enumerate(proof.JOINT_PUBLISHER_STEPS,1)])]),
             (repo,"/releases/tags/v0.1.8"):dict(id=20,tag_name="v0.1.8",target_commitish=q["source"],
                 draft=False,prerelease=False,published_at=m["released_at"],assets=assets)}
+        log=["SHARED_PUBLISHER_REMOTE_ASSET=PASS;RELEASE=20;ASSET="+str(a["id"])+
+             ";BYTES="+str(a["size"])+";SHA256="+a["digest"][7:] for a in assets]
+        log.extend(["SHARED_PUBLISHER_FORMAL_RELEASE=PASS;ASSETS="+str(len(assets)),
+                    "SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"])
+        rows[(proof.CONTROL,"/actions/jobs/13/logs")]="".join(
+            "2026-01-01T00:21:00Z "+line+"\n" for line in log).encode()
         return req,old,m,rows,repo
 
     def invoke(self,req,old,m,rows,now="2026-01-01T01:00:00Z"):
-        with mock.patch.object(proof.shared,"get",side_effect=lambda api,repo,path:rows[(repo,path)]):
+        with mock.patch.object(proof.shared,"get",side_effect=lambda api,repo,path,**kw:rows[(repo,path)]):
             return proof.app08_joint_gate(None,req,old,m,now=proof.joint_time(now))
 
     def test_joint_scope_binds_two_explicit_grants_and_real_publisher(self):
@@ -932,5 +950,13 @@ class App08JointConditionalScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_STEP"):self.invoke(req,old,m,bad)
         bad=copy.deepcopy(rows);bad[(repo,"/releases/tags/v0.1.8")]["assets"][0]["digest"]="sha256:"+"0"*64
         with self.assertRaises(ValueError):self.invoke(req,old,m,bad)
+        # Same-tag replacement with different server-assigned ID must never
+        # satisfy the historical Publisher receipt.
+        bad=copy.deepcopy(rows);bad[(repo,"/releases/tags/v0.1.8")]["id"]=99
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_RECEIPT"):
+            self.invoke(req,old,dict(m,release_id=99),bad)
+        bad=copy.deepcopy(rows);bad[(proof.CONTROL,"/actions/jobs/13/logs")]=b"2026-01-01T00:21:00Z fabricated success\n"
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_RECEIPT"):
+            self.invoke(req,old,m,bad)
 
 if __name__=="__main__":unittest.main()

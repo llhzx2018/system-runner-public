@@ -2020,19 +2020,40 @@ def app08_joint_gate(api, req, old_blob, m, *, now=None):
          and rows[0].get("status")=="completed" and rows[0].get("conclusion")=="success",
          "APP08_JOINT_PUBLISHER_JOB")
     steps=rows[0].get("steps",[])
+    positions=[]
     for step in JOINT_PUBLISHER_STEPS:
         found=[x for x in steps if x.get("name")==step]
-        need(len(found)==1 and found[0].get("conclusion")=="success","APP08_JOINT_PUBLISHER_STEP")
+        need(len(found)==1 and found[0].get("conclusion")=="success"
+             and shared.pos(found[0].get("number")),"APP08_JOINT_PUBLISHER_STEP")
+        positions.append(found[0]["number"])
+    need(positions==sorted(set(positions)),"APP08_JOINT_PUBLISHER_STEP")
+    run_created=joint_time(run.get("created_at"))
+    started=joint_time(rows[0].get("started_at"))
+    completed=joint_time(rows[0].get("completed_at"))
+    need(issued_at<=run_created<=started<=completed<=now
+         and run_created-issued_at<=dt.timedelta(hours=1),"APP08_JOINT_PUBLISHER_TIME")
     # Require the exact issued object, all approved original metadata, not
     # merely a successful job or a caller-supplied release receipt.
     release=shared.get(api,repo,"/releases/tags/"+m["release_tag"])
     shared.release_identity(release,m["release_tag"],q["source"],False,m["release_id"])
     published=joint_time(release.get("published_at"))
-    need(issued_at<=published<=now and published<expires
+    need(started<=published<=completed<expires
          and m.get("released_at")==release["published_at"],"APP08_JOINT_PUBLISHED")
     assets=release_assets("APP08",m["target_version"],release)
     specs=shared.assets(release_request)
     shared.exact_assets(release,specs,{name:row["id"] for name,row in assets.items()})
+    # IDs and publication time are not known when the Owner approves. Bind
+    # their actual values to the original successful Publisher job, not just
+    # whatever same-tag release currently happens to be visible.
+    log=shared.get(api,CONTROL,"/actions/jobs/"+str(j["publisher_job"])+"/logs",binary=True)
+    lines=shared.app06_job_lines(log)
+    expected={"SHARED_PUBLISHER_REMOTE_ASSET=PASS;RELEASE="+str(release["id"])+
+              ";ASSET="+str(assets[name]["id"])+";BYTES="+str(a["bytes"])+";SHA256="+a["sha256"]
+              for name,a in specs.items()}
+    observed=[line for line in lines if line.startswith("SHARED_PUBLISHER_REMOTE_ASSET=")]
+    need(len(observed)==len(expected)==len(specs) and set(observed)==expected
+         and lines.count("SHARED_PUBLISHER_FORMAL_RELEASE=PASS;ASSETS="+str(len(specs)))==1
+         and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS")==1,"APP08_JOINT_PUBLISHER_RECEIPT")
     atomic=specs[m["asset_name"]]
     need(atomic["bytes"]==m["asset_bytes"] and atomic["sha256"]==m["asset_sha256"]
          and assets[m["asset_name"]]["id"]==m["asset_id"],"APP08_JOINT_ORIGINAL")

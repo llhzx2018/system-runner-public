@@ -435,7 +435,9 @@ missing completed successful Publisher job/required steps or original mismatch
 fail closed. The Publisher's own one-hour freshness and other gates remain.
 
 The staged proof verifies this scope against live immutable release metadata
-and the actual completed exact Publisher run, then performs the existing
+and the actual completed exact Publisher run, ordered successful job steps,
+publication chronology, and its exact original-byte readback log receipts
+for the current server-assigned Release/Asset IDs, then performs the existing
 issued-client discovery/download/denial/replay checks; it rechecks scope and
 candidate after the actual client test. The additional marker
 `APP08_JOINT_CONDITIONAL_SCOPE_AND_CLIENT=PASS` is not a merge or new Owner GO:
