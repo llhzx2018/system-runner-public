@@ -228,6 +228,17 @@ request. No channel, product, workflow, credential or Production write is admitt
 by the module profile. No private source, proof or asset identity enters the public
 request or logs.
 
+For prospective APP07 releases from v0.1.8, the existing private Ticket
+profile also accepts an exact qualified merged-main Source/Tree (identical
+integrated Source/Tree). The two successful owning product and retention jobs
+must be distinct jobs from the same first-attempt run on that exact main.
+The Publisher binds the unique structured Owner normal merge, both parents,
+the identical PR-head tree and an older stable predecessor VERSION. Existing
+Private Hold, original provenance and bytes, independent verify-only, Owner
+GO, Draft lifecycle and channel/Production gates remain mandatory. Historical
+controlled/recovery cases are unchanged. An unrelated product commit is not
+required to create a distinct control identity.
+
 Existing product windows consume the merged shared Publisher directly through
 its reviewed Owner-request entry. For approved ZIP assets only, the existing
 segmented-base64 transport format is shared across the existing private asset

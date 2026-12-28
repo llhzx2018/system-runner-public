@@ -233,6 +233,14 @@ def app07_controlled(q):
             and "reviewed_control" not in q and q.get("action") in ("verify", "issue", "resume"))
 
 
+def app07_exact_main(q):
+    # Prospective exact merged-main qualification, no artificial control merge.
+    # Historical profiles retain their existing distinct-control contracts.
+    return (app07_controlled(q) and int(q["version"].split(".")[-1]) >= 8
+            and q.get("integrated_source") == q.get("source")
+            and q.get("integrated_tree") == q.get("tree"))
+
+
 def app07_owning_proofs(q):
     refs = [x for x in q["proofs"] if x["repo"] == "OWNING"]
     need(len(refs) == 2 and {x["step"] for x in refs} == {APP07_PRODUCT_STEP, APP07_RETAIN_STEP}
@@ -247,6 +255,9 @@ def app07_owning_proofs(q):
          and (product["run"] == retain["run"]) == (product["head"] == retain["head"])
          and (product["run"] == retain["run"] or product["run"] < retain["run"]),
          "APP07_OWNING_PROOFS")
+    if app07_exact_main(q):
+        need(product["head"] == retain["head"] == q["source"]
+             and product["run"] == retain["run"], "APP07_EXACT_MAIN_PROOFS")
     verify = [x for x in q["proofs"] if x["repo"] == "SYS03" and x["attempt"] == 1
               and x["head"] == (q["resume_issue"]["head"] if "resume_issue" in q else q["control"])
               and x["step"] == "Read-only verify approved Private originals and owning identity"]
@@ -558,7 +569,8 @@ def validate(body, *, private=False):
     need(q["action"] in ("issue", "verify", "resume"), "ACTION")
     if private_resume or (history_resume and not sys02_module(q)) or set(q) in (dual_fields, reviewed_fields):
         need(all(match(HEX, q[k]) for k in ("integrated_source", "integrated_tree")) and
-             (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]),
+             (q["integrated_source"] != q["source"] or q["integrated_tree"] != q["tree"]
+              or (private and app07_exact_main(q))),
              "INTEGRATED_IDENTITY")
     profile(q["project"])
     need(match(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", q["version"]) and len(q["version"]) <= 32, "VERSION")
@@ -1698,6 +1710,36 @@ def app07_original_release_origin(api, repo, q, source_commit, history, product,
     commit_tree(api, repo, parents[1], q["tree"])
 
 
+def app07_exact_main_identity(api, repo, q, merged):
+    need(app07_exact_main(q) and repo == profile("APP07")[0],
+         "APP07_EXACT_MAIN_SCOPE")
+    app07_owning_proofs(q)
+    parents = [v.get("sha") for v in merged.get("parents", [])]
+    need(len(parents) == 2 and len(set(parents + [q["source"]])) == 3
+         and all(match(HEX, x) for x in parents), "APP07_EXACT_MAIN_PARENTS")
+    parent, head = parents
+    number = reviewed_control_pr_number(api, repo, q["source"])
+    pr = get(api, repo, "/pulls/" + str(number))
+    rid = profile("APP07")[1]
+    need(pr.get("number") == number and pr.get("state") == "closed"
+         and pr.get("merged") is True and pr.get("merge_commit_sha") == q["source"]
+         and owner(pr.get("user", {})) and owner(pr.get("merged_by", {}))
+         and pr.get("base", {}).get("ref") == "main"
+         and pr.get("head", {}).get("sha") == head
+         and all(pr.get(side, {}).get("repo", {}).get("id") == rid
+                 and pr[side]["repo"].get("full_name") == repo
+                 and pr[side]["repo"].get("private") is True for side in ("head", "base")),
+         "APP07_EXACT_MAIN_PR")
+    commit_tree(api, repo, head, q["tree"])
+    previous = get(api, repo, "/git/commits/" + parent)
+    need(previous.get("sha") == parent and match(HEX, previous.get("tree", {}).get("sha")),
+         "APP07_EXACT_MAIN_PREDECESSOR")
+    prior = text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip()
+    need(match(r"0\.1\.[0-9]{1,9}", prior)
+         and tuple(map(int, prior.split("."))) < tuple(map(int, q["version"].split("."))),
+         "APP07_EXACT_MAIN_PREDECESSOR")
+
+
 def main_identity(api, repo, q):
     integrated_source = q.get("integrated_source", q["source"])
     integrated_tree = q.get("integrated_tree", q["tree"])
@@ -1711,6 +1753,8 @@ def main_identity(api, repo, q):
         return
     if integrated_source == q["source"]:
         need("reviewed_control" not in q and integrated_tree == q["tree"], "INTEGRATED_TREE_MISMATCH")
+        if app07_exact_main(q):
+            app07_exact_main_identity(api, repo, q, source_commit)
         return
 
     app08_transition = (q["project"] == "APP08" and repo == profile("APP08")[0]
