@@ -1819,8 +1819,25 @@ APP08_REMOTE_PROFILES = {
     "app08-v016-live": (226, APP08_V016_CHANNEL),
 }
 
-def app08_profile(req):
+APP08_REGULAR_MODES = frozenset({"app08-issued-staged", "app08-issued-live"})
+APP08_REGULAR_REVIEW_KEYS = frozenset({
+    "source", "tree", "integrated_source", "integrated_tree", "channel_source", "channel_tree"
+})
+APP08_PERMANENT_PATH = "projects/VF-DOC-PERMANENT.json"
+
+
+def app08_mode(remote):
+    return isinstance(remote, str) and (remote in APP08_REMOTE_PROFILES or remote in APP08_REGULAR_MODES)
+
+
+def app08_profile(req, root=None):
     app08_request(req)
+    if req["remote"] in APP08_REGULAR_MODES:
+        need(root is not None, "APP08_REGULAR_PROFILE_REQUIRED")
+        saved = shared.load(shared.local_file(root, "app08-regular-profile.json"))
+        need(saved.get("request") == req and isinstance(saved.get("profile"), dict),
+             "APP08_REGULAR_PROFILE_DRIFT")
+        return saved["profile"]
     if req["remote"]=="app08-v015-channel":
         return dict(old="0.1.4",new="0.1.5",old_source=APP08_V014_SOURCE,
             old_tree=APP08_V014_TREE,old_release=481933851,full=APP08_V014_FULL,
@@ -1839,14 +1856,160 @@ def app08_profile(req):
         live=req["remote"]=="app08-v016-live")
 
 def app08_request(req):
+    if isinstance(req, dict) and req.get("remote") in tuple(APP08_REGULAR_MODES):
+        q = req.get("review")
+        need(set(req) == {"control", "gov", "owning", "candidate_pr", "remote", "review"}
+             and all(shared.match(HEX, req[k]) for k in ("control", "gov", "owning"))
+             and shared.pos(req["candidate_pr"]) and isinstance(q, dict)
+             and set(q) == APP08_REGULAR_REVIEW_KEYS | {"channel_pr"}
+             and shared.pos(q["channel_pr"]) and all(shared.match(HEX, q[k]) for k in APP08_REGULAR_REVIEW_KEYS)
+             and q["source"] == q["integrated_source"] and q["tree"] == q["integrated_tree"],
+             "APP08_REGULAR_REQUEST")
+        return q
     need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
-         and req.get("remote") in APP08_REMOTE_PROFILES
+         and isinstance(req.get("remote"),str) and req["remote"] in APP08_REMOTE_PROFILES
          and (req["candidate_pr"],req["review"])==APP08_REMOTE_PROFILES[req["remote"]],
          "APP08_EXACT_READ_PROFILE")
     return req["review"]
 
-def app08_channel_inputs(api,req):
-    q=app08_request(req); p=app08_profile(req)
+
+def app08_regular_asset(spec):
+    need(isinstance(spec, dict) and set(spec) == {"id", "bytes", "sha256"}
+         and shared.pos(spec["id"]) and shared.pos(spec["bytes"]) and spec["bytes"] <= 64*1024*1024
+         and shared.match(r"[a-f0-9]{64}", spec["sha256"]), "APP08_REGULAR_ASSET")
+    return spec
+
+
+def app08_regular_manifest(raw, repo):
+    m = shared.load(raw)
+    need(isinstance(m, dict), "APP08_REGULAR_MANIFEST")
+    fixed = {"schema_version":"1.0", "project_id":"VF-DOC", "component_id":"APP",
+             "enabled":True, "update_type":"ATOMIC", "schema_from":"schema-neutral",
+             "schema_to":"schema-neutral", "repository":repo, "backup_required":True,
+             "rollback_supported":True, "identity_mode":"permanent-v1",
+             "channel_repository_id":1334867234, "repository_id":1467167002}
+    need(all(type(m.get(k)) is type(v) and m[k] == v for k,v in fixed.items()),
+         "APP08_REGULAR_MANIFEST")
+    old,new = m.get("current_version"),m.get("target_version")
+    need(all(shared.match(r"0\.1\.(?:0|[1-9][0-9]{0,5})", x) for x in (old,new))
+         and int(new.split(".")[-1]) == int(old.split(".")[-1])+1
+         and m.get("from_versions") == [old] and m.get("release_tag") == "v"+new
+         and m.get("asset_name") == "vf-doc-"+new+"-atomic.zip"
+         and shared.pos(m.get("release_id"))
+         and all(shared.match(HEX,m.get(k)) for k in ("release_product_commit","release_product_tree")),
+         "APP08_REGULAR_MANIFEST")
+    app08_regular_asset(dict(id=m.get("asset_id"),bytes=m.get("asset_bytes"),sha256=m.get("asset_sha256")))
+    return m
+
+
+def app08_regular_release(api, repo, m):
+    version = m["target_version"]
+    shared.tag_identity(api, repo, m["release_tag"], m["release_product_commit"])
+    shared.commit_tree(api, repo, m["release_product_commit"], m["release_product_tree"])
+    rel = shared.get(api, repo, "/releases/tags/v"+version)
+    shared.release_identity(rel, "v"+version, m["release_product_commit"], False, m["release_id"])
+    rows = rel.get("assets")
+    need(isinstance(rows,list) and len(rows) == len(shared.names("APP08",version))
+         and all(isinstance(x,dict) and shared.pos(x.get("id")) for x in rows)
+         and {x.get("name") for x in rows} == shared.names("APP08",version)
+         and len({x["id"] for x in rows}) == len(rows), "APP08_REGULAR_RELEASE_ASSETS")
+    assets = {x["name"]:x for x in rows}
+    atomic = app08_regular_asset(dict(id=m["asset_id"],bytes=m["asset_bytes"],sha256=m["asset_sha256"]))
+    shared.asset_receipt(assets[m["asset_name"]],m["asset_name"],atomic,atomic["id"])
+    full_name = "VF_Doc_V"+version+"_FULL.zip"
+    f = assets[full_name]
+    digest = f.get("digest")
+    need(isinstance(digest,str) and digest.startswith("sha256:"), "APP08_REGULAR_ASSET")
+    full = app08_regular_asset(dict(id=f.get("id"),bytes=f.get("size"),sha256=digest[7:]))
+    shared.asset_receipt(f,full_name,full,full["id"])
+    return full,atomic
+
+
+def app08_regular_inputs(api,req):
+    """Ordinary adjacent 0.1 patches only; never historical or recovery admission."""
+    q = app08_request(req)
+    registry = shared.gov_registry(api,req["gov"])
+    for project in ("APP08","SYS02"):
+        shared.registry_scope(registry,project)
+    repo = shared.scope(api,"APP08")
+    ch = shared.scope(api,"SYS02")
+    shared.main_is(api,repo,q["source"])
+    source = shared.commit_tree(api,repo,q["source"],q["tree"])
+    pr = shared.get(api,repo,"/pulls/"+str(req["candidate_pr"]))
+    parents = [r.get("sha") for r in source.get("parents",[])]
+    need(len(parents)==2 and len(set(parents+[q["source"]]))==3
+         and all(shared.match(HEX,x) for x in parents)
+         and shared.reviewed_control_pr_number(api,repo,q["source"])==req["candidate_pr"]
+         and pr.get("number")==req["candidate_pr"] and pr.get("state")=="closed" and pr.get("merged") is True
+         and pr.get("merge_commit_sha")==q["source"] and shared.owner(pr.get("user",{}))
+         and shared.owner(pr.get("merged_by",{})) and pr["base"]["ref"]=="main"
+         and pr["head"]["sha"]==parents[1] and all(
+             pr[k]["repo"]["id"]==1467167002 and pr[k]["repo"]["full_name"]==repo
+             and pr[k]["repo"]["private"] is True for k in ("head","base")),
+         "APP08_REGULAR_PRODUCT_MERGE")
+    need(shared.text_at(api,repo,q["tree"],"docs/authority/CURRENT.md")[1]==req["owning"],
+         "APP08_OWNING_CURRENT")
+    channel = shared.get(api,ch,"/pulls/"+str(q["channel_pr"]))
+    candidate = shared.commit_tree(api,ch,q["channel_source"],q["channel_tree"])
+    parents = [r.get("sha") for r in candidate.get("parents",[])]
+    need(len(parents)==1 and shared.match(HEX,parents[0]) and parents[0]!=q["channel_source"]
+         and channel.get("number")==q["channel_pr"] and shared.owner(channel.get("user",{}))
+         and channel["head"]["sha"]==q["channel_source"] and channel["base"]["ref"]=="main"
+         and all(channel[k]["repo"]["id"]==1334867234 and channel[k]["repo"]["full_name"]==ch
+                 and channel[k]["repo"]["private"] is True for k in ("head","base")),
+         "APP08_REGULAR_CHANNEL_PR")
+    base = parents[0]
+    live = req["remote"]=="app08-issued-live"
+    if live:
+        merge = channel.get("merge_commit_sha")
+        need(channel.get("state")=="closed" and channel.get("merged") is True
+             and shared.owner(channel.get("merged_by",{})) and shared.match(HEX,merge)
+             and shared.reviewed_control_pr_number(api,ch,merge)==q["channel_pr"],
+             "APP08_REGULAR_CHANNEL_MERGE")
+        merged = shared.commit_tree(api,ch,merge,q["channel_tree"])
+        need([x.get("sha") for x in merged["parents"]]==[base,q["channel_source"]],
+             "APP08_REGULAR_CHANNEL_MERGE")
+        shared.main_is(api,ch,merge)
+    else:
+        need(channel.get("state")=="open" and channel.get("draft") is True
+             and channel["base"]["sha"]==base, "APP08_REGULAR_CHANNEL_DRAFT")
+        shared.main_is(api,ch,base)
+    base_row = shared.get(api,ch,"/git/commits/"+base)
+    base_tree = base_row.get("tree",{}).get("sha")
+    need(base_row.get("sha")==base and shared.match(HEX,base_tree),"APP08_REGULAR_CHANNEL_BASE")
+    before,after = shared.tree_inventory(api,ch,base_tree),shared.tree_inventory(api,ch,q["channel_tree"])
+    path = APP08_PERMANENT_PATH
+    need(path in before and path in after and before[path][:2]==after[path][:2]==("blob","100644")
+         and {k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)}=={path}
+         and before.get("projects/VF-DOC.json")==after.get("projects/VF-DOC.json")
+         and before.get("projects/VF-DOC.json",())[:3]==("blob","100644",APP08_LEGACY_BLOB),
+         "APP08_REGULAR_CHANNEL_DIFF")
+    old_raw,old_pin = shared.text_at(api,ch,base_tree,path)
+    raw,pin = shared.text_at(api,ch,q["channel_tree"],path)
+    need(old_pin==before[path][2]==build.git_blob(old_raw.encode())
+         and pin==after[path][2]==build.git_blob(raw.encode()),"APP08_REGULAR_CHANNEL_BLOB")
+    old_m,m = app08_regular_manifest(old_raw,repo),app08_regular_manifest(raw,repo)
+    old,new = m["current_version"],m["target_version"]
+    need(int(new.split(".")[-1])>=8 and old_m["target_version"]==old
+         and m["release_product_commit"]==q["source"] and m["release_product_tree"]==q["tree"]
+         and shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()==new
+         and shared.text_at(api,repo,old_m["release_product_tree"],"VERSION")[0].strip()==old,
+         "APP08_REGULAR_VERSION_LINEAGE")
+    full,_ = app08_regular_release(api,repo,old_m)
+    _,atomic = app08_regular_release(api,repo,m)
+    return raw,dict(old=old,new=new,old_source=old_m["release_product_commit"],
+        old_tree=old_m["release_product_tree"],old_release=old_m["release_id"],
+        full=full,atomic=atomic,release=m["release_id"],channel_pr=q["channel_pr"],
+        base=base,channel_blob=pin,live=live)
+
+
+def app08_channel_inputs(api,req,profile=None):
+    q=app08_request(req)
+    if req["remote"] in APP08_REGULAR_MODES:
+        raw,p = app08_regular_inputs(api,req)
+        need(p==profile,"APP08_REGULAR_PROFILE_DRIFT")
+        return raw
+    p=app08_profile(req)
     shared.registry_scope(shared.gov_registry(api,req["gov"]),"APP08")
     repo=shared.scope(api,"APP08")
     identity={k:q[k] for k in ("source","tree","integrated_source","integrated_tree")}
@@ -1929,8 +2092,13 @@ def app08_channel_inputs(api,req):
     return raw
 
 def app08_read(root,req):
-    q=app08_request(req); p=app08_profile(req); api=shared.ReadOnly()
-    raw=app08_channel_inputs(api,req)
+    q=app08_request(req); api=shared.ReadOnly()
+    if req["remote"] in APP08_REGULAR_MODES:
+        raw,p=app08_regular_inputs(api,req)
+        shared.write_private(root/"app08-regular-profile.json",json.dumps({"request":req,"profile":p},sort_keys=True).encode())
+    else:
+        p=app08_profile(req)
+        raw=app08_channel_inputs(api,req)
     shared.write_private(root/"app08-channel.json",raw.encode())
     repo=shared.scope(api,"APP08")
     for version,source,tree,rid,name,spec in (
@@ -1950,7 +2118,7 @@ def app08_read(root,req):
 
 def app08_extract(root,req):
     import io,zipfile,stat
-    p=app08_profile(req)
+    p=app08_profile(req,root)
     raw=build.checked_archive(root/"app08-full.zip",p["full"])
     transport=root/"app08-transport"; transport.mkdir(mode=0o700)
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -1972,20 +2140,20 @@ def app08_extract(root,req):
     print("APP08_V"+p["old"].replace(".","")+"_ISSUED_TRANSPORT=PASS",flush=True)
 
 def app08_inspect(root,req):
-    p=app08_profile(req)
+    p=app08_profile(req,root)
     need(build.git_blob(shared.local_file(root,"app08-channel.json"))==p["channel_blob"],"APP08_CHANNEL_BLOB")
     app08_extract(root,req)
     shared.write_private(root/"app08-inspected.json",json.dumps(req).encode())
 
 def app08_remote(root,req):
     import zipfile
-    q=app08_request(req); p=app08_profile(req)
+    q=app08_request(req); p=app08_profile(req,root)
     need(shared.load(shared.local_file(root,"app08-inspected.json"))==req,"APP08_INSPECT_REQUIRED")
     transport=root/"app08-transport"
     for path,pin in APP08_V014_TRANSPORT.items():
         need(build.git_blob(shared.local_file(transport,path))==pin,"APP08_TRANSPORT_DRIFT")
     api=shared.ReadOnly()
-    need(app08_channel_inputs(api,req).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
+    need(app08_channel_inputs(api,req,p).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
     # Only the exact issued transport and four pinned regular files execute
     # with the already registered read-only token. No Laravel application,
     # install, apply, shell command from a caller, or historical bootstrap.
@@ -2034,7 +2202,7 @@ try {
        &&$offer["target_version"]===$new&&$offer["release_id"]===$m["release_id"]&&$offer["asset_id"]===$m["asset_id"]
        &&$offer["release_product_commit"]===$m["release_product_commit"]&&$offer["release_product_tree"]===$m["release_product_tree"]
        &&$offer["bytes"]===$m["asset_bytes"]&&$offer["sha256"]===$m["asset_sha256"]&&$offer["asset_name"]===$m["asset_name"],"APP08_AVAILABLE");
-    foreach(array_diff(["0.1.3","0.1.2","0.1.4","0.1.5","0.1.6","99.0.0"],[$old]) as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
+    foreach(array_diff(["0.1.3","0.1.2","0.1.4","0.1.5","0.1.6","0.1.7","99.0.0"],[$old,$new]) as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
     foreach(["repository_id"=>1332761996,"channel_repository_id"=>1,"schema_to"=>"wrong",
              "from_versions"=>["0.1.3"],"backup_required"=>false,"rollback_supported"=>false] as $k=>$v) {
         $bad=$m;$bad[$k]=$v;denied(fn()=>$i->validateOffer($bad,$old),"APP08_INVALID_OFFER");
@@ -2063,7 +2231,7 @@ try {
         m=shared.load(z.read("atomic-manifest.json"))
         need(m.get("source_version")==p["old"] and m.get("target_version")==p["new"]
              and m.get("project")=="VF-DOC","APP08_ATOMIC_MANIFEST")
-    need(app08_channel_inputs(shared.ReadOnly(),req).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
+    need(app08_channel_inputs(shared.ReadOnly(),req,p).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
     marker="LIVE_CHANNEL=PASS;STAGED_REF_ONLY=NO" if p["live"] else "STAGED_CHANNEL=PASS;STAGED_REF_ONLY=YES"
     print("APP08_V"+p["new"].replace(".","")+"_"+marker+";CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN",flush=True)
 
@@ -2547,7 +2715,7 @@ def reviewed_build_required(remote):
     if isinstance(remote, str):
         if remote in ("none", "legacy", "permanent", "legacy-bootstrap", "issued-channel"):
             return True
-        if remote in APP08_REMOTE_PROFILES or remote in (
+        if app08_mode(remote) or remote in (
                 "app02-issued-channel", "app01-v520-channel", "app01-v521-channel",
                 "app03-v2814-channel", "app03-v2814-live-http"):
             return False
@@ -2620,7 +2788,7 @@ def admit():
         write_reviewed_admission(root, request, q["integrated_source"])
         print("APP03_REVIEWED_REQUEST=PASS")
         return
-    if request["remote"] in APP08_REMOTE_PROFILES:
+    if app08_mode(request["remote"]):
         q=app08_request(request)
         write_reviewed_admission(root, request, q["integrated_source"])
         print("APP08_REVIEWED_REQUEST=PASS")
@@ -2668,7 +2836,7 @@ def read_inputs():
         return app03_live_read(root,req)
     if req["remote"]=="app03-v2814-channel":
         return app03_read(root,req)
-    if req["remote"] in APP08_REMOTE_PROFILES:
+    if app08_mode(req["remote"]):
         return app08_read(root,req)
     if req["remote"]=="app01-v521-channel":
         return v521_read(root,req)
@@ -2781,7 +2949,7 @@ def inspect():
         return app03_live_inspect(root,req)
     if req["remote"]=="app03-v2814-channel":
         return app03_inspect(root,req)
-    if req["remote"] in APP08_REMOTE_PROFILES:
+    if app08_mode(req["remote"]):
         return app08_inspect(root,req)
     if req["remote"]=="app01-v521-channel":
         return v521_inspect(root,req)
@@ -3029,7 +3197,7 @@ def remote():
         return app03_live_http(root,req)
     if req["remote"]=="app03-v2814-channel":
         return app03_remote(root,req)
-    if req["remote"] in APP08_REMOTE_PROFILES:
+    if app08_mode(req["remote"]):
         return app08_remote(root,req)
     if req["remote"]=="app01-v521-channel":
         return v521_remote(root,req)
@@ -3116,7 +3284,7 @@ def reviewed_phase_identity():
     if not path.is_file():return {}
     req=shared.load(shared.local_file(path.parent,path.name))
     q=req["review"]
-    if req["remote"] in APP08_REMOTE_PROFILES:
+    if app08_mode(req["remote"]):
         q = app08_request(req)
         return {k:q[k] for k in ("source","tree","integrated_source","integrated_tree","channel_source","channel_tree")}
     if req["remote"] in ("app03-v2814-channel","app03-v2814-live-http"):
