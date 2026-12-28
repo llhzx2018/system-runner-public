@@ -1735,7 +1735,7 @@ def app07_exact_main_identity(api, repo, q, merged):
     need(previous.get("sha") == parent and match(HEX, previous.get("tree", {}).get("sha")),
          "APP07_EXACT_MAIN_PREDECESSOR")
     prior = text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip()
-    need(match(r"0\\.1\\.[0-9]{1,9}", prior)
+    need(match(r"0\.1\.[0-9]{1,9}", prior)
          and tuple(map(int, prior.split("."))) < tuple(map(int, q["version"].split("."))),
          "APP07_EXACT_MAIN_PREDECESSOR")
 
