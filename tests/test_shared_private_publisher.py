@@ -4919,12 +4919,20 @@ class PrivateJointReleaseTests(unittest.TestCase):
 
 class SoftwareJointScopeTests(unittest.TestCase):
     """Synthetic HTTP responses, real parser, scope, metadata and job checks."""
-    def fixture(self, project):
+    def fixture(self, project, *, exact_main=False):
         from scripts import private_joint_release as j
         f = PrivateJointReleaseTests().fixture("APP102")
         _, path, m, rr, cc, rel, tag, commit = CommonIssuedMetadataTests().fixture(project)
         repo, ch = rr["full_name"], cc["full_name"]
         q = req(project, m["target_version"])
+        if exact_main:
+            self.assertEqual(project, "APP07")
+            m,rel,tag=json.loads(json.dumps([m,rel,tag]).replace("2.3.4","0.1.8").replace("2.3.3","0.1.7"))
+            q=req(project,m["target_version"])
+            proofs=App07ControlledPublisherTests().request("issue")["proofs"]
+            for item in proofs:
+                if item["repo"]=="OWNING": item["head"]=q["source"]
+            q.update(integrated_source=q["source"],integrated_tree=q["tree"],proofs=proofs)
         rows = f["rows"]
         for k in list(rows):
             if k[0] != p.REPO:
@@ -4968,7 +4976,7 @@ class SoftwareJointScopeTests(unittest.TestCase):
             "2026-01-01T00:13:00Z "+line+"\n" for line in log).encode()
         rows[repo,"/releases/tags/v"+q["version"]] = rel
         rows[repo,"/git/ref/tags/v"+q["version"]] = tag
-        oldraw = json.dumps(dict(target_version="2.3.3"))
+        oldraw = json.dumps(dict(target_version=m["from_versions"][0]))
         raw = json.dumps(m)
         ticket = dict(f["ticket"],project=project,action="joint-scope")
         f["event"]["body"] = p.PREFIX+json.dumps(ticket)
@@ -5061,29 +5069,16 @@ class SoftwareJointScopeTests(unittest.TestCase):
                     self.assertIn("CLIENT=NOT_PROVEN;ACTIVATION=NOT_GRANTED;WRITES=0",out.getvalue())
             self.assertNotIn("PRIVATE_JOINT_CHANNEL=PASS",out.getvalue())
 
-    def test_private_issue_scope_and_independent_client_requirement(self):
+    def test_combined_proof_cannot_downgrade(self):
         from scripts import private_joint_release as j
         for project in j.PROFILES:
-            f=PrivateJointReleaseTests().fixture(project)
-            q=f["q"]; main=q["integrated_source"]; rows=f["rows"]; repo=f["repo"]
-            rr=rows[repo,""]; owner=f["go"]["user"]
-            rows[repo,"/git/commits/"+main]=dict(sha=main,tree=dict(sha=q["tree"]),
-                parents=[dict(sha="8"*40),dict(sha=q["source"])])
-            rows[repo,"/pulls/41"]=dict(number=41,state="closed",merged=True,user=owner,merged_by=owner,
-                merge_commit_sha=main,base=dict(ref="main",repo=rr),head=dict(sha=q["source"],repo=rr))
-            rows[repo,"/commits/"+main+"/pulls?per_page=100"]=[
-                dict(number=41,state="closed",user=owner,base=dict(ref="main"),merged_at="2025-12-31T00:00:00Z",merge_commit_sha=main)]
-            f["ticket"]["action"]="joint-scope"
-            f["event"]["body"]=p.PREFIX+json.dumps(f["ticket"])
-            refs=dict(channel_pr=30,channel_source="4"*40,publisher_comment=21,publisher_run=20,publisher_job=24)
-            prefix=j.INPUT+f["ticket"]["private_ticket"]+"\n"
-            f["evidence"]["body"]=prefix+json.dumps(refs)
-            self.assertEqual(self.invoke(f),"SCOPE_ONLY")
-            f["evidence"]["body"]=prefix+json.dumps(dict(refs,publisher_job=25))
-            with self.assertRaises(ValueError):self.invoke(f)
-            f["evidence"]["body"]=prefix+json.dumps(refs)
-            f["release"]["body"]="missing"
-            with self.assertRaises(ValueError):self.invoke(f)
+            q=PrivateJointReleaseTests().q(project)
+            self.assertEqual(j.proof_route(q,private=True),"joint-channel")
+            with self.assertRaises(ValueError):j.proof_route(q,private=False)
+        q=req("APP08","0.1.8")
+        self.assertEqual(j.proof_route(q,private=False),"app08-issued-staged")
+        for mutation in (dict(action="resume"),dict(reviewed_control={}),dict(integrated_tree="9"*40)):
+            with self.assertRaises(ValueError):j.proof_route(dict(q,**mutation),private=False)
 
     def test_retained_origins_bound_to_approved_predecessor(self):
         from scripts import private_joint_release as j
@@ -5100,3 +5095,70 @@ class SoftwareJointScopeTests(unittest.TestCase):
             if accepted:self.assertEqual(self.invoke(f),"SCOPE_ONLY")
             else:
                 with self.assertRaises(ValueError):self.invoke(f)
+
+    def test_plan_before_ids_matches_actual_readback_for_every_route(self):
+        from scripts import private_joint_release as j
+        for project in j.ROUTES:
+            with self.subTest(project=project):
+                f=self.fixture(project)
+                m=f["manifest"]
+                before=dict(m,target_version="2.3.3",from_versions=["2.3.2"],release_tag="v2.3.3")
+                for k in ("asset_name","full_asset_name","release_asset"):
+                    if k in before:before[k]=before[k].replace("2.3.4","2.3.3")
+                if project=="APP07":before.update(version="2.3.3",supported_from=["2.3.2"])
+                if project=="APP08":
+                    f["q"]=req(project,"0.1.8")
+                    m=json.loads(json.dumps(m).replace("2.3.4","0.1.8").replace("2.3.3","0.1.7"))
+                    before=json.loads(json.dumps(before).replace("2.3.3","0.1.7").replace("2.3.2","0.1.6"))
+                if project in j.PROFILES:
+                    f=PrivateJointReleaseTests().fixture(project)
+                    m=f["manifest"]
+                    previous=m["from_versions"][0]
+                    before=dict(m,target_version=previous,from_versions=[previous.rsplit(".",1)[0]+".1"],
+                                release_tag="v"+previous,asset_name=m["asset_name"].replace(m["target_version"],previous))
+                old=j.canonical(before)
+                raw=p.PREFIX+json.dumps(f["q"],ensure_ascii=False,indent=2)
+                opaque=p.PREFIX+json.dumps(f["mark"]["request"]) if project in j.PROFILES else None
+                plan={k:v for k,v in m.items() if k not in j.assigned_fields(project)}
+                out=j.prepare_scope(raw,old,plan,ticket_body=opaque)
+                actual=out["decision_inputs"]
+                self.assertEqual(actual["predecessor_blob"],p.blob(old))
+                self.assertEqual(actual["manifest_plan_sha256"],j.manifest_plan(m,project))
+                self.assertNotIn("scopes",actual)
+                self.assertNotIn("expires_at",actual)
+                self.assertEqual(out["path"],f["path"])
+                mode="app08-issued-staged" if project=="APP08" else "joint-channel" if opaque else "joint-scope"
+                self.assertEqual(out["route"],mode)
+                expected=raw.encode() if project=="APP08" else j.canonical(f["q"])
+                self.assertEqual(actual["publisher_request_sha256"],p.sha(expected))
+                for changed in (dict(plan,asset_bytes=888),dict(plan,asset_id=8),
+                                dict(plan,repository_id=5),dict(plan,release_product_tree="0"*40)):
+                    with self.assertRaises(ValueError):
+                        j.prepare_scope(raw,old,changed,ticket_body=opaque)
+                if opaque:
+                    with self.assertRaises(ValueError):
+                        j.prepare_scope(raw,old,plan,ticket_body=opaque.replace("issue","verify"))
+
+    def test_private_scope_uses_resolved_issue_and_cannot_skip_cleanup(self):
+        for f in (self.fixture("APP03"),self.fixture("APP07",exact_main=True)):
+            with self.subTest(project=f["q"]["project"]):
+                self.check_private_scope(f)
+
+    def check_private_scope(self,f):
+        rows=f["rows"]; repo=f["repo"]
+        public=rows[p.REPO,"/issues/comments/21"]
+        resolved=public["body"]
+        public["body"]=p.PREFIX+json.dumps(dict(f["ticket"],action="issue"))
+        private=dict(f["go"],id=22,body="VF-S03-PRIVATE-V1 "+f["ticket"]["private_ticket"]+"\n"+resolved,
+                     created_at="2026-01-01T00:02:00Z",updated_at="2026-01-01T00:02:00Z")
+        rows[repo,"/issues/41/comments?per_page=100"].append(private)
+        rows[repo,"/issues/comments/22"]=private
+        lines=["SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+x for x in
+               ("admit","verify","authority-recheck","recheck","issue","readback")]
+        path=(p.REPO,"/actions/jobs/24/logs")
+        def log(items):
+            return "".join("2026-01-01T00:13:00Z "+x+"\n" for x in items).encode()
+        rows[path]=log(lines+["SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"])
+        self.assertEqual(self.invoke(f),"SCOPE_ONLY")
+        rows[path]=log(lines)
+        with self.assertRaisesRegex(ValueError,"PRIVATE_JOINT_PUBLISHER_EVIDENCE"):self.invoke(f)

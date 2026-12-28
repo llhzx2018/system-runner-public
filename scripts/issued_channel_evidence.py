@@ -64,19 +64,12 @@ def same_repo(row, name, rid):
            and row.get("default_branch") == "main", "ISSUED_REPOSITORY")
 
 
-def issued_metadata(project, path, manifest, product_repo, channel_repo, release, tag, commit):
-    """Return bounded observed identity only; never call a writer or accept GO.
-
-    The caller still validates canonical manifest bytes, actual Git channel
-    state and complete candidate diff, owning schema/runtime, original bytes
-    and actual installed-client positive/negative behavior in existing gates.
-    """
+def manifest_identity(project, path, manifest):
+    """Shared pre-issue and post-issue facts. No provider IDs are invented."""
     p.need(project in ROUTES and isinstance(manifest, dict), "ISSUED_PROFILE")
     route, package, wp = ROUTES[project]
     repo, rid, protocol, _ = p.profile(project)
-    ch, cid = p.profile(channel_owner(project))[:2]
-    same_repo(product_repo, repo, rid)
-    same_repo(channel_repo, ch, cid)
+    cid = p.profile(channel_owner(project))[1]
     m = manifest
     project_id = "S01" if wp else {"APP07":"P01_STARTNEW", "APP08":"VF-DOC"}.get(project, protocol)
     component = protocol if wp else "APP"
@@ -128,9 +121,28 @@ def issued_metadata(project, path, manifest, product_repo, channel_repo, release
                                    ("release_asset_bytes","asset_bytes"),("release_asset_sha256","asset_sha256"))),
                "ISSUED_STARTNEW")
     source, tree = m.get("release_product_commit"), m.get("release_product_tree")
-    p.need(p.match(p.HEX, source) and p.match(p.HEX, tree) and p.pos(m.get("release_id"))
+    p.need(p.match(p.HEX, source) and p.match(p.HEX, tree)
            and m.get("release_tag") == "v"+version and m.get("asset_name") == package.format(v=version),
            "ISSUED_SOURCE_IDENTITY")
+    if project == "APP06":
+        p.need(m.get("full_asset_name") == "VF_AdOps_V"+version+"_FULL.zip", "ISSUED_ADOPS_FULL")
+    return source, tree, version
+
+
+def issued_metadata(project, path, manifest, product_repo, channel_repo, release, tag, commit):
+    """Return bounded observed identity only; never call a writer or accept GO.
+
+    The caller still validates canonical manifest bytes, actual Git channel
+    state and complete candidate diff, owning schema/runtime, original bytes
+    and actual installed-client positive/negative behavior in existing gates.
+    """
+    m = manifest
+    source, tree, version = manifest_identity(project, path, m)
+    repo, rid = p.profile(project)[:2]
+    ch, cid = p.profile(channel_owner(project))[:2]
+    same_repo(product_repo, repo, rid)
+    same_repo(channel_repo, ch, cid)
+    p.need(p.pos(m.get("release_id")), "ISSUED_SOURCE_IDENTITY")
     p.need(isinstance(tag, dict) and tag.get("ref") == "refs/tags/v"+version
            and isinstance(tag.get("object"), dict) and tag["object"].get("type") == "commit"
            and tag["object"].get("sha") == source and isinstance(commit, dict)
@@ -142,7 +154,6 @@ def issued_metadata(project, path, manifest, product_repo, channel_repo, release
     rows = release_assets(project, version, release)
     spec = manifest_asset(rows, m)
     if project == "APP06":
-        p.need(m.get("full_asset_name") == "VF_AdOps_V"+version+"_FULL.zip", "ISSUED_ADOPS_FULL")
         full = manifest_asset(rows, m, "full_asset")
         p.need(full["id"] != spec["id"], "ISSUED_ADOPS_FULL")
     return {"project": project, "repository_id": rid, "channel_repository_id": cid,
