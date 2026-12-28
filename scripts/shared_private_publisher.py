@@ -2585,6 +2585,12 @@ def public_input(body):
     ticket = load(body[len(PREFIX):])
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
+    if ticket.get("action") == "joint-channel":
+        need(set(ticket) == {"action","project","private_ticket","control"}
+             and ticket.get("project") in ("APP102","APP103")
+             and match(HEX,ticket.get("control")) and match(r"[0-9a-f]{32}",ticket.get("private_ticket")),
+             "PRIVATE_TICKET")
+        return ticket
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
          ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "APP08", "SYS02", "APP101", "APP102", "APP103")
          and ticket["action"] in ("verify", "issue", "resume")
@@ -3429,7 +3435,7 @@ def staged_original_bytes(q, root):
         need(blob(raw) == a["blob"], "STAGED_BLOB")
 
 
-def publish(api, q, root):
+def publish(api, q, root, *, joint_binding=None):
     staged(q, root)
     repo = scope(api, q["project"], write=True)
     main_identity(api, repo, q)
@@ -3461,15 +3467,21 @@ def publish(api, q, root):
     main_identity(api, repo, q)
     sole_draft(api, repo, tag, rid, q["source"],
                 allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
+    final_data={"draft": False, "make_latest": "true", "target_commitish": q["source"]}
+    if joint_binding is not None:
+        from scripts.private_joint_release import receipt_notes
+        final_data["body"]=receipt_notes(q,joint_binding,rid,ids)
     final = publisher_operation("PUBLISH", get, api, repo, "/releases/" + str(rid), method="PATCH",
-                data={"draft": False, "make_latest": "true", "target_commitish": q["source"]})
+                data=final_data)
     release_identity(final, tag, q["source"], False, rid)
     exact_assets(final, specs, ids)
+    if joint_binding is not None:
+        need(final.get("body")==final_data["body"],"PRIVATE_JOINT_RECEIPT")
     write_private(root / "issued.json", json.dumps({"release": rid, "assets": ids}).encode())
     print("SHARED_PUBLISHER_RELEASE=" + str(rid), flush=True)
 
 
-def readback(api, q, root):
+def readback(api, q, root, *, joint_binding=None):
     staged(q, root)
     repo = scope(api, q["project"])
     tag = release_tag(q)
@@ -3481,11 +3493,21 @@ def readback(api, q, root):
     release_identity(rel, tag, q["source"], False, receipt["release"])
     specs, ids = assets(q), receipt["assets"]
     exact_assets(rel, specs, ids)
+    if joint_binding is not None:
+        from scripts.private_joint_release import receipt_notes
+        expected=receipt_notes(q,joint_binding,receipt["release"],ids)
+        need(rel.get("body")==expected,"PRIVATE_JOINT_RECEIPT")
     for name, a in sorted(specs.items()):
         b = remote_bytes(api, repo, ids[name], a)
         need(b == local_file(root, name), "REMOTE_ORIGINAL_BYTES")
         print("SHARED_PUBLISHER_REMOTE_ASSET=PASS;RELEASE=" + str(rel["id"]) +
               ";ASSET=" + str(ids[name]) + ";BYTES=" + str(len(b)) + ";SHA256=" + a["sha256"])
+    if joint_binding is not None:
+        final=get(api,repo,"/releases/tags/"+tag)
+        release_identity(final,tag,q["source"],False,receipt["release"])
+        exact_assets(final,specs,ids)
+        need(final.get("body")==expected and all(final.get(k)==rel.get(k) for k in
+             ("created_at","updated_at","published_at")),"PRIVATE_JOINT_RECEIPT")
     print("SHARED_PUBLISHER_FORMAL_RELEASE=PASS;ASSETS=" + str(len(specs)))
 
 
@@ -4291,14 +4313,22 @@ def cli(phase):
     receipt_scope = PRIVATE_DENIAL_RECEIPTS.set(receipts)
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            execute_phase(phase, q, c, number)
+            outcome=execute_phase(phase, q, c, number)
     except Exception as exc:
         # The private phase suppresses all ordinary output. Only receipts
         # constructed by the API transport can cross that boundary.
         for receipt in receipts:
             print(receipt, flush=True)
         reason = str(exc) if isinstance(exc, ValueError) else ""
-        safe = {"PRIVATE_MAIN", "PRIVATE_PRS", "PRIVATE_MERGE", "PRIVATE_COMMENTS",
+        safe = {"PRIVATE_JOINT_BINDING","PRIVATE_JOINT_RECEIPT","PRIVATE_JOINT_TIME",
+                "PRIVATE_JOINT_OWNER","PRIVATE_JOINT_RECORD","PRIVATE_JOINT_SCOPE","PRIVATE_JOINT_EXPIRED",
+                "PRIVATE_JOINT_RUN","PRIVATE_JOINT_JOB","PRIVATE_JOINT_STEP","PRIVATE_JOINT_CHRONOLOGY",
+                "PRIVATE_JOINT_ASSET_TIME","PRIVATE_JOINT_PUBLISHER_EVIDENCE","PRIVATE_JOINT_CHANNEL_PR",
+                "PRIVATE_JOINT_CHANNEL_TREE","PRIVATE_JOINT_CHANNEL_DIFF","PRIVATE_JOINT_CHANNEL_BLOB",
+                "PRIVATE_JOINT_CHANNEL_LINEAGE","PRIVATE_JOINT_CLIENT_REQUEST","PRIVATE_JOINT_CLIENT_TIME",
+                "PRIVATE_JOINT_CLIENT_EVIDENCE","PRIVATE_JOINT_PROFILE","PRIVATE_JOINT_CANCELLED",
+                "PRIVATE_JOINT_OWNER_ORDER","PRIVATE_JOINT_EVIDENCE_ORDER","PRIVATE_JOINT_DRIFT","PRIVATE_JOINT_PHASE",
+                "PRIVATE_MAIN", "PRIVATE_PRS", "PRIVATE_MERGE", "PRIVATE_COMMENTS",
                 "PRIVATE_UNIQUE", "PRIVATE_OWNER", "PRIVATE_BINDING", "PRIVATE_DRIFT",
                 "APP08_RECOVERY_REQUEST", "APP08_RECOVERY_PROOFS", "APP08_RECOVERY_VERIFY",
                 "APP08_RECOVERY_CONTROL_DIFF", "APP08_RECOVERY_CONTROL_HISTORY", "APP08_RECOVERY_ORIGINAL_PR",
@@ -4377,6 +4407,10 @@ def cli(phase):
     # successfully verified original issue. No old resume can acquire it.
     if phase == "verify" and q["action"] == "issue":
         print(DRAFT_WRITER_CONTRACT.decode("ascii"), flush=True)
+    if phase=="readback" and outcome is True:
+        print("SHARED_PUBLISHER_PRIVATE_JOINT_RECEIPT=PASS",flush=True)
+    if phase=="joint-channel" and outcome is True:
+        print("SHARED_PUBLISHER_PRIVATE_JOINT_CHANNEL=PASS;WRITES=0",flush=True)
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
 
@@ -4394,6 +4428,10 @@ def execute_phase(phase, q, c, number):
             f.write("mode=" + q["action"] + "\n")
     else:
         need(root.is_dir() and not root.is_symlink() and load(local_file(root, "admitted.json")) == mark, "ADMISSION_MARKER")
+        if q["action"]=="joint-channel":
+            need(phase=="joint-channel","PRIVATE_JOINT_PHASE")
+            from scripts.private_joint_release import gate
+            return gate(ReadOnly(),q,c)
         if "private_ticket" in q:
             ticket = q
             need(phase == "verify" or (ticket["action"] in ("issue", "resume") and
@@ -4508,13 +4546,24 @@ def execute_phase(phase, q, c, number):
         elif phase == "issue":
             need(load(local_file(root, "authority.json")) == mark and
                  load(local_file(root, "authorized.json")) == mark, "FINAL_ADMISSION")
-            publisher_operation("ISSUE", publish, api, q, root)
+            from scripts.private_joint_release import binding_from_mark
+            binding=binding_from_mark(q,mark)
+            if binding is None:
+                publisher_operation("ISSUE", publish, api, q, root)
+            else:
+                publisher_operation("ISSUE", publish, api, q, root,joint_binding=binding)
         elif phase == "resume":
             need(load(local_file(root, "authority.json")) == mark and
                  load(local_file(root, "authorized.json")) == mark, "FINAL_ADMISSION")
             publisher_operation("RESUME", resume_publish, api, q, root)
         elif phase == "readback":
-            publisher_operation("READBACK", readback, api, q, root)
+            from scripts.private_joint_release import binding_from_mark
+            binding=binding_from_mark(q,mark)
+            if binding is None:
+                publisher_operation("READBACK", readback, api, q, root)
+            else:
+                publisher_operation("READBACK", readback, api, q, root,joint_binding=binding)
+                return True
         else:
             raise ValueError("PHASE")
     print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
