@@ -5,7 +5,7 @@ import datetime as dt
 import json
 
 from scripts import shared_private_publisher as p
-from scripts.issued_channel_evidence import ROUTES, channel_owner, issued_metadata, version_tuple
+from scripts.issued_channel_evidence import ROUTES, channel_owner, issued_metadata, manifest_identity, version_tuple
 
 PROFILES = {
     "APP102": ((1,21,1122), "app102-native-acceptance.yml",
@@ -55,7 +55,7 @@ def binding_from_mark(q,mark):
                         "private_ticket":ticket["private_ticket"]}
            and p.match(r"[0-9a-f]{32}",ticket["private_ticket"]),"PRIVATE_JOINT_BINDING")
     return dict(ticket=ticket["private_ticket"],run=int(mark["run"]),
-                publisher_comment=mark["comment"],private_comment=r["comment"],request_sha256=p.sha(canonical(q)))
+                publisher_comment=mark["comment"],private_comment=r["comment"],request_sha256=request_digest(q))
 
 
 def receipt_notes(q,binding,rid,ids):
@@ -99,7 +99,7 @@ def comment_record(api,repo,pr,rows,prefix):
     return row,p.load(row["body"][len(prefix):])
 
 
-def manifest_plan(m, project=None):
+def assigned_fields(project):
     # Only server-assigned fields. issued_metadata independently binds the
     # extra IDs to the real FULL asset and the local atomic alias respectively.
     assigned = {"release_id", "asset_id", "released_at"}
@@ -107,7 +107,85 @@ def manifest_plan(m, project=None):
         assigned.add("full_asset_id")
     if project == "APP07":
         assigned.add("release_asset_id")
+    return assigned
+
+
+def manifest_plan(m, project=None):
+    assigned = assigned_fields(project)
     return p.sha(canonical({k: v for k, v in m.items() if k not in assigned}))
+
+
+def request_digest(q, *, exact_body=None):
+    # The existing staged client commits to the unmodified issue comment.
+    # The private protocol commits to resolved JSON, never the public ticket.
+    if exact_body is not None:
+        return p.sha(exact_body.encode("utf-8"))
+    return p.sha(canonical(q))
+
+
+def validate_lineage(prev, m, *, retained_origins):
+    old = prev["target_version"]
+    prior = version_tuple(old)
+    target = version_tuple(m["target_version"])
+    sources = m.get("from_versions")
+    allowed = prev.get("from_versions", []) if retained_origins else []
+    p.need(isinstance(sources, list) and isinstance(allowed, list)
+           and 1 <= len(sources) <= 32 and len(set(sources)) == len(sources)
+           and old in sources and all(x == old or x in allowed for x in sources)
+           and all(version_tuple(x) < target for x in sources)
+           and target[:2] == prior[:2] and target[2] == prior[2]+1,
+           "PRIVATE_JOINT_CHANNEL_LINEAGE")
+
+
+def staged_client(project, version):
+    # Existing issued-client compatibility boundary, shared with the native verifier.
+    return (project == "APP08" and p.match(r"0\.1\.[1-9][0-9]{0,5}",version)
+            and int(version.rsplit(".",1)[-1]) >= 8)
+
+
+def proof_route(q, *, private):
+    """Select before dispatch. Never downgrade an applicable combined proof."""
+    p.need(q.get("project") in ROUTES and q.get("action") == "issue"
+           and not ({"reviewed_control", "resume_release_id", "resume_issue"} & q.keys())
+           and q.get("integrated_tree", q["tree"]) == q["tree"], "PRIVATE_JOINT_PROFILE")
+    if supported(q):
+        p.need(private, "PRIVATE_JOINT_BINDING")
+        return "joint-channel"
+    if staged_client(q["project"], q["version"]):
+        p.need(not private and "integrated_source" not in q, "APP08_JOINT_NORMAL_ISSUE")
+        return "app08-issued-staged"
+    return "joint-scope"
+
+
+def prepare_scope(request_body, predecessor, plan, *, ticket_body=None):
+    """Pure private preparation. No GO, expiry, network, action or mutation."""
+    private = ticket_body is not None
+    p.need(isinstance(predecessor, bytes)
+           and isinstance(plan, dict), "PRIVATE_JOINT_RECORD")
+    q = p.validate(request_body, private=private)
+    project = q.get("project")
+    route = proof_route(q, private=private)
+    if private:
+        ticket = p.public_input(ticket_body)
+        p.need("private_ticket" in ticket and all(ticket[k] == q[k] for k in
+               ("project","control","action")), "PRIVATE_JOINT_BINDING")
+    previous = p.load(predecessor)
+    path = ROUTES[project][0]
+    manifest_identity(project, path, previous)
+    p.need(not (assigned_fields(project) & plan.keys())
+           and manifest_identity(project, path, plan) == (q["source"], q["tree"], q["version"]),
+           "PRIVATE_JOINT_SCOPE")
+    specs = p.assets(q)
+    prefixes = ("asset", "full_asset") if "full_asset_id" in assigned_fields(project) else ("asset",)
+    for prefix in prefixes:
+        spec = specs[plan[prefix+"_name"]]
+        p.need(plan.get(prefix+"_bytes") == spec["bytes"]
+               and plan.get(prefix+"_sha256") == spec["sha256"], "PRIVATE_JOINT_BINDING")
+    validate_lineage(previous, plan, retained_origins=route == "joint-scope")
+    return {"route": route, "channel_owner": channel_owner(project), "path": path,
+            "decision_inputs": dict(project=project, version=q["version"],
+                publisher_request_sha256=request_digest(q, exact_body=request_body if route == "app08-issued-staged" else None),
+                predecessor_blob=p.blob(predecessor), manifest_plan_sha256=manifest_plan(plan, project))}
 
 
 def conditional_scope(a, project, old, m, created, now, *, prefix="PRIVATE_JOINT"):
@@ -128,7 +206,7 @@ def conditional_scope(a, project, old, m, created, now, *, prefix="PRIVATE_JOINT
 
 def owner_scope(a,q,old,m,created,now):
     expires = conditional_scope(a, q["project"], old, m, created, now)
-    p.need(a["version"] == q["version"] and a["publisher_request_sha256"] == p.sha(canonical(q)),
+    p.need(a["version"] == q["version"] and a["publisher_request_sha256"] == request_digest(q),
            "PRIVATE_JOINT_SCOPE")
     return expires
 
@@ -161,11 +239,11 @@ def logs(api,repo,job):
     return p.app06_job_lines(p.get(api,repo,"/actions/jobs/"+str(job["id"])+"/logs",binary=True))
 
 
-def verify_publisher(api,q,rel,receipt,comment,approved,expires,now,*,job_id=None):
+def verify_publisher(api,q,rel,receipt,comment,approved,expires,now):
     b=receipt["binding"]
-    p.need(supported(q) and b["request_sha256"]==p.sha(canonical(q))
+    p.need(supported(q) and b["request_sha256"]==request_digest(q)
            and rel.get("body")==receipt_notes(q,b,receipt["release"],receipt["assets"]),"PRIVATE_JOINT_RECEIPT")
-    return issue_proof(api, q, rel, receipt, comment, approved, expires, now, private=True, bound=True, job_id=job_id)
+    return issue_proof(api, q, rel, receipt, comment, approved, expires, now, private=True, bound=True)
 
 
 def issue_proof(api, q, rel, receipt, comment, approved, expires, now, *, private, bound, job_id=None):
@@ -232,19 +310,9 @@ def channel_candidate(api,q,number,rel,receipt,*,scope_only=False):
            and {k for k in old.keys()|new.keys() if old.get(k)!=new.get(k)}=={path},"PRIVATE_JOINT_CHANNEL_DIFF")
     raw,blob=p.text_at(api,ch,ht,path);oldraw,oldblob=p.text_at(api,ch,bt,path)
     p.need(blob==new[path][2]==p.blob(raw.encode()) and oldblob==old[path][2]==p.blob(oldraw.encode()),"PRIVATE_JOINT_CHANNEL_BLOB")
-    m,prev=p.load(raw),p.load(oldraw);v,prior=version_tuple(m["target_version"]),version_tuple(prev["target_version"])
-    # The native plugin jobs have a single adjacent predecessor. Other
-    # clients may retain additional *already supported* upgrade origins.
-    sources = m.get("from_versions")
-    origins = [prev["target_version"]]
-    if scope_only:
-        prior_origins = prev.get("from_versions", [])
-        p.need(isinstance(prior_origins, list), "PRIVATE_JOINT_CHANNEL_LINEAGE")
-        origins.extend(prior_origins)
-    p.need(isinstance(sources, list) and prev["target_version"] in sources
-           and all(x in origins for x in sources)
-           and v[:2]==prior[:2] and v[2]==prior[2]+1
-           and m.get("target_version")==q["version"] and m.get("release_product_commit")==q["source"]
+    m,prev=p.load(raw),p.load(oldraw)
+    validate_lineage(prev, m, retained_origins=scope_only)
+    p.need(m.get("target_version")==q["version"] and m.get("release_product_commit")==q["source"]
            and m.get("release_product_tree")==q["tree"] and m.get("release_id")==receipt["release"]
            and m.get("asset_id")==receipt["assets"].get(m.get("asset_name")),"PRIVATE_JOINT_CHANNEL_LINEAGE")
     tag=p.get(api,repo,"/git/ref/tags/"+p.release_tag(q));commit=p.commit_tree(api,repo,q["source"],q["tree"])
@@ -393,11 +461,12 @@ def scope_gate(api, ticket, event, *, now=None):
         q = resolved["request"]
     else:
         q = request
-    p.need(q["project"] == project and q["action"] == "issue" and q["control"] == ticket["control"]
+    p.need(proof_route(q, private=private) == "joint-scope" and q["project"] == project
+           and q["control"] == ticket["control"]
            and q.get("integrated_source", q["source"]) == main
-           and q["source"] == (source if "integrated_source" in q else main)
-           and q.get("integrated_tree", q["tree"]) == q["tree"]
-           and not ({"reviewed_control","resume_release_id","resume_issue"} & q.keys()),
+           # The validated request may name the exact qualified merge itself.
+           # gov_owning below rechecks its existing product-specific proof.
+           and q["source"] in (source, main),
            "PRIVATE_JOINT_BINDING")
     registry = p.gov_registry(api, q["gov"])
     for k in {project, channel_owner(project)}:
@@ -411,15 +480,9 @@ def scope_gate(api, ticket, event, *, now=None):
     old, m, facts = channel_candidate(api, q, refs["channel_pr"], rel, receipt, scope_only=True)
     p.need(facts["channel_source"] == refs["channel_source"], "PRIVATE_JOINT_CHANNEL_TREE")
     expires = owner_scope(approval, q, old, m, approved, now)
-    if private and supported(q):
-        b = binding_from_mark(q, dict(run=str(binding["run"]), comment=binding["publisher_comment"],
-                                      request=request, private=resolved))
-        receipt["binding"] = b
-        done = verify_publisher(api, q, rel, receipt, comment, approved, expires, now, job_id=refs["publisher_job"])
-    else:
-        p.need(rel.get("body") == p.release_notes(q), "PRIVATE_JOINT_RECEIPT")
-        done = issue_proof(api, q, rel, receipt, comment, approved, expires, now,
-                           private=private, bound=False, job_id=refs["publisher_job"])
+    p.need(rel.get("body") == p.release_notes(q), "PRIVATE_JOINT_RECEIPT")
+    done = issue_proof(api, q, rel, receipt, comment, approved, expires, now,
+                       private=private, bound=False, job_id=refs["publisher_job"])
     p.need(done <= stamp(locator["created_at"]) <= stamp(event["created_at"]) <= now,
            "PRIVATE_JOINT_EVIDENCE_ORDER")
     final = p.get(api, repo, tag_path)

@@ -557,3 +557,18 @@ mandatory. No real decision, publication, or activation is made here.
   proof. Missing or stale evidence stops the affected operation. Follow the
   owning channel's independent premerge checks, live readback and manual
   Production boundary.
+
+For private preparation, call the existing scripts.private_joint_release
+module's `prepare_scope(request_body, predecessor, plan, ticket_body=None)`
+before presenting the single decision. Supply the exact full issue body
+including its prefix, unchanged prior channel bytes, planned manifest without
+provider-assigned fields and, for private issuance, the existing opaque ticket
+body. Keep all inputs and digests private. It returns the owning channel,
+path, one applicable proof route and the decision inputs. It supplies neither
+permission nor expiry. Never manufacture a decision from this result.
+
+Use the returned route once. An applicable native combined proof cannot
+fall back to scope-only on failure. The staged comment protocol hashes
+the unmodified Publisher comment, while the shared protocol hashes resolved
+canonical JSON. The same routines check these inputs after issuance. A
+preparation result is never a receipt or permission to issue or activate.

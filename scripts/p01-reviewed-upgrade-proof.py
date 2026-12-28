@@ -1972,10 +1972,10 @@ def app08_joint_gate(api, req, old_blob, m, *, now=None):
     comment=shared.get(api,CONTROL,"/issues/comments/"+str(j["publisher_comment"]))
     # Anchor is the existing merged Publisher PR #5008, never a new issue.
     issued_at=joint_owner_comment(comment,j["publisher_comment"],CONTROL,5008)
-    need(created<=issued_at<expires and
-         shared.sha(comment["body"].encode("utf-8"))==approval["publisher_request_sha256"],
-         "APP08_JOINT_PUBLISHER_BINDING")
     release_request=shared.validate(comment["body"])
+    need(created<=issued_at<expires and
+         joint_release.request_digest(release_request, exact_body=comment["body"])==approval["publisher_request_sha256"],
+         "APP08_JOINT_PUBLISHER_BINDING")
     need(set(release_request)=={"action","project","version","source","tree","hold","hold_tree",
          "gov","owning","control","assets","proofs"}
          and release_request["action"]=="issue" and release_request["project"]=="APP08"
@@ -2103,7 +2103,7 @@ def app08_regular_inputs(api,req):
          and pin==after[path][2]==build.git_blob(raw.encode()),"APP08_REGULAR_CHANNEL_BLOB")
     old_m,m = app08_regular_manifest(old_raw,repo),app08_regular_manifest(raw,repo)
     old,new = m["current_version"],m["target_version"]
-    need(int(new.split(".")[-1])>=8 and old_m["target_version"]==old
+    need(joint_release.staged_client("APP08", new) and old_m["target_version"]==old
          and old_m["release_id"]!=m["release_id"] and old_m["asset_id"]!=m["asset_id"]
          and old_m["release_product_commit"]!=q["source"]
          and m["release_product_commit"]==q["source"] and m["release_product_tree"]==q["tree"]
