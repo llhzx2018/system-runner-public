@@ -125,7 +125,7 @@ def request_digest(q, *, exact_body=None):
     return p.sha(canonical(q))
 
 
-def validate_lineage(prev, m, *, retained_origins):
+def validate_lineage(prev, m, *, retained_origins, request):
     old = prev["target_version"]
     prior = version_tuple(old)
     target = version_tuple(m["target_version"])
@@ -137,6 +137,12 @@ def validate_lineage(prev, m, *, retained_origins):
            and all(version_tuple(x) < target for x in sources)
            and target[:2] == prior[:2] and target[2] == prior[2]+1,
            "PRIVATE_JOINT_CHANNEL_LINEAGE")
+    if p.app02_adjacent_merge(request):
+        # W2 patches support every existing origin plus the current version.
+        # The private ticket cannot authorize dropping a source or migrating data.
+        p.need(retained_origins and set(sources) == set(allowed) | {old}
+               and prev["schema_from"] == m.get("schema_from") == "2401",
+               "PRIVATE_JOINT_CHANNEL_LINEAGE")
 
 
 def staged_client(project, version):
@@ -183,7 +189,7 @@ def prepare_scope(request_body, predecessor, plan, *, ticket_body=None):
         spec = specs[plan[prefix+"_name"]]
         p.need(plan.get(prefix+"_bytes") == spec["bytes"]
                and plan.get(prefix+"_sha256") == spec["sha256"], "PRIVATE_JOINT_BINDING")
-    validate_lineage(previous, plan, retained_origins=route == "joint-scope")
+    validate_lineage(previous, plan, retained_origins=route == "joint-scope", request=q)
     return {"route": route, "channel_owner": channel_owner(project), "path": path,
             "decision_inputs": dict(project=project, version=q["version"],
                 publisher_request_sha256=request_digest(q, exact_body=request_body if route == "app08-issued-staged" else None),
@@ -313,7 +319,9 @@ def channel_candidate(api,q,number,rel,receipt,*,scope_only=False):
     raw,blob=p.text_at(api,ch,ht,path);oldraw,oldblob=p.text_at(api,ch,bt,path)
     p.need(blob==new[path][2]==p.blob(raw.encode()) and oldblob==old[path][2]==p.blob(oldraw.encode()),"PRIVATE_JOINT_CHANNEL_BLOB")
     m,prev=p.load(raw),p.load(oldraw)
-    validate_lineage(prev, m, retained_origins=scope_only)
+    if p.app02_adjacent_merge(q):
+        manifest_identity(project, path, prev)
+    validate_lineage(prev, m, retained_origins=scope_only, request=q)
     p.need(m.get("target_version")==q["version"] and m.get("release_product_commit")==q["source"]
            and m.get("release_product_tree")==q["tree"] and m.get("release_id")==receipt["release"]
            and m.get("asset_id")==receipt["assets"].get(m.get("asset_name")),"PRIVATE_JOINT_CHANNEL_LINEAGE")

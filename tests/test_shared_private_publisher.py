@@ -54,6 +54,38 @@ class PrivateRequestTests(unittest.TestCase):
         self.assertTrue(path.startswith("repos/"+self.repo))
         return self.routes[path.removeprefix("repos/"+self.repo)]
 
+    def test_app02_patch_uses_current_private_merge_and_joint_scope_only(self):
+        from scripts import private_joint_release as joint
+        self.repo, rid, _, _ = p.profile("APP02")
+        self.routes[""].update(full_name=self.repo, id=rid)
+        self.row["issue_url"] = "https://api.github.com/repos/"+self.repo+"/issues/42"
+        self.pr["head"]["sha"] = "8"*40
+        q = req("APP02", "2.5.173")
+        q.update(source=self.pr["head"]["sha"], integrated_source=H, integrated_tree=q["tree"])
+        q["proofs"][0].update(repo="OWNING", head=q["source"])
+        ticket = dict(self.ticket, project="APP02")
+        def read(request):
+            self.row["body"] = "VF-S03-PRIVATE-V1 "+ticket["private_ticket"]+"\n"+p.PREFIX+json.dumps(request)
+            public = p.public_input(p.PREFIX+json.dumps(dict(ticket, action=request["action"])))
+            return p.private_request(self, public, self.event)["request"]
+        self.assertEqual(joint.proof_route(read(q), private=True), "joint-scope")
+        self.assertEqual(read(dict(q, action="verify", proofs=[]))["action"], "verify")
+        with self.assertRaisesRegex(ValueError, "PRIVATE_REQUIRED"):
+            parse(q)
+        with self.assertRaisesRegex(ValueError, "PRIVATE_TICKET"):
+            read(dict(q, action="resume"))
+        with self.assertRaisesRegex(ValueError, "PRIVATE_BINDING"):
+            read(dict(q, integrated_tree="9"*40))
+        with patch.dict(self.pr["head"], sha="3"*40), self.assertRaisesRegex(ValueError, "PRIVATE_BINDING"):
+            read(q)
+        with patch.dict(q["proofs"][0], head="4"*40), self.assertRaisesRegex(ValueError, "ACCEPTANCE_HEAD"):
+            read(q)
+        with patch.dict(q["proofs"][0], repo="SYS03", step=p.PUBLISHER_VERIFY_STEP), self.assertRaisesRegex(ValueError, "ACCEPTANCE_REQUIRED"):
+            read(q)
+        old = req("APP02", "2.5.132")
+        with self.assertRaisesRegex(ValueError, "PRIVATE_BINDING"):
+            read(dict(old, source=q["source"], integrated_source=H, integrated_tree=old["tree"]))
+
     def test_review_probe_only_reads_registered_endpoints(self):
         repo="repos/"+self.repo
         self.routes[""]["permissions"]={"push":True}
@@ -1578,6 +1610,41 @@ class IntegratedIdentityTests(unittest.TestCase):
         api.after = api.before + [after]
         api.before = api.before + [before]
         return q, api
+
+    def test_app02_ordinary_patch_does_not_require_historical_workflow_replacement(self):
+        repo = p.profile("APP02")[0]
+        parent = "8"*40
+        class Merged(IntegrationAPI):
+            def call(self, path, **kw):
+                if path.endswith("/git/commits/"+parent):
+                    return dict(sha=parent, tree=dict(sha="9"*40))
+                row = super().call(path, **kw)
+                if path.endswith("/git/commits/"+self.q["integrated_source"]):
+                    row["parents"] = [dict(sha=k) for k in parents]
+                return row
+        for patch_number in (133, 865):
+            q = req("APP02", "2.5."+str(patch_number))
+            q.update(integrated_source="2"*40, integrated_tree=q["tree"])
+            parents = [parent, q["source"]]
+            api = Merged(q)
+            with patch.object(p, "text_at", return_value=("2.5."+str(patch_number-1), H)) as version:
+                p.main_identity(api, repo, q)
+                version.assert_called_once_with(api, repo, "9"*40, "VERSION")
+                for key, value, reason in (("main", H, "MAIN_DRIFT"), ("truncated", True, "TRUNCATED"),
+                                           ("merge_base", parent, "NOT_MERGED")):
+                    bad = Merged(q)
+                    setattr(bad, key, value)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        p.main_identity(bad, repo, q)
+            with patch.object(p, "text_at", return_value=("2.5.131", H)), self.assertRaisesRegex(ValueError, "PREVIOUS_VERSION"):
+                p.main_identity(api, repo, q)
+            for parents in ([parent], [q["source"], parent], [parent, H, H], [parent, "7"*40]):
+                with self.assertRaisesRegex(ValueError, "PRODUCT_PARENTS"):
+                    p.main_identity(api, repo, q)
+        for version in ("2.5.132", "2.6.133"):
+            old = dict(q, version=version)
+            with self.assertRaisesRegex(ValueError, "NOT_WHITELISTED"):
+                p.main_identity(Merged(old), repo, old)
 
     def test_app02_reviewed_workflow_exact_replacement(self):
         q, api = self.app02_dual()
@@ -5166,6 +5233,28 @@ class SoftwareJointScopeTests(unittest.TestCase):
             if accepted:self.assertEqual(self.invoke(f),"SCOPE_ONLY")
             else:
                 with self.assertRaises(ValueError):self.invoke(f)
+
+    def test_app02_joint_plan_preserves_all_w2_sources_without_assigning_ids(self):
+        from scripts import private_joint_release as j
+        project = "APP02"
+        q = req(project, "2.5.174")
+        q.update(integrated_source="2"*40, integrated_tree=q["tree"])
+        ticket = dict(action="issue", project=project, private_ticket="9"*32, control=q["control"])
+        m = self.fixture(project)["manifest"]
+        def manifest(v, sources):
+            return dict(m, target_version=v, from_versions=sources, release_tag="v"+v,
+                        schema_from="2401", schema_to="2401", asset_name="VF_Library_V"+v+"_UPDATE.zip")
+        before = manifest("2.5.173", ["2.5.171", "2.5.172"])
+        target = manifest(q["version"], before["from_versions"] + [before["target_version"]])
+        plan = {k:v for k,v in target.items() if k not in j.assigned_fields(project)}
+        def prepare(**changes):
+            return j.prepare_scope(p.PREFIX+json.dumps(q), j.canonical(before), dict(plan, **changes),
+                                   ticket_body=p.PREFIX+json.dumps(ticket))
+        self.assertEqual(prepare()["route"], "joint-scope")
+        for changes in (dict(from_versions=["2.5.173"]), dict(schema_from="2402", schema_to="2402"),
+                        dict(from_versions=["2.5.170", "2.5.173"]), dict(asset_id=1)):
+            with self.assertRaises(ValueError):
+                prepare(**changes)
 
     def test_plan_before_ids_matches_actual_readback_for_every_route(self):
         from scripts import private_joint_release as j
