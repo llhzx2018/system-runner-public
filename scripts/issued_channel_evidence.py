@@ -1,0 +1,147 @@
+"""Read-only common issued evidence. No credential, network or write authority.
+
+Inputs must come from the existing independently admitted owning readers.
+Metadata agreement is not actual download, client consumption or Owner GO.
+"""
+from scripts import shared_private_publisher as p
+
+# Product differences only. Repository IDs and full asset sets are owned by
+# Publisher.PROFILES; channel paths and package roles are not inferred from input.
+ROUTES = {
+    "APP01": ("projects/P01-PERMANENT.json", "VF_Start_V{v}_UPDATE.zip", None),
+    "APP02": ("projects/P02-PERMANENT.json", "VF_Library_V{v}_UPDATE.zip", None),
+    "APP03": ("projects/P04-PERMANENT.json", "VF_Infra_V{v}_UPDATE.zip", None),
+    "APP06": ("projects/P08-ADOPS-PERMANENT.json", "VF_AdOps_V{v}_UPDATE.zip", None),
+    "APP07": ("updates/channel.json", "vf-startnew-atomic-v{v}.zip", None),
+    "APP08": ("projects/VF-DOC-PERMANENT.json", "vf-doc-{v}-atomic.zip", None),
+    "APP101": ("projects/S01-C01-PERMANENT.json", "vf-tools-theme_V{v}.zip", ("THEME", "vf-tools-theme")),
+    "APP102": ("projects/S01-C02-PERMANENT.json", "vf-tools-ops_V{v}.zip", ("PLUGIN", "vf-ops")),
+    "APP103": ("projects/S01-C03-PERMANENT.json", "vf-tools-m3u8_V{v}.zip", ("PLUGIN", "vf-tool-m3u8")),
+}
+VERSION = r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}"
+
+
+def version_tuple(value):
+    p.need(p.match(VERSION, value), "ISSUED_VERSION")
+    return tuple(map(int, value.split(".")))
+
+
+def release_assets(project, version, release):
+    """Verify the entire already approved asset-name inventory, not just a hit."""
+    p.need(project in ROUTES and isinstance(release, dict), "ISSUED_PROFILE")
+    version_tuple(version)
+    rows = release.get("assets")
+    names = p.names(project, version)
+    p.need(isinstance(rows, list) and len(rows) == len(names)
+           and all(isinstance(x, dict) and isinstance(x.get("name"), str)
+                   and p.pos(x.get("id")) and p.pos(x.get("size"))
+                   and p.match(r"sha256:[0-9a-f]{64}", x.get("digest"))
+                   and x.get("state") == "uploaded" for x in rows)
+           and {x["name"] for x in rows} == names
+           and len({x["id"] for x in rows}) == len(rows), "ISSUED_ASSET_INVENTORY")
+    return {x["name"]: x for x in rows}
+
+
+def manifest_asset(rows, manifest, prefix="asset"):
+    name = manifest.get(prefix + "_name")
+    p.need(isinstance(name, str) and name in rows, "ISSUED_ASSET_NAME")
+    spec = {"id": manifest.get(prefix + "_id"), "bytes": manifest.get(prefix + "_bytes"),
+            "sha256": manifest.get(prefix + "_sha256")}
+    p.need(p.pos(spec["id"]) and p.pos(spec["bytes"]) and p.match(p.DIGEST, spec["sha256"]),
+           "ISSUED_ASSET_SPEC")
+    p.asset_receipt(rows[name], name, spec, spec["id"])
+    return spec
+
+
+def same_repo(row, name, rid):
+    p.need(isinstance(row, dict) and type(row.get("id")) is int and row["id"] == rid
+           and row.get("full_name") == name and row.get("private") is True
+           and row.get("default_branch") == "main", "ISSUED_REPOSITORY")
+
+
+def issued_metadata(project, path, manifest, product_repo, channel_repo, release, tag, commit):
+    """Return bounded observed identity only; never call a writer or accept GO.
+
+    The caller still validates canonical manifest bytes, actual Git channel
+    state and complete candidate diff, owning schema/runtime, original bytes
+    and actual installed-client positive/negative behavior in existing gates.
+    """
+    p.need(project in ROUTES and isinstance(manifest, dict), "ISSUED_PROFILE")
+    route, package, wp = ROUTES[project]
+    repo, rid, protocol, _ = p.profile(project)
+    ch, cid = (repo, rid) if project == "APP07" else p.profile("SYS02")[:2]
+    same_repo(product_repo, repo, rid)
+    same_repo(channel_repo, ch, cid)
+    m = manifest
+    project_id = "S01" if wp else {"APP07":"P01_STARTNEW", "APP08":"VF-DOC"}.get(project, protocol)
+    component = protocol if wp else "APP"
+    fixed = {"schema_version": "wp-component-1.0" if wp else "1.0",
+             "project_id": project_id, "component_id": component, "enabled": True,
+             "identity_mode": "permanent-v1", "repository_id": rid, "channel_repository_id": cid,
+             "backup_required": True, "rollback_supported": True}
+    p.need(path == route and all(type(m.get(k)) is type(v) and m[k] == v for k,v in fixed.items()),
+           "ISSUED_MANIFEST_IDENTITY")
+    # Manifest repository is a display locator, never the trusted routing key.
+    # APP07's issued client still carries its historical protocol locator.
+    locator = m.get("repository")
+    p.need(locator == repo or (project == "APP07" and locator == "llhzx2018/vf-startnew"),
+           "ISSUED_REPOSITORY_LOCATOR")
+    version = m.get("target_version")
+    target = version_tuple(version)
+    sources = m.get("from_versions")
+    p.need(isinstance(sources, list) and 1 <= len(sources) <= 32
+           and all(version_tuple(s) < target for s in sources)
+           and len(set(sources)) == len(sources)
+           and ("current_version" not in m or m["current_version"] in sources),
+           "ISSUED_SOURCE_VERSIONS")
+    p.need(isinstance(m.get("schema_from"), str) and bool(m["schema_from"])
+           and m.get("schema_to") == m["schema_from"], "ISSUED_SCHEMA_NEUTRAL")
+    if wp:
+        p.need((m.get("component_type"), m.get("package_slug")) == wp
+               and m.get("runtime_contract") == "VF_WP_COMPONENT_RUNTIME_AUTHORITY_V1"
+               and p.pos(m.get("runtime_files")) and p.match(p.DIGEST, m.get("runtime_fingerprint")),
+               "ISSUED_WP_RUNTIME")
+    else:
+        p.need(m.get("update_type") == "ATOMIC", "ISSUED_ATOMIC")
+    if project in ("APP06", "APP07"):
+        p.need(m.get("production_auto_apply") is False, "ISSUED_PRODUCTION_BOUNDARY")
+    if project == "APP06":
+        p.need(m.get("project_slug") == "vf-adops" and m.get("channel") == "stable"
+               and m.get("signature_required") is False
+               and m.get("target_sha") == m.get("release_product_commit")
+               and p.match(p.HEX, m.get("source_sha"))
+               and m.get("source_sha") != m.get("target_sha")
+               and p.match(p.DIGEST, m.get("source_full_manifest_sha256")), "ISSUED_ADOPS")
+    if project == "APP07":
+        p.need(m.get("project_key") == "P01_STARTNEW" and m.get("artifact_type") == "vf-startnew-atomic-v1"
+               and m.get("version") == version and m.get("supported_from") == sources
+               and m.get("source_sha") == m.get("release_product_commit")
+               and p.match(p.HEX, m.get("from_source_sha"))
+               and m.get("from_source_sha") != m.get("source_sha")
+               and all(type(m.get(a)) is type(m.get(b)) and m.get(a) == m.get(b)
+                       for a,b in (("release_asset","asset_name"),("release_asset_id","asset_id"),
+                                   ("release_asset_bytes","asset_bytes"),("release_asset_sha256","asset_sha256"))),
+               "ISSUED_STARTNEW")
+    source, tree = m.get("release_product_commit"), m.get("release_product_tree")
+    p.need(p.match(p.HEX, source) and p.match(p.HEX, tree) and p.pos(m.get("release_id"))
+           and m.get("release_tag") == "v"+version and m.get("asset_name") == package.format(v=version),
+           "ISSUED_SOURCE_IDENTITY")
+    p.need(isinstance(tag, dict) and tag.get("ref") == "refs/tags/v"+version
+           and isinstance(tag.get("object"), dict) and tag["object"].get("type") == "commit"
+           and tag["object"].get("sha") == source and isinstance(commit, dict)
+           and commit.get("sha") == source and isinstance(commit.get("tree"), dict)
+           and commit["tree"].get("sha") == tree, "ISSUED_TAG_TREE")
+    p.release_identity(release, "v"+version, source, False, m["release_id"])
+    p.need(isinstance(m.get("released_at"), str) and bool(m["released_at"])
+           and release.get("published_at") == m["released_at"], "ISSUED_PUBLISHED_AT")
+    rows = release_assets(project, version, release)
+    spec = manifest_asset(rows, m)
+    if project == "APP06":
+        p.need(m.get("full_asset_name") == "VF_AdOps_V"+version+"_FULL.zip", "ISSUED_ADOPS_FULL")
+        full = manifest_asset(rows, m, "full_asset")
+        p.need(full["id"] != spec["id"], "ISSUED_ADOPS_FULL")
+    return {"project": project, "repository_id": rid, "channel_repository_id": cid,
+            "version": version, "source": source, "tree": tree, "release_id": m["release_id"],
+            "asset_id": spec["id"], "bytes": spec["bytes"], "sha256": spec["sha256"],
+            "observation": "METADATA_MATCH", "client_consumption": "NOT_PROVEN",
+            "authorization": "NOT_GRANTED"}
