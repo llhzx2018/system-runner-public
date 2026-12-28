@@ -1888,7 +1888,11 @@ def app08_regular_manifest(raw, repo):
              "schema_to":"schema-neutral", "repository":repo, "backup_required":True,
              "rollback_supported":True, "identity_mode":"permanent-v1",
              "channel_repository_id":1334867234, "repository_id":1467167002}
-    need(all(type(m.get(k)) is type(v) and m[k] == v for k,v in fixed.items()),
+    need(set(m) <= set(fixed) | {"current_version","target_version","from_versions","release_tag",
+             "release_id","asset_id","asset_name","asset_bytes","asset_sha256",
+             "release_product_commit","release_product_tree","released_at","notes"}
+         and all(type(m.get(k)) is type(v) and m[k] == v for k,v in fixed.items())
+         and all(isinstance(m[k],str) for k in ("released_at","notes") if k in m),
          "APP08_REGULAR_MANIFEST")
     old,new = m.get("current_version"),m.get("target_version")
     need(all(shared.match(r"0\.1\.(?:0|[1-9][0-9]{0,5})", x) for x in (old,new))
@@ -1991,6 +1995,8 @@ def app08_regular_inputs(api,req):
     old_m,m = app08_regular_manifest(old_raw,repo),app08_regular_manifest(raw,repo)
     old,new = m["current_version"],m["target_version"]
     need(int(new.split(".")[-1])>=8 and old_m["target_version"]==old
+         and old_m["release_id"]!=m["release_id"] and old_m["asset_id"]!=m["asset_id"]
+         and old_m["release_product_commit"]!=q["source"]
          and m["release_product_commit"]==q["source"] and m["release_product_tree"]==q["tree"]
          and shared.text_at(api,repo,q["tree"],"VERSION")[0].strip()==new
          and shared.text_at(api,repo,old_m["release_product_tree"],"VERSION")[0].strip()==old,
@@ -2202,7 +2208,13 @@ try {
        &&$offer["target_version"]===$new&&$offer["release_id"]===$m["release_id"]&&$offer["asset_id"]===$m["asset_id"]
        &&$offer["release_product_commit"]===$m["release_product_commit"]&&$offer["release_product_tree"]===$m["release_product_tree"]
        &&$offer["bytes"]===$m["asset_bytes"]&&$offer["sha256"]===$m["asset_sha256"]&&$offer["asset_name"]===$m["asset_name"],"APP08_AVAILABLE");
-    foreach(array_diff(["0.1.3","0.1.2","0.1.4","0.1.5","0.1.6","0.1.7","99.0.0"],[$old,$new]) as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
+    $unsupported=["0.1.3","0.1.2","0.1.4","0.1.5","0.1.6","99.0.0"];
+    if(version_compare($new,"0.1.8",">=")) {
+        $unsupported[]="0.1.7";
+        $unsupported[]="0.1.".((int)substr($old,4)-1);
+        $unsupported[]=$new;
+    }
+    foreach(array_diff(array_unique($unsupported),[$old]) as $v)denied(fn()=>$i->validateOffer($m,$v),"APP08_UNSUPPORTED_SOURCE");
     foreach(["repository_id"=>1332761996,"channel_repository_id"=>1,"schema_to"=>"wrong",
              "from_versions"=>["0.1.3"],"backup_required"=>false,"rollback_supported"=>false] as $k=>$v) {
         $bad=$m;$bad[$k]=$v;denied(fn()=>$i->validateOffer($bad,$old),"APP08_INVALID_OFFER");

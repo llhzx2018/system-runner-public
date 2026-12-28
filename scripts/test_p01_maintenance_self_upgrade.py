@@ -752,6 +752,80 @@ class App08OrdinaryIssuedProfile(unittest.TestCase):
                 with mock.patch.object(proof.shared,"get",return_value=bad),self.assertRaises(ValueError):
                     proof.app08_regular_release(None,repo,m)
 
+    def test_regular_inputs_end_to_end_exact_manifest_and_merge(self):
+        from unittest import mock
+        req=self.request();q=req["review"];repo="llhzx2018/app-doc";ch="llhzx2018/system-updates"
+        product_base="2"*40; product_head="3"*40; channel_base="4"*40; base_tree="5"*40; merged_channel="6"*40
+        old_source="7"*40;old_tree="8"*40
+        previous=self.manifest("0.1.6","0.1.7")
+        previous.update(release_id=90,asset_id=91,release_product_commit=old_source,release_product_tree=old_tree)
+        current=self.manifest()
+        previous_raw=json.dumps(previous);current_raw=json.dumps(current)
+        def entry(raw):
+            return ("blob","100644",proof.build.git_blob(raw.encode()),len(raw.encode()))
+        path=proof.APP08_PERMANENT_PATH
+        legacy=("blob","100644",proof.APP08_LEGACY_BLOB,20)
+        inventories={base_tree:{path:entry(previous_raw),"projects/VF-DOC.json":legacy},
+                     q["channel_tree"]:{path:entry(current_raw),"projects/VF-DOC.json":legacy}}
+        product_repo=dict(id=1467167002,full_name=repo,private=True)
+        channel_repo=dict(id=1334867234,full_name=ch,private=True)
+        person=dict(id=proof.shared.OWNER_ID if hasattr(proof.shared,"OWNER_ID") else 0)
+        product=dict(number=12,state="closed",merged=True,merge_commit_sha=q["source"],
+            user=person,merged_by=person,base=dict(ref="main",repo=product_repo),
+            head=dict(sha=product_head,repo=product_repo))
+        channel=dict(number=34,state="open",draft=True,user=person,
+            base=dict(ref="main",sha=channel_base,repo=channel_repo),
+            head=dict(sha=q["channel_source"],repo=channel_repo))
+        def get(api,r,p):
+            if r==repo and p=="/pulls/12":return product
+            if r==ch and p=="/pulls/34":return channel
+            if r==ch and p=="/git/commits/"+channel_base:return dict(sha=channel_base,tree=dict(sha=base_tree))
+            raise AssertionError((r,p))
+        def commit(api,r,s,tr):
+            if (r,s,tr)==(repo,q["source"],q["tree"]):parents=[product_base,product_head]
+            elif (r,s,tr)==(ch,q["channel_source"],q["channel_tree"]):parents=[channel_base]
+            elif (r,s,tr)==(ch,merged_channel,q["channel_tree"]):parents=[channel_base,q["channel_source"]]
+            else:raise AssertionError((r,s,tr))
+            return dict(sha=s,tree=dict(sha=tr),parents=[dict(sha=x) for x in parents])
+        def text_at(api,r,tr,p):
+            if (r,tr,p)==(repo,q["tree"],"docs/authority/CURRENT.md"):return "",req["owning"]
+            if (r,tr,p)==(repo,q["tree"],"VERSION"):return "0.1.8",""
+            if (r,tr,p)==(repo,old_tree,"VERSION"):return "0.1.7",""
+            if (r,tr,p)==(ch,base_tree,path):return previous_raw,entry(previous_raw)[2]
+            if (r,tr,p)==(ch,q["channel_tree"],path):return current_raw,entry(current_raw)[2]
+            raise AssertionError((r,tr,p))
+        full=dict(id=92,bytes=10000,sha256="4"*64)
+        atomic=dict(id=101,bytes=12345,sha256="2"*64)
+        with mock.patch.multiple(proof.shared,gov_registry=mock.DEFAULT,registry_scope=mock.DEFAULT,
+                scope=mock.DEFAULT,main_is=mock.DEFAULT,commit_tree=mock.DEFAULT,get=mock.DEFAULT,
+                reviewed_control_pr_number=mock.DEFAULT,owner=mock.DEFAULT,tree_inventory=mock.DEFAULT,
+                text_at=mock.DEFAULT) as methods, mock.patch.object(proof,"app08_regular_release") as release:
+            methods["scope"].side_effect=lambda api,p:{"APP08":repo,"SYS02":ch}[p]
+            methods["commit_tree"].side_effect=commit;methods["get"].side_effect=get
+            methods["reviewed_control_pr_number"].side_effect=lambda api,r,s:12 if r==repo else 34
+            methods["owner"].return_value=True;methods["tree_inventory"].side_effect=lambda api,r,tr:inventories[tr]
+            methods["text_at"].side_effect=text_at
+            release.side_effect=lambda api,r,m:(full,atomic)
+            raw,profile=proof.app08_regular_inputs(None,req)
+            self.assertEqual(raw,current_raw);self.assertEqual(profile["old"],"0.1.7")
+            self.assertEqual(profile["full"],full);self.assertEqual(profile["atomic"],atomic)
+            self.assertFalse(profile["live"]);methods["main_is"].assert_any_call(None,ch,channel_base)
+            channel.update(state="closed",draft=False,merged=True,merged_by=person,merge_commit_sha=merged_channel)
+            live=dict(req,remote="app08-issued-live")
+            self.assertTrue(proof.app08_regular_inputs(None,live)[1]["live"])
+            methods["main_is"].assert_any_call(None,ch,merged_channel)
+            inventories[q["channel_tree"]]["projects/other.json"]=legacy
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_CHANNEL_DIFF"):
+                proof.app08_regular_inputs(None,live)
+            del inventories[q["channel_tree"]]["projects/other.json"]
+            product["head"]["sha"]="9"*40
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_PRODUCT_MERGE"):
+                proof.app08_regular_inputs(None,live)
+            product["head"]["sha"]=product_head
+            channel["merged"]=False
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_CHANNEL_MERGE"):
+                proof.app08_regular_inputs(None,live)
+
     def test_profile_is_private_exact_request_and_revalidated(self):
         from unittest import mock
         req=self.request();profile={"channel_blob":"1"*40}
