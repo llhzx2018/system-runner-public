@@ -449,3 +449,62 @@ explicit approval route; never replay a denied write. The same ordinary live
 readback and Owner manual production upgrade remain mandatory. This scope
 does not apply to other products, existing historical approvals, or joint
 requests outside the exact normal APP08 profile.
+
+
+### Private Ticket conditional joint channel consumer (ordinary APP102 / APP103)
+
+Reuse the existing Private Ticket Publisher and owning native issued-channel
+proof; no separate approval service, credential, Workflow or channel writer.
+Only prospective ordinary APP102 versions after 1.21.1122 and APP103 after
+1.25.107 on the existing exact same-tree normal-merge private issue route
+qualify. Resume, historical issuance, APP101's special release, control-drift
+recovery and other profiles keep their existing independent approval gates.
+
+Before issue, record the actual explicit dual-scope Owner decision on the
+same owning merged product PR, in an unedited private comment
+`VF-S03-JOINT-GO-V1 <existing issue ticket>\n<JSON>`. JSON fields exactly
+`scopes` (FORMAL_RELEASE_GO, CHANNEL_ACTIVATION_GO_CONDITIONAL in that order),
+`project`, `version`, `publisher_request_sha256` (SHA-256 of canonical
+sorted compact UTF-8 JSON of the existing complete private Publisher request),
+`predecessor_blob`, `manifest_plan_sha256` (canonical entire planned permanent
+manifest except only release_id, asset_id, released_at), and UTC `expires_at`
+(maximum 24 hours from creation). This is one real decision with two explicit
+scopes, not preapproval of future test results. Existing private issue
+request and public opaque ticket dispatch are unchanged; no automatic GO.
+
+The existing issue PATCH preserves the exact machine receipt in that private
+Release's body, only for the normal prospective Private Ticket profile.
+It binds the original opaque ticket, run, both existing request identities,
+exact private request digest and actual Release/Asset IDs. It adds no asset,
+write operation, public digest or private data to public logs. The existing
+independent readback verifies the exact private body and original bytes,
+checks its identity again after download, then emits only the fixed
+`SHARED_PUBLISHER_PRIVATE_JOINT_RECEIPT=PASS` status. The private receipt
+is not a success assertion on its own; no historical backfill.
+
+After the existing owning issued-channel job succeeds for the exact
+unactivated draft, record a private evidence locator (not approval)
+`VF-S03-JOINT-CHANNEL-V1 <same issue ticket>\n<JSON>` on the same product PR
+with exactly `channel_pr`, `client_run`, `client_job`, `client_comment`.
+Then use the existing merged Publisher anchor with
+`VF-S03-RELEASE-V1 {"action":"joint-channel","project":"APP102","private_ticket":"<same issue ticket>","control":"<current public control>"}`
+(or APP103). This action consumes only the existing Private Read credential.
+The control must match the original issue control. It proves the actual
+unedited private request, exact normal merge, completed Publisher run/job
+and ordered required steps, private receipt, provider creation/publication/
+update chronology and unchanged asset metadata, current GOV/owning authority,
+one-file draft delta with unchanged legacy channel, approved exact plan,
+actual native issued-client identity receipt and successful cleanup, and
+rechecks live scope, expiry and drift. A matching Owner
+`VF-S03-JOINT-CANCEL-V1 <ticket>` comment or an edited/deleted record fails
+closed. Public output is only fixed status, including
+`SHARED_PUBLISHER_PRIVATE_JOINT_CHANNEL=PASS;WRITES=0`. No raw private
+evidence, digest, source, channel/asset ID or log is exported.
+
+This premerge proof is not an activation. Immediately before normal expected
+head merge, recheck the successful exact joint-channel job and cleanup,
+the live private unedited decision, expiry/cancellation, exact draft/base,
+GOV/control/product identities and SYS02 owning channel admission.
+Any absent proof, timestamp ambiguity or drift requires the independent
+explicit CHANNEL_ACTIVATION_GO route; do not retry a denied write.
+Ordinary live channel readback and Owner manual Production upgrade remain.
