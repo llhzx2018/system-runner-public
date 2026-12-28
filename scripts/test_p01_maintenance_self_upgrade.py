@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from types import SimpleNamespace
 
@@ -810,6 +811,15 @@ class App08OrdinaryIssuedProfile(unittest.TestCase):
             self.assertEqual(raw,current_raw);self.assertEqual(profile["old"],"0.1.7")
             self.assertEqual(profile["full"],full);self.assertEqual(profile["atomic"],atomic)
             self.assertFalse(profile["live"]);methods["main_is"].assert_any_call(None,ch,channel_base)
+            joint=copy.deepcopy(req);joint["review"]["joint"]=dict(owner_comment=1,publisher_comment=2,
+                                                                    publisher_run=3,publisher_job=4)
+            with mock.patch.object(proof,"app08_joint_gate",return_value={"authorization":"CONDITIONAL_ONLY"}) as gate:
+                _,joint_profile=proof.app08_regular_inputs(None,joint)
+                self.assertEqual(joint_profile["joint"],{"authorization":"CONDITIONAL_ONLY"})
+                gate.assert_called_once_with(None,joint,entry(previous_raw)[2],current)
+                gate.side_effect=ValueError("APP08_JOINT_EXPIRED")
+                with self.assertRaisesRegex(ValueError,"APP08_JOINT_EXPIRED"):
+                    proof.app08_regular_inputs(None,joint)
             channel.update(state="closed",draft=False,merged=True,merged_by=person,merge_commit_sha=merged_channel)
             live=dict(req,remote="app08-issued-live")
             self.assertTrue(proof.app08_regular_inputs(None,live)[1]["live"])
@@ -842,5 +852,111 @@ class App08OrdinaryIssuedProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"APP08_REGULAR_PROFILE_DRIFT"):
                 proof.app08_profile(self.request("app08-issued-live"),root)
 
+
+
+
+class App08JointConditionalScope(unittest.TestCase):
+    def fixture(self):
+        req=dict(control="a"*40,gov="b"*40,owning="c"*40,candidate_pr=123,
+                 remote="app08-issued-staged",review=dict(source="d"*40,tree="e"*40,
+                 integrated_source="d"*40,integrated_tree="e"*40,channel_source="1"*40,
+                 channel_tree="2"*40,channel_pr=456,joint=dict(owner_comment=10,
+                 publisher_comment=11,publisher_run=12,publisher_job=13)))
+        q=dict(action="issue",project="APP08",version="0.1.8",source="d"*40,tree="e"*40,
+               hold="3"*40,hold_tree="4"*40,gov=req["gov"],owning=req["owning"],control=req["control"],
+               assets=[dict(path="private-hold/"+n,blob="5"*40,bytes=100,sha256="6"*64)
+                       for n in sorted(proof.shared.names("APP08","0.1.8"))],
+               proofs=[dict(repo="OWNING",run=1,job=2,head="d"*40,attempt=1,step="actual proof")])
+        body=proof.shared.PREFIX+json.dumps(q)
+        m=dict(target_version="0.1.8",release_tag="v0.1.8",release_id=20,
+               asset_name="vf-doc-0.1.8-atomic.zip",asset_id=21,asset_bytes=100,asset_sha256="6"*64,
+               released_at="2026-01-01T00:20:00Z",from_versions=["0.1.7"])
+        old="7"*40
+        approval=dict(scopes=list(proof.JOINT_SCOPES),project="APP08",version="0.1.8",
+                      publisher_request_sha256=proof.shared.sha(body.encode()),
+                      predecessor_blob=old,manifest_plan_sha256=proof.joint_manifest_plan(m),
+                      expires_at="2026-01-01T12:00:00Z")
+        def comment(cid,repo,pr,stamp,body):
+            return dict(id=cid,user=dict(id=proof.shared.OID,login=proof.shared.OWNER),
+                        author_association="OWNER",created_at=stamp,updated_at=stamp,
+                        issue_url="https://api.github.com/repos/"+repo+"/issues/"+str(pr),body=body)
+        repo=proof.shared.profile("APP08")[0]
+        owner=dict(id=proof.shared.OID,login=proof.shared.OWNER)
+        assets=[dict(name=a["path"].split("/")[-1],id=30+i,state="uploaded",size=a["bytes"],
+                     digest="sha256:"+a["sha256"]) for i,a in enumerate(q["assets"])]
+        next(a for a in assets if a["name"]==m["asset_name"])["id"]=21
+        rows={
+            (repo,"/issues/comments/10"):comment(10,repo,123,"2026-01-01T00:00:00Z",proof.JOINT_PREFIX+json.dumps(approval)),
+            (proof.CONTROL,"/issues/comments/11"):comment(11,proof.CONTROL,5008,"2026-01-01T00:05:00Z",body),
+            (proof.CONTROL,"/actions/runs/12"):dict(id=12,repository=dict(id=proof.shared.RID),
+                head_sha=q["control"],head_branch="main",path=".github/workflows/"+proof.shared.WORKFLOW,
+                display_title="VF Shared Publisher comment-11",event="issue_comment",run_attempt=1,
+                status="completed",conclusion="success",actor=owner,triggering_actor=owner,
+                created_at="2026-01-01T00:06:00Z"),
+            (proof.CONTROL,"/actions/runs/12/attempts/1/jobs?per_page=100"):dict(total_count=1,jobs=[
+                dict(id=13,run_id=12,name="publish",status="completed",conclusion="success",
+                     started_at="2026-01-01T00:07:00Z",completed_at="2026-01-01T00:22:00Z",
+                     steps=[dict(name=n,conclusion="success",number=i) for i,n in enumerate(proof.JOINT_PUBLISHER_STEPS,1)])]),
+            (repo,"/releases/tags/v0.1.8"):dict(id=20,tag_name="v0.1.8",target_commitish=q["source"],
+                draft=False,prerelease=False,published_at=m["released_at"],assets=assets)}
+        log=["SHARED_PUBLISHER_REMOTE_ASSET=PASS;RELEASE=20;ASSET="+str(a["id"])+
+             ";BYTES="+str(a["size"])+";SHA256="+a["digest"][7:] for a in assets]
+        log.extend(["SHARED_PUBLISHER_FORMAL_RELEASE=PASS;ASSETS="+str(len(assets)),
+                    "SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"])
+        rows[(proof.CONTROL,"/actions/jobs/13/logs")]="".join(
+            "2026-01-01T00:21:00Z "+line+"\n" for line in log).encode()
+        return req,old,m,rows,repo
+
+    def invoke(self,req,old,m,rows,now="2026-01-01T01:00:00Z"):
+        with mock.patch.object(proof.shared,"get",side_effect=lambda api,repo,path,**kw:rows[(repo,path)]):
+            return proof.app08_joint_gate(None,req,old,m,now=proof.joint_time(now))
+
+    def test_joint_scope_binds_two_explicit_grants_and_real_publisher(self):
+        req,old,m,rows,repo=self.fixture()
+        self.assertEqual(self.invoke(req,old,m,rows)["authorization"],"CONDITIONAL_ONLY")
+        self.assertEqual(proof.app08_request(req),req["review"])
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_REQUEST"):
+            proof.app08_request(dict(req,remote="app08-issued-live"))
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_EXPIRED"):
+            self.invoke(req,old,m,rows,now="2026-01-01T12:00:00Z")
+        for field,value in (("from_versions",["0.1.6"]),("asset_bytes",101),("asset_sha256","9"*64)):
+            with self.assertRaisesRegex(ValueError,"APP08_JOINT_SCOPE"):
+                self.invoke(req,old,dict(m,**{field:value}),rows)
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_SCOPE"):
+            self.invoke(req,"8"*40,m,rows)
+
+    def test_no_implicit_owner_permission_and_no_future_evidence(self):
+        req,old,m,rows,repo=self.fixture()
+        owner_key=(repo,"/issues/comments/10"); pub_key=(proof.CONTROL,"/issues/comments/11")
+        for key,field,value in ((owner_key,"updated_at","2026-01-01T00:01:00Z"),
+                                (owner_key,"author_association","MEMBER"),
+                                (pub_key,"issue_url","https://api.github.com/repos/"+proof.CONTROL+"/issues/1"),
+                                (pub_key,"body",rows[pub_key]["body"]+" ")):
+            bad=copy.deepcopy(rows);bad[key][field]=value
+            with self.assertRaises(ValueError):self.invoke(req,old,m,bad)
+        for change in (dict(scopes=["FORMAL_RELEASE_GO"]),dict(scopes=["CHANNEL_ACTIVATION_GO_CONDITIONAL"]),
+                       dict(expires_at="2026-01-03T00:00:00Z"),dict(project="APP103")):
+            bad=copy.deepcopy(rows);a=proof.shared.load(bad[owner_key]["body"][len(proof.JOINT_PREFIX):])
+            a.update(change);bad[owner_key]["body"]=proof.JOINT_PREFIX+json.dumps(a)
+            with self.assertRaises(ValueError):self.invoke(req,old,m,bad)
+        run_key=(proof.CONTROL,"/actions/runs/12")
+        for field,value in (("status","in_progress"),("conclusion","failure"),("run_attempt",2),
+                            ("display_title","VF Shared Publisher comment-99"),("head_sha","0"*40)):
+            bad=copy.deepcopy(rows);bad[run_key][field]=value
+            with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_RUN"):self.invoke(req,old,m,bad)
+        for i in range(len(proof.JOINT_PUBLISHER_STEPS)):
+            bad=copy.deepcopy(rows)
+            bad[(proof.CONTROL,"/actions/runs/12/attempts/1/jobs?per_page=100")]["jobs"][0]["steps"][i]["conclusion"]="skipped"
+            with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_STEP"):self.invoke(req,old,m,bad)
+        bad=copy.deepcopy(rows);bad[(repo,"/releases/tags/v0.1.8")]["assets"][0]["digest"]="sha256:"+"0"*64
+        with self.assertRaises(ValueError):self.invoke(req,old,m,bad)
+        # Same-tag replacement with different server-assigned ID must never
+        # satisfy the historical Publisher receipt.
+        bad=copy.deepcopy(rows);bad[(repo,"/releases/tags/v0.1.8")]["id"]=99
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_RECEIPT"):
+            self.invoke(req,old,dict(m,release_id=99),bad)
+        bad=copy.deepcopy(rows);bad[(proof.CONTROL,"/actions/jobs/13/logs")]=b"2026-01-01T00:21:00Z fabricated success\n"
+        with self.assertRaisesRegex(ValueError,"APP08_JOINT_PUBLISHER_RECEIPT"):
+            self.invoke(req,old,m,bad)
 
 if __name__=="__main__":unittest.main()

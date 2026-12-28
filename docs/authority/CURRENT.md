@@ -409,3 +409,43 @@ APP101 v1.35.231 exact retained-original Publisher adoption: #448 tested Source 
 APP101 #450 exact issued-channel proof consumer: Base `ad5241da0325edb8fe2caaaceeb92e941ac6f563`, Source `decfb6a7b0ca870f0cc537a8ae3d28634148b042`, Tree `ae596781d9799bf3df84fd7f6068c7d4a9384d38`. Three exact regular file blobs, authenticated Owner source review and syntax/static checks through existing native-control-review. Read-only metadata and staged-channel proof profiles only on merged #448; original product and all writer jobs unchanged, existing read-only credential only in exact isolated channel input/consumption scope. No release, channel write, Production or new execution mechanism. Actual native consumer proof separate.
 
 APP101 #451 exact issued-channel canonical identity correction: Base `4830b0985fd8f2c27f3d6e2cf7d8e20e5804ae07`, Source `adb1cc7aced5f21d839ba4b92688a0f4070c3135`, Tree `2d6b23bc03d0198b58f8fe57fb654f74853eb607`. Two existing regular file blobs; exact whole-byte comparison permits only the two fixed canonical-name read URLs already required by the shipped RepositoryIdentity resolver and the corresponding fixture pin. All guards, credentials, writer jobs and product proof remain unchanged. Existing authenticated Owner review and syntax/static checks only. No new execution mechanism or channel activation.
+
+
+### Bounded APP08 conditional joint authorization consumer
+
+For ordinary future APP08 adjacent releases (not historical recovery), the existing
+staged issued-client request may carry a `review.joint` object with exactly four
+positive identifiers: `owner_comment`, `publisher_comment`, `publisher_run`,
+`publisher_job`. No existing request or separate approval route changes.
+
+Only following an explicit real Owner decision approving both scopes for one
+exact frozen release, record a private, unedited Owner comment on the owning
+normal merged product PR. Its first bytes are `VF-APP08-JOINT-GO-V1 ` followed
+by exact JSON: `scopes` = [FORMAL_RELEASE_GO, CHANNEL_ACTIVATION_GO_CONDITIONAL],
+`project` = APP08, `version`, `publisher_request_sha256` (SHA-256 of exact
+ordinary Publisher comment UTF-8 body), `predecessor_blob`,
+`manifest_plan_sha256` (canonical sorted compact UTF-8 JSON of the complete
+planned permanent manifest except only release_id, asset_id and released_at),
+and explicit UTC `expires_at` no more than 24 hours after comment creation.
+The record is not permission to bypass the existing release GO; its ordinary
+Publisher request must be posted separately under the same actual Owner decision.
+No artificial record, retroactive approval, recovery, substitute version or
+Production permission. Edits/deletion, expiry, plan/predecessor/identity drift,
+missing completed successful Publisher job/required steps or original mismatch
+fail closed. The Publisher's own one-hour freshness and other gates remain.
+
+The staged proof verifies this scope against live immutable release metadata
+and the actual completed exact Publisher run, ordered successful job steps,
+publication chronology, and its exact original-byte readback log receipts
+for the current server-assigned Release/Asset IDs, then performs the existing
+issued-client discovery/download/denial/replay checks; it rechecks scope and
+candidate after the actual client test. The additional marker
+`APP08_JOINT_CONDITIONAL_SCOPE_AND_CLIENT=PASS` is not a merge or new Owner GO:
+before any channel merge the operator must independently verify completed
+successful staged job, successful cleanup and exact request, live unedited
+Owner comment, expiration, unchanged product/GOV/control/manifest/PR identity
+and existing SYS02 channel admission. Any mismatch falls back to the separate
+explicit approval route; never replay a denied write. The same ordinary live
+readback and Owner manual production upgrade remain mandatory. This scope
+does not apply to other products, existing historical approvals, or joint
+requests outside the exact normal APP08 profile.
