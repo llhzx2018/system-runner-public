@@ -2585,9 +2585,12 @@ def public_input(body):
     ticket = load(body[len(PREFIX):])
     if not isinstance(ticket, dict) or "private_ticket" not in ticket:
         return validate(body)
-    if ticket.get("action") == "joint-channel":
+    if ticket.get("action") in ("joint-channel", "joint-scope"):
+        from scripts.private_joint_release import PROFILES as native
+        from scripts.issued_channel_evidence import ROUTES
+        allowed = native if ticket["action"] == "joint-channel" else ROUTES
         need(set(ticket) == {"action","project","private_ticket","control"}
-             and ticket.get("project") in ("APP102","APP103")
+             and isinstance(ticket.get("project"),str) and ticket["project"] in allowed
              and match(HEX,ticket.get("control")) and match(r"[0-9a-f]{32}",ticket.get("private_ticket")),
              "PRIVATE_TICKET")
         return ticket
@@ -4409,7 +4412,10 @@ def cli(phase):
         print(DRAFT_WRITER_CONTRACT.decode("ascii"), flush=True)
     if phase=="readback" and outcome is True:
         print("SHARED_PUBLISHER_PRIVATE_JOINT_RECEIPT=PASS",flush=True)
-    if phase=="joint-channel" and outcome is True:
+    if phase=="joint-channel" and q["action"]=="joint-scope":
+        need(outcome=="SCOPE_ONLY","PRIVATE_JOINT_SCOPE")
+        print("SHARED_PUBLISHER_CONDITIONAL_SCOPE=PASS;CLIENT=NOT_PROVEN;ACTIVATION=NOT_GRANTED;WRITES=0",flush=True)
+    elif phase=="joint-channel" and outcome is True:
         print("SHARED_PUBLISHER_PRIVATE_JOINT_CHANNEL=PASS;WRITES=0",flush=True)
     print("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase)
 
@@ -4425,9 +4431,15 @@ def execute_phase(phase, q, c, number):
         root.mkdir(mode=0o700, exist_ok=False)
         write_private(root / "admitted.json", json.dumps(mark).encode())
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write("mode=" + q["action"] + "\n")
+            # Both proof levels run in the existing read-only step, never a writer.
+            mode = "joint-channel" if q["action"] == "joint-scope" else q["action"]
+            f.write("mode=" + mode + "\n")
     else:
         need(root.is_dir() and not root.is_symlink() and load(local_file(root, "admitted.json")) == mark, "ADMISSION_MARKER")
+        if q["action"]=="joint-scope":
+            need(phase=="joint-channel","PRIVATE_JOINT_PHASE")
+            from scripts.private_joint_release import scope_gate
+            return scope_gate(ReadOnly(),q,c)
         if q["action"]=="joint-channel":
             need(phase=="joint-channel","PRIVATE_JOINT_PHASE")
             from scripts.private_joint_release import gate

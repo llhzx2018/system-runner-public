@@ -21,6 +21,11 @@ ROUTES = {
 VERSION = r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}"
 
 
+def channel_owner(project):
+    p.need(isinstance(project, str) and project in ROUTES, "ISSUED_PROFILE")
+    return project if project == "APP07" else "SYS02"
+
+
 def version_tuple(value):
     p.need(p.match(VERSION, value), "ISSUED_VERSION")
     return tuple(map(int, value.split(".")))
@@ -69,7 +74,7 @@ def issued_metadata(project, path, manifest, product_repo, channel_repo, release
     p.need(project in ROUTES and isinstance(manifest, dict), "ISSUED_PROFILE")
     route, package, wp = ROUTES[project]
     repo, rid, protocol, _ = p.profile(project)
-    ch, cid = (repo, rid) if project == "APP07" else p.profile("SYS02")[:2]
+    ch, cid = p.profile(channel_owner(project))[:2]
     same_repo(product_repo, repo, rid)
     same_repo(channel_repo, ch, cid)
     m = manifest
@@ -156,7 +161,7 @@ def current_issued_readback(api, project, registry):
     p.need(project in ROUTES, "ISSUED_PROFILE")
     p.registry_scope(registry, project)
     repo, rid, _, _ = p.profile(project)
-    channel_project = project if project == "APP07" else "SYS02"
+    channel_project = channel_owner(project)
     p.registry_scope(registry, channel_project)
     ch, cid = p.profile(channel_project)[:2]
     product_repo, channel_repo = p.get(api, repo), p.get(api, ch)
