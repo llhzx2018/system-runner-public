@@ -1862,10 +1862,16 @@ def app08_request(req):
         need(set(req) == {"control", "gov", "owning", "candidate_pr", "remote", "review"}
              and all(shared.match(HEX, req[k]) for k in ("control", "gov", "owning"))
              and shared.pos(req["candidate_pr"]) and isinstance(q, dict)
-             and set(q) == APP08_REGULAR_REVIEW_KEYS | {"channel_pr"}
+             and set(q) in (APP08_REGULAR_REVIEW_KEYS | {"channel_pr"},
+                            APP08_REGULAR_REVIEW_KEYS | {"channel_pr","joint"})
              and shared.pos(q["channel_pr"]) and all(shared.match(HEX, q[k]) for k in APP08_REGULAR_REVIEW_KEYS)
              and q["source"] == q["integrated_source"] and q["tree"] == q["integrated_tree"],
              "APP08_REGULAR_REQUEST")
+        if "joint" in q:
+            j=q["joint"]
+            need(req["remote"]=="app08-issued-staged" and isinstance(j,dict)
+                 and set(j)=={"owner_comment","publisher_comment","publisher_run","publisher_job"}
+                 and all(shared.pos(v) for v in j.values()), "APP08_JOINT_REQUEST")
         return q
     need(set(req)=={"control","gov","owning","candidate_pr","remote","review"}
          and isinstance(req.get("remote"),str) and req["remote"] in APP08_REMOTE_PROFILES
@@ -1923,6 +1929,117 @@ def app08_regular_release(api, repo, m):
     full = app08_regular_asset(dict(id=f.get("id"),bytes=f.get("size"),sha256=digest[7:]))
     shared.asset_receipt(f,full_name,full,full["id"])
     return full,atomic
+
+
+JOINT_PREFIX = "VF-APP08-JOINT-GO-V1 "
+JOINT_SCOPES = ["FORMAL_RELEASE_GO", "CHANNEL_ACTIVATION_GO_CONDITIONAL"]
+JOINT_PUBLISHER_STEPS = (
+    "Bind fresh exact Owner request and reviewed protected main",
+    "Read-only verify approved Private originals and owning identity",
+    "Recheck live GOV and owning identity before issuance",
+    "Recheck live Owner GO and trusted main immediately before write",
+    "Existing isolated Publisher for exact approved original bytes",
+    "Independently re-download all official remote assets read-only",
+    "Always clean exact run-owned private staging",
+)
+
+
+def joint_time(value):
+    need(isinstance(value,str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",value),
+         "APP08_JOINT_TIME")
+    return dt.datetime.fromisoformat(value.replace("Z","+00:00"))
+
+
+def joint_owner_comment(row, identifier, repo, pr):
+    need(isinstance(row,dict) and row.get("id")==identifier and shared.owner(row.get("user",{}))
+         and row.get("author_association")=="OWNER" and row.get("created_at")==row.get("updated_at")
+         and row.get("issue_url")=="https://api.github.com/repos/"+repo+"/issues/"+str(pr)
+         and isinstance(row.get("body"),str), "APP08_JOINT_OWNER")
+    return joint_time(row.get("created_at"))
+
+
+def joint_manifest_plan(m):
+    """Only server-assigned values are excluded from the preapproved plan."""
+    return shared.sha(json.dumps({k:v for k,v in m.items() if k not in
+                      ("release_id","asset_id","released_at")},sort_keys=True,separators=(",",":"),
+                      ensure_ascii=False).encode("utf-8"))
+
+
+def app08_joint_gate(api, req, old_blob, m, *, now=None):
+    """Conditional channel scope only; never a release, merge or production writer.
+
+    The existing ordinary Publisher still requires its own exact Owner GO.
+    This verifies the same preapproved release request, real completed
+    Publisher readback, exact candidate plan and still-live Owner condition.
+    The existing issued-client checks must separately succeed afterwards.
+    """
+    q=app08_request(req); j=q["joint"]
+    repo=shared.profile("APP08")[0]
+    owner=shared.get(api,repo,"/issues/comments/"+str(j["owner_comment"]))
+    created=joint_owner_comment(owner,j["owner_comment"],repo,req["candidate_pr"])
+    need(owner["body"].startswith(JOINT_PREFIX) and len(owner["body"])<=4096,"APP08_JOINT_OWNER")
+    approval=shared.load(owner["body"][len(JOINT_PREFIX):])
+    need(isinstance(approval,dict) and set(approval)=={"scopes","project","version",
+         "publisher_request_sha256","predecessor_blob","manifest_plan_sha256","expires_at"}
+         and approval["scopes"]==JOINT_SCOPES and approval["project"]=="APP08"
+         and approval["version"]==m["target_version"]
+         and approval["predecessor_blob"]==old_blob
+         and approval["manifest_plan_sha256"]==joint_manifest_plan(m)
+         and shared.match(shared.DIGEST,approval["publisher_request_sha256"]), "APP08_JOINT_SCOPE")
+    expires=joint_time(approval["expires_at"])
+    now=dt.datetime.now(dt.timezone.utc) if now is None else now
+    need(created<=now<expires and dt.timedelta(0)<expires-created<=dt.timedelta(hours=24),
+         "APP08_JOINT_EXPIRED")
+    comment=shared.get(api,CONTROL,"/issues/comments/"+str(j["publisher_comment"]))
+    # Anchor is the existing merged Publisher PR #5008, never a new issue.
+    issued_at=joint_owner_comment(comment,j["publisher_comment"],CONTROL,5008)
+    need(created<=issued_at<expires and
+         shared.sha(comment["body"].encode("utf-8"))==approval["publisher_request_sha256"],
+         "APP08_JOINT_PUBLISHER_BINDING")
+    release_request=shared.validate(comment["body"])
+    need(set(release_request)=={"action","project","version","source","tree","hold","hold_tree",
+         "gov","owning","control","assets","proofs"}
+         and release_request["action"]=="issue" and release_request["project"]=="APP08"
+         and release_request["version"]==m["target_version"]
+         and all(release_request[k]==q[k] for k in ("source","tree"))
+         and all(release_request[k]==req[k] for k in ("gov","owning","control")),
+         "APP08_JOINT_NORMAL_ISSUE")
+    run=shared.get(api,CONTROL,"/actions/runs/"+str(j["publisher_run"]))
+    need(run.get("id")==j["publisher_run"] and run.get("repository",{}).get("id")==shared.RID
+         and run.get("head_sha")==release_request["control"] and run.get("head_branch")=="main"
+         and run.get("path","").split("@")[0]==".github/workflows/"+shared.WORKFLOW
+         and run.get("display_title")=="VF Shared Publisher comment-"+str(j["publisher_comment"])
+         and run.get("event")=="issue_comment" and run.get("run_attempt")==1
+         and run.get("status")=="completed" and run.get("conclusion")=="success"
+         and shared.owner(run.get("actor",{})) and shared.owner(run.get("triggering_actor",{})),
+         "APP08_JOINT_PUBLISHER_RUN")
+    jobs=shared.get(api,CONTROL,"/actions/runs/"+str(j["publisher_run"])+"/attempts/1/jobs?per_page=100")
+    rows=jobs.get("jobs",[])
+    need(jobs.get("total_count")==len(rows)==1 and rows[0].get("id")==j["publisher_job"]
+         and rows[0].get("run_id")==j["publisher_run"] and rows[0].get("name")=="publish"
+         and rows[0].get("status")=="completed" and rows[0].get("conclusion")=="success",
+         "APP08_JOINT_PUBLISHER_JOB")
+    steps=rows[0].get("steps",[])
+    for step in JOINT_PUBLISHER_STEPS:
+        found=[x for x in steps if x.get("name")==step]
+        need(len(found)==1 and found[0].get("conclusion")=="success","APP08_JOINT_PUBLISHER_STEP")
+    # Require the exact issued object, all approved original metadata, not
+    # merely a successful job or a caller-supplied release receipt.
+    release=shared.get(api,repo,"/releases/tags/"+m["release_tag"])
+    shared.release_identity(release,m["release_tag"],q["source"],False,m["release_id"])
+    published=joint_time(release.get("published_at"))
+    need(issued_at<=published<=now and published<expires
+         and m.get("released_at")==release["published_at"],"APP08_JOINT_PUBLISHED")
+    assets=release_assets("APP08",m["target_version"],release)
+    specs=shared.assets(release_request)
+    shared.exact_assets(release,specs,{name:row["id"] for name,row in assets.items()})
+    atomic=specs[m["asset_name"]]
+    need(atomic["bytes"]==m["asset_bytes"] and atomic["sha256"]==m["asset_sha256"]
+         and assets[m["asset_name"]]["id"]==m["asset_id"],"APP08_JOINT_ORIGINAL")
+    return dict(owner_comment=j["owner_comment"],publisher_comment=j["publisher_comment"],
+                publisher_run=j["publisher_run"],publisher_job=j["publisher_job"],
+                expires_at=approval["expires_at"],predecessor_blob=old_blob,
+                plan=approval["manifest_plan_sha256"],authorization="CONDITIONAL_ONLY")
 
 
 def app08_regular_inputs(api,req):
@@ -1999,10 +2116,13 @@ def app08_regular_inputs(api,req):
          "APP08_REGULAR_VERSION_LINEAGE")
     full,_ = app08_regular_release(api,repo,old_m)
     _,atomic = app08_regular_release(api,repo,m)
-    return raw,dict(old=old,new=new,old_source=old_m["release_product_commit"],
+    profile=dict(old=old,new=new,old_source=old_m["release_product_commit"],
         old_tree=old_m["release_product_tree"],old_release=old_m["release_id"],
         full=full,atomic=atomic,release=m["release_id"],channel_pr=q["channel_pr"],
         base=base,channel_blob=pin,live=live)
+    if "joint" in q:
+        profile["joint"]=app08_joint_gate(api,req,old_pin,m)
+    return raw,profile
 
 
 def app08_channel_inputs(api,req,profile=None):
@@ -2243,6 +2363,9 @@ try {
     need(app08_channel_inputs(shared.ReadOnly(),req,p).encode()==shared.local_file(root,"app08-channel.json"),"APP08_CHANNEL_DRIFT")
     marker="LIVE_CHANNEL=PASS;STAGED_REF_ONLY=NO" if p["live"] else "STAGED_CHANNEL=PASS;STAGED_REF_ONLY=YES"
     print("APP08_V"+p["new"].replace(".","")+"_"+marker+";CHANNEL_WRITES=0;PRODUCT_APPLY=NOT_RUN",flush=True)
+    if "joint" in q:
+        need(p.get("joint",{}).get("authorization")=="CONDITIONAL_ONLY","APP08_JOINT_SCOPE")
+        print("APP08_JOINT_CONDITIONAL_SCOPE_AND_CLIENT=PASS;MERGE=NOT_RUN;CLEANUP_REQUIRED=YES",flush=True)
 
 
 APP03_V2814_CHANNEL = {
