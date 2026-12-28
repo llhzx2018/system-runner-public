@@ -42,6 +42,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B -m scripts.shared_private_publisher admit
+      - name: Read exact current channel and official package bytes without client execution
+        if: steps.admission.outputs.mode == 'issued-readback'
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.shared_private_publisher issued-readback
       - name: Read-only scope probe through registered Private Read
         if: steps.admission.outputs.mode == 'probe'
         env:

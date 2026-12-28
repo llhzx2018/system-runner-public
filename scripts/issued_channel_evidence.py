@@ -145,3 +145,49 @@ def issued_metadata(project, path, manifest, product_repo, channel_repo, release
             "asset_id": spec["id"], "bytes": spec["bytes"], "sha256": spec["sha256"],
             "observation": "METADATA_MATCH", "client_consumption": "NOT_PROVEN",
             "authorization": "NOT_GRANTED"}
+
+
+def current_issued_readback(api, project, registry):
+    """Existing admitted reader only: exact current channel, official package bytes.
+
+    No candidate preparation, extraction, runtime execution, release or channel
+    writes. A historical release can be current even if product main advanced.
+    """
+    p.need(project in ROUTES, "ISSUED_PROFILE")
+    p.registry_scope(registry, project)
+    repo, rid, _, _ = p.profile(project)
+    channel_project = project if project == "APP07" else "SYS02"
+    p.registry_scope(registry, channel_project)
+    ch, cid = p.profile(channel_project)[:2]
+    product_repo, channel_repo = p.get(api, repo), p.get(api, ch)
+    same_repo(product_repo, repo, rid)
+    same_repo(channel_repo, ch, cid)
+    main = p.get(api, ch, "/git/ref/heads/main").get("object", {}).get("sha")
+    p.need(p.match(p.HEX, main), "ISSUED_CHANNEL_MAIN")
+    channel_commit = p.get(api, ch, "/git/commits/" + main)
+    tree = channel_commit.get("tree", {}).get("sha")
+    p.need(channel_commit.get("sha") == main and p.match(p.HEX, tree), "ISSUED_CHANNEL_TREE")
+    path = ROUTES[project][0]
+    raw, pin = p.text_at(api, ch, tree, path)
+    p.need(p.match(p.HEX, pin) and p.blob(raw.encode("utf-8")) == pin, "ISSUED_CHANNEL_BLOB")
+    m = p.load(raw)
+    p.need(isinstance(m, dict), "ISSUED_MANIFEST_IDENTITY")
+    version_tuple(m.get("target_version"))
+    tag_name = "v" + m["target_version"]
+    source = m.get("release_product_commit")
+    p.need(p.match(p.HEX, source), "ISSUED_SOURCE_IDENTITY")
+    tag = p.get(api, repo, "/git/ref/tags/" + tag_name)
+    release = p.get(api, repo, "/releases/tags/" + tag_name)
+    commit = p.get(api, repo, "/git/commits/" + source)
+    receipt = issued_metadata(project, path, m, product_repo, channel_repo, release, tag, commit)
+    p.need(receipt["bytes"] <= p.MAX_FILE, "ISSUED_ASSET_LIMIT")
+    p.remote_bytes(api, repo, receipt["asset_id"], receipt)
+    # Recheck the same visible immutable identity and channel head after bytes.
+    p.need(p.get(api, repo, "/git/ref/tags/" + tag_name) == tag, "ISSUED_TAG_DRIFT")
+    final_release = p.get(api, repo, "/releases/tags/" + tag_name)
+    p.need(issued_metadata(project, path, m, product_repo, channel_repo,
+                          final_release, tag, commit) == receipt
+           and release_assets(project, receipt["version"], release) ==
+               release_assets(project, receipt["version"], final_release), "ISSUED_RELEASE_DRIFT")
+    p.main_is(api, ch, main)
+    return dict(receipt, observation="OFFICIAL_PACKAGE_BYTES_MATCH")

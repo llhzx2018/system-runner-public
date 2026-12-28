@@ -132,7 +132,15 @@ consumed by the existing owning WordPress and Web read paths when their next
 applicable control is adopted; it is not a replacement for their actual
 client, byte, runtime, data, recovery, candidate delta or authorization gates.
 Metadata agreement is explicitly NOT_PROVEN for client consumption and
-NOT_GRANTED for authorization. Historical issuance/recovery and the existing
+NOT_GRANTED for authorization. The existing Publisher comment admission now
+also accepts the separate bounded `issued-readback` action: exact current
+GOV/control, unique list of the nine registered product profiles, only the
+existing Private Read credential, current immutable channel blob and official
+target package download, exact metadata/bytes and post-read drift checks.
+The public result reports only the registered management ID and bounded
+scope; no private asset identity, bytes, digest, URL or raw response. It does
+not invoke any writer step or execute package code, and cannot certify
+client consumption, activation, recovery eligibility or Owner business GO. Historical issuance/recovery and the existing
 separate Owner GO gates are unchanged.
 
 

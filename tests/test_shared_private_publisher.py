@@ -3842,6 +3842,63 @@ class CommonIssuedMetadataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.issued_metadata("DEV01",None,None,None,None,None,None,None)
 
+
+
+class CurrentIssuedReadbackTests(CommonIssuedMetadataTests):
+    def test_readback_is_read_only_and_rechecks_after_bytes(self):
+        from scripts import issued_channel_evidence as e
+        for project in e.ROUTES:
+            args=self.fixture(project)
+            _,path,m,product,ch,release,tag,commit=args
+            raw=json.dumps(m); pin=p.blob(raw.encode()); head="e"*40; tree="f"*40
+            class Reader:
+                def call(self, route, **kw):
+                    self.calls.append((route,kw))
+                    if route=="repos/"+product["full_name"]:return product
+                    if route=="repos/"+ch["full_name"]:return ch
+                    if route=="repos/"+ch["full_name"]+"/git/ref/heads/main":
+                        return dict(object=dict(sha=head))
+                    if route=="repos/"+ch["full_name"]+"/git/commits/"+head:
+                        return dict(sha=head,tree=dict(sha=tree))
+                    if route=="repos/"+product["full_name"]+"/git/ref/tags/"+m["release_tag"]:return tag
+                    if route=="repos/"+product["full_name"]+"/releases/tags/"+m["release_tag"]:return release
+                    if route=="repos/"+product["full_name"]+"/git/commits/"+m["release_product_commit"]:return commit
+                    raise AssertionError("unapproved read")
+            api=Reader();api.calls=[]
+            with patch.object(p,"registry_scope"),patch.object(p,"text_at",return_value=(raw,pin)) as text_at, \
+                 patch.object(p,"remote_bytes",return_value=b"fixture") as download:
+                got=e.current_issued_readback(api,project,{})
+                self.assertEqual(got["observation"],"OFFICIAL_PACKAGE_BYTES_MATCH")
+                self.assertEqual(got["client_consumption"],"NOT_PROVEN")
+                self.assertEqual(got["authorization"],"NOT_GRANTED")
+                text_at.assert_called_once_with(api,ch["full_name"],tree,path)
+                download.assert_called_once()
+                self.assertEqual(download.call_args.args[:3],(api,product["full_name"],m["asset_id"]))
+                self.assertEqual(api.calls[-1],("repos/"+ch["full_name"]+"/git/ref/heads/main",{}))
+                with patch.object(p,"main_is",side_effect=ValueError("MAIN_DRIFT")),self.assertRaisesRegex(ValueError,"MAIN_DRIFT"):
+                    e.current_issued_readback(api,project,{})
+                with patch.object(p,"remote_bytes",side_effect=ValueError("ASSET_BYTES")),self.assertRaisesRegex(ValueError,"ASSET_BYTES"):
+                    e.current_issued_readback(api,project,{})
+
+    def test_new_action_cannot_admit_issue_or_arbitrary_targets(self):
+        q=dict(action="issued-readback",projects=["APP102","APP103"],gov="a"*40,control="b"*40)
+        self.assertEqual(parse(q),q)
+        for change in (dict(projects=["DEV01"]),dict(projects=["SYS02"]),dict(projects=["APP102","APP102"]),
+                       dict(projects=[]),dict(projects=[[]]),dict(projects=["../x"]),dict(action="issue"),
+                       dict(write=True),dict(private_ticket="9"*32),dict(source="a"*40)):
+            with self.assertRaises(ValueError):
+                parse(dict(q,**change))
+        import yaml
+        root=Path(__file__).resolve().parents[1]
+        steps=yaml.safe_load((root/".github/workflows/shared-private-publisher.yml").read_text())["jobs"]["publish"]["steps"]
+        step=next(s for s in steps if s.get("run")=="python3 -B -m scripts.shared_private_publisher issued-readback")
+        self.assertEqual(step["if"],"steps.admission.outputs.mode == 'issued-readback'")
+        self.assertEqual(step["env"],{"GH_TOKEN":"${{ secrets.VF_PRIVATE_READ_TOKEN }}"})
+        for s in steps:
+            if "VF_RELEASE_WRITE_TOKEN" in str(s.get("env",{})):
+                self.assertNotIn("issued-readback",s.get("if",""))
+                self.assertTrue(s.get("if"))
+
 if __name__ == "__main__":
     unittest.main()
 
