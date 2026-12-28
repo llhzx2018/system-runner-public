@@ -620,6 +620,8 @@ class ReviewedAdmissionRouting(unittest.TestCase):
                       "app08-v017-channel", "app08-v017-live"}
         self.assertEqual(set(proof.APP08_REMOTE_PROFILES),
                          {mode for mode in read_modes if mode.startswith("app08-")})
+        for mode in ("app08-issued-staged","app08-issued-live"):
+            self.assertIs(proof.reviewed_build_required(mode),False)
         for mode in build_modes:
             self.assertIs(proof.reviewed_build_required(mode), True)
         for mode in read_modes:
@@ -672,6 +674,173 @@ class ReviewedAdmissionRouting(unittest.TestCase):
                     (root/"request.json").write_text(json.dumps(request))
                     with self.assertRaisesRegex(ValueError, "APP08_EXACT_READ_PROFILE"):
                         proof.reviewed_phase_identity()
+
+
+class App08OrdinaryIssuedProfile(unittest.TestCase):
+    def request(self,mode="app08-issued-staged"):
+        return dict(control="a"*40,gov="b"*40,owning="c"*40,candidate_pr=12,remote=mode,
+            review=dict(source="d"*40,tree="e"*40,integrated_source="d"*40,integrated_tree="e"*40,
+                        channel_source="f"*40,channel_tree="1"*40,channel_pr=34))
+
+    def manifest(self,old="0.1.7",new="0.1.8"):
+        return dict(schema_version="1.0",project_id="VF-DOC",component_id="APP",enabled=True,
+            current_version=old,target_version=new,from_versions=[old],update_type="ATOMIC",
+            schema_from="schema-neutral",schema_to="schema-neutral",repository="llhzx2018/app-doc",
+            release_tag="v"+new,release_id=100,asset_id=101,asset_name="vf-doc-"+new+"-atomic.zip",
+            asset_bytes=12345,asset_sha256="2"*64,backup_required=True,rollback_supported=True,
+            identity_mode="permanent-v1",channel_repository_id=1334867234,repository_id=1467167002,
+            release_product_commit="d"*40,release_product_tree="e"*40)
+
+    def test_stable_request_and_recovery_exclusion(self):
+        for mode in ("app08-issued-staged","app08-issued-live"):
+            req=self.request(mode)
+            self.assertEqual(proof.app08_request(req),req["review"])
+            for field,value in (("integrated_source","0"*40),("integrated_tree","0"*40),
+                    ("channel_pr",True),("channel_source","../main"),("source","0"*40)):
+                bad=copy.deepcopy(req);bad["review"][field]=value
+                with self.assertRaisesRegex(ValueError,"APP08_REGULAR_REQUEST"):
+                    proof.app08_request(bad)
+            for bad in (dict(req,candidate_pr=True),dict(req,recipient_der="bad"),dict(req,review_comment=1)):
+                with self.assertRaisesRegex(ValueError,"APP08_REGULAR_REQUEST"):
+                    proof.app08_request(bad)
+            with tempfile.TemporaryDirectory() as d:
+                from unittest import mock
+                root=Path(d);(root/"request.json").write_text(json.dumps(req))
+                with mock.patch.object(proof,"stage",return_value=root):
+                    self.assertEqual(proof.reviewed_phase_identity(),
+                        {k:v for k,v in req["review"].items() if k!="channel_pr"})
+
+    def test_manifest_identity_and_adjacent_version(self):
+        m=self.manifest();repo=m["repository"]
+        self.assertEqual(proof.app08_regular_manifest(json.dumps(m),repo),m)
+        for field,value in (("target_version","0.1.9"),("current_version","0.1.6"),
+                ("from_versions",["0.1.7","0.1.6"]),("schema_to","new"),("repository_id",1),
+                ("channel_repository_id",1),("identity_mode","legacy"),("release_id",True),
+                ("asset_id",False),("asset_bytes",64*1024*1024+1),("asset_sha256","bad"),
+                ("backup_required",False),("rollback_supported",False),("release_tag","v0.1.9"),
+                ("asset_name","other.zip"),("release_product_tree","bad")):
+            with self.assertRaises(ValueError,msg=field):
+                proof.app08_regular_manifest(json.dumps(dict(m,**{field:value})),repo)
+        for key in ("identity_mode","asset_id","release_product_commit"):
+            bad=dict(m);del bad[key]
+            with self.assertRaises(ValueError):
+                proof.app08_regular_manifest(json.dumps(bad),repo)
+
+    def test_release_metadata_complete_and_bound(self):
+        from unittest import mock
+        m=self.manifest();repo=m["repository"];version=m["target_version"]
+        rows=[]
+        for n,name in enumerate(sorted(proof.shared.names("APP08",version)),200):
+            rows.append(dict(name=name,id=n,state="uploaded",size=9876,digest="sha256:"+"3"*64))
+        atomic=next(a for a in rows if a["name"]==m["asset_name"])
+        atomic.update(id=m["asset_id"],size=m["asset_bytes"],digest="sha256:"+m["asset_sha256"])
+        rel=dict(id=m["release_id"],tag_name=m["release_tag"],target_commitish=m["release_product_commit"],
+                 draft=False,prerelease=False,assets=rows)
+        with mock.patch.object(proof.shared,"tag_identity"),mock.patch.object(proof.shared,"commit_tree"), \
+             mock.patch.object(proof.shared,"get",return_value=rel):
+            full,spec=proof.app08_regular_release(None,repo,m)
+            self.assertEqual(spec,dict(id=101,bytes=12345,sha256="2"*64))
+            self.assertEqual(full["sha256"],"3"*64)
+            for field,value in (("draft",True),("prerelease",True),("id",False),("target_commitish","0"*40),
+                                ("assets",rows[:-1]),("assets",rows+[rows[0]])):
+                bad=dict(rel,**{field:value})
+                with mock.patch.object(proof.shared,"get",return_value=bad),self.assertRaises(ValueError):
+                    proof.app08_regular_release(None,repo,m)
+            for key in ("digest","size","id"):
+                bad=copy.deepcopy(rel);row=next(x for x in bad["assets"] if x["name"]==m["asset_name"])
+                row[key]="bad"
+                with mock.patch.object(proof.shared,"get",return_value=bad),self.assertRaises(ValueError):
+                    proof.app08_regular_release(None,repo,m)
+
+    def test_regular_inputs_end_to_end_exact_manifest_and_merge(self):
+        from unittest import mock
+        req=self.request();q=req["review"];repo="llhzx2018/app-doc";ch="llhzx2018/system-updates"
+        product_base="2"*40; product_head="3"*40; channel_base="4"*40; base_tree="5"*40; merged_channel="6"*40
+        old_source="7"*40;old_tree="8"*40
+        previous=self.manifest("0.1.6","0.1.7")
+        previous.update(release_id=90,asset_id=91,release_product_commit=old_source,release_product_tree=old_tree)
+        current=self.manifest()
+        previous_raw=json.dumps(previous);current_raw=json.dumps(current)
+        def entry(raw):
+            return ("blob","100644",proof.build.git_blob(raw.encode()),len(raw.encode()))
+        path=proof.APP08_PERMANENT_PATH
+        legacy=("blob","100644",proof.APP08_LEGACY_BLOB,20)
+        inventories={base_tree:{path:entry(previous_raw),"projects/VF-DOC.json":legacy},
+                     q["channel_tree"]:{path:entry(current_raw),"projects/VF-DOC.json":legacy}}
+        product_repo=dict(id=1467167002,full_name=repo,private=True)
+        channel_repo=dict(id=1334867234,full_name=ch,private=True)
+        person=dict(id=proof.shared.OWNER_ID if hasattr(proof.shared,"OWNER_ID") else 0)
+        product=dict(number=12,state="closed",merged=True,merge_commit_sha=q["source"],
+            user=person,merged_by=person,base=dict(ref="main",repo=product_repo),
+            head=dict(sha=product_head,repo=product_repo))
+        channel=dict(number=34,state="open",draft=True,user=person,
+            base=dict(ref="main",sha=channel_base,repo=channel_repo),
+            head=dict(sha=q["channel_source"],repo=channel_repo))
+        def get(api,r,p):
+            if r==repo and p=="/pulls/12":return product
+            if r==ch and p=="/pulls/34":return channel
+            if r==ch and p=="/git/commits/"+channel_base:return dict(sha=channel_base,tree=dict(sha=base_tree))
+            raise AssertionError((r,p))
+        def commit(api,r,s,tr):
+            if (r,s,tr)==(repo,q["source"],q["tree"]):parents=[product_base,product_head]
+            elif (r,s,tr)==(ch,q["channel_source"],q["channel_tree"]):parents=[channel_base]
+            elif (r,s,tr)==(ch,merged_channel,q["channel_tree"]):parents=[channel_base,q["channel_source"]]
+            else:raise AssertionError((r,s,tr))
+            return dict(sha=s,tree=dict(sha=tr),parents=[dict(sha=x) for x in parents])
+        def text_at(api,r,tr,p):
+            if (r,tr,p)==(repo,q["tree"],"docs/authority/CURRENT.md"):return "",req["owning"]
+            if (r,tr,p)==(repo,q["tree"],"VERSION"):return "0.1.8",""
+            if (r,tr,p)==(repo,old_tree,"VERSION"):return "0.1.7",""
+            if (r,tr,p)==(ch,base_tree,path):return previous_raw,entry(previous_raw)[2]
+            if (r,tr,p)==(ch,q["channel_tree"],path):return current_raw,entry(current_raw)[2]
+            raise AssertionError((r,tr,p))
+        full=dict(id=92,bytes=10000,sha256="4"*64)
+        atomic=dict(id=101,bytes=12345,sha256="2"*64)
+        with mock.patch.multiple(proof.shared,gov_registry=mock.DEFAULT,registry_scope=mock.DEFAULT,
+                scope=mock.DEFAULT,main_is=mock.DEFAULT,commit_tree=mock.DEFAULT,get=mock.DEFAULT,
+                reviewed_control_pr_number=mock.DEFAULT,owner=mock.DEFAULT,tree_inventory=mock.DEFAULT,
+                text_at=mock.DEFAULT) as methods, mock.patch.object(proof,"app08_regular_release") as release:
+            methods["scope"].side_effect=lambda api,p:{"APP08":repo,"SYS02":ch}[p]
+            methods["commit_tree"].side_effect=commit;methods["get"].side_effect=get
+            methods["reviewed_control_pr_number"].side_effect=lambda api,r,s:12 if r==repo else 34
+            methods["owner"].return_value=True;methods["tree_inventory"].side_effect=lambda api,r,tr:inventories[tr]
+            methods["text_at"].side_effect=text_at
+            release.side_effect=lambda api,r,m:(full,atomic)
+            raw,profile=proof.app08_regular_inputs(None,req)
+            self.assertEqual(raw,current_raw);self.assertEqual(profile["old"],"0.1.7")
+            self.assertEqual(profile["full"],full);self.assertEqual(profile["atomic"],atomic)
+            self.assertFalse(profile["live"]);methods["main_is"].assert_any_call(None,ch,channel_base)
+            channel.update(state="closed",draft=False,merged=True,merged_by=person,merge_commit_sha=merged_channel)
+            live=dict(req,remote="app08-issued-live")
+            self.assertTrue(proof.app08_regular_inputs(None,live)[1]["live"])
+            methods["main_is"].assert_any_call(None,ch,merged_channel)
+            inventories[q["channel_tree"]]["projects/other.json"]=legacy
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_CHANNEL_DIFF"):
+                proof.app08_regular_inputs(None,live)
+            del inventories[q["channel_tree"]]["projects/other.json"]
+            product["head"]["sha"]="9"*40
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_PRODUCT_MERGE"):
+                proof.app08_regular_inputs(None,live)
+            product["head"]["sha"]=product_head
+            channel["merged"]=False
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_CHANNEL_MERGE"):
+                proof.app08_regular_inputs(None,live)
+
+    def test_profile_is_private_exact_request_and_revalidated(self):
+        from unittest import mock
+        req=self.request();profile={"channel_blob":"1"*40}
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.assertRaises(ValueError):
+                proof.app08_profile(req,root)
+            (root/"app08-regular-profile.json").write_text(json.dumps(dict(request=req,profile=profile)))
+            self.assertEqual(proof.app08_profile(req,root),profile)
+            with mock.patch.object(proof,"app08_regular_inputs",return_value=("raw",profile)):
+                self.assertEqual(proof.app08_channel_inputs(None,req,profile),"raw")
+                with self.assertRaisesRegex(ValueError,"APP08_REGULAR_PROFILE_DRIFT"):
+                    proof.app08_channel_inputs(None,req,dict(channel_blob="2"*40))
+            with self.assertRaisesRegex(ValueError,"APP08_REGULAR_PROFILE_DRIFT"):
+                proof.app08_profile(self.request("app08-issued-live"),root)
 
 
 if __name__=="__main__":unittest.main()
