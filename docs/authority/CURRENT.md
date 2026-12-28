@@ -142,6 +142,20 @@ existing full prior issue and verify proof. The writer still requires fresh
 admission, push scope, exact source, named Owner Draft, complete unique listing,
 tag, release content and existing asset byte validation before any mutation.
 Published assets are independently read back using the existing reader.
+For a newly created exact Draft in an existing private issue profile, only an
+empty complete inventory read may receive one bounded visibility delay and
+one additional successful inventory observation. A prospective
+DRAFT_CREATE_VISIBILITY_PENDING issue receipt is emitted only after both
+inventories are empty and the same writer again proves the exact Owner Draft,
+unchanged notes, no assets and no tag. A subsequent independently authorized
+exact-history resume may retain the same reviewed Publisher control only when
+the original machine history itself proves that prospective result and its
+Draft-role witness. This does not qualify the Draft: the same authorized writer
+must still prove the complete unique live listing, identity, original bytes,
+tag and assets before mutation. Ambiguous historical DRAFT_UNIQUENESS failures
+retain their existing distinct-control recovery rule and may not acquire this
+prospective outcome retroactively. No HTTP refusal, conflicting inventory or
+unknown failure receives a visibility retry or same-control recovery.
 Historical requests without this witness retain their original read-side gate;
 a new control commit, ticket or authorization does not erase a prior refusal,
 and no denied request may be replayed or transferred. No credential or workflow

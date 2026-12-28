@@ -522,8 +522,9 @@ def validate(body, *, private=False):
     if history_resume:
         r = q["resume_issue"]
         need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
-             and pos(r["run"]) and pos(r["job"]) and match(HEX, r["head"])
-             and r["head"] != q["control"], "DEV03_RESUME_FIELDS")
+             and pos(r["run"]) and pos(r["job"]) and match(HEX, r["head"]), "DEV03_RESUME_FIELDS")
+        # Equality is only a request shape. The exact prior issue machine
+        # proof below must independently admit a same-control continuation.
     if sys02_module(q):
         need(private and (history_resume or (set(q) == module_fields and q.get("action") in ("verify", "issue"))) and
              all(match(HEX, q[k]) for k in ("consumer_source", "consumer_tree")), "SYS02_PRIVATE_MODULE")
@@ -2738,7 +2739,13 @@ def publisher_operation(label, operation, *args, **kwargs):
         raise
 
 
-def checked_release_inventory(api, repo, q, rel, reason):
+# A fresh Draft's direct record can precede its complete list visibility.
+# Only two successful inventory observations, with one bounded delay.
+DRAFT_CREATE_VISIBILITY_PENDING = "DRAFT_CREATE_VISIBILITY_PENDING"
+DRAFT_CREATE_VISIBILITY_DELAY = 10
+
+
+def checked_release_inventory(api, repo, q, rel, reason, *, fresh_create=False):
     # A direct ID alone cannot prove unique ownership. Keep the complete
     # paginated inventory gate, exact author, body, source and draft state.
     tag = release_tag(q)
@@ -2746,9 +2753,27 @@ def checked_release_inventory(api, repo, q, rel, reason):
     need(owner(rel.get("author", {})), reason)
     need(rel.get("name") == q["project"] + " " + tag and
          rel.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
+    need(not fresh_create or (q["action"] == "issue" and private_draft_profile(q)
+                              and rel["draft"] is True and rel.get("assets") == []), reason)
     matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     if not matches:
+        if fresh_create:
+            # Not a transport retry: the complete API read succeeded, but
+            # returned no matching tag. Never wait/retry after a conflict,
+            # HTTP refusal, malformed response or incomplete inventory.
+            time.sleep(DRAFT_CREATE_VISIBILITY_DELAY)
         matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
+    if not matches and fresh_create:
+        # Prospectively classify only the exact post-create, pre-tag state.
+        # Revalidate the direct identity after the delay; no missing object,
+        # existing tag/asset, altered notes or other denial can qualify.
+        current = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
+        release_identity(current, tag, q["source"], True, rid)
+        need(owner(current.get("author", {})) and current.get("name") == rel["name"]
+             and current.get("body") == rel["body"] and current.get("assets") == [], reason)
+        need(publisher_operation("DRAFT_TAG", get, api, repo, "/git/ref/tags/" + tag,
+                                 missing=True) is None, "TAG_RELEASE_EXISTS")
+        raise ValueError(DRAFT_CREATE_VISIBILITY_PENDING)
     need(len(matches) == 1 and matches[0].get("id") == rid, reason)
     release_identity(matches[0], tag, q["source"], rel["draft"], rid)
     need(owner(matches[0].get("author", {})) and
@@ -2757,13 +2782,14 @@ def checked_release_inventory(api, repo, q, rel, reason):
     return matches[0]
 
 
-def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None):
+def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None, *, fresh_create=False):
     direct = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     release_identity(direct, tag, source, True, rid)
     if request is not None and (private_draft_profile(request) or sys02_module(request) or
             (request["project"] == "APP08" and request["action"] == "resume")):
         need(not allow_unlisted, "DRAFT_UNIQUENESS")
-        checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS")
+        checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS",
+                                  fresh_create=fresh_create)
         return
     matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     if not matches:
@@ -3082,6 +3108,8 @@ def dev03_history_lines(raw, run, control):
     phases = ("admit", "verify", "authority-recheck", "recheck", "issue")
     expected = [("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase).encode()
                 for phase in phases[:-1]]
+    # Legacy histories retain the exact old reason. A future pending
+    # visibility outcome must be emitted by the original issue itself.
     expected += [b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS", b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
     markers = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS", b"VF_PHASE_RECEIPT=",
@@ -3109,6 +3137,11 @@ def dev03_history_lines(raw, run, control):
         need(len(frac)<=9, "DEV03_HISTORY_FORMAT")
         records.append((base+frac.ljust(9,b"0"), body))
     records.sort(key=lambda v:v[0])
+    pending_stop = b"SHARED_PUBLISHER_STOP=" + DRAFT_CREATE_VISIBILITY_PENDING.encode("ascii")
+    pending = any(body == pending_stop for _, body in records)
+    failure_reason = DRAFT_CREATE_VISIBILITY_PENDING if pending else "DRAFT_UNIQUENESS"
+    if pending:
+        expected[-2] = pending_stop
     rows, receipts, echo_count = [], [], 0
     writer_contract = False
     for _, body in records:
@@ -3134,7 +3167,7 @@ def dev03_history_lines(raw, run, control):
                 raise ValueError("DEV03_HISTORY_RECEIPT") from None
             need(receipt == {"control":control, "identity":{}, "lane":"shared-publisher",
                              "outcome":"FAIL" if phase=="issue" else "PASS", "phase":phase,
-                             "reason":"DRAFT_UNIQUENESS" if phase=="issue" else "COMPLETED",
+                             "reason":failure_reason if phase=="issue" else "COMPLETED",
                              "run":str(run)}, "DEV03_HISTORY_RECEIPT")
             receipts.append(phase)
         else:
@@ -3143,7 +3176,8 @@ def dev03_history_lines(raw, run, control):
             need(len(rows)<len(expected) and body==expected[len(rows)], "DEV03_HISTORY_MARKER_SEQUENCE")
             need(len(rows)==len(receipts), "DEV03_HISTORY_MARKER_RECEIPT_ORDER")
             rows.append(body)
-    need(rows == expected and receipts == list(phases), "DEV03_HISTORY_INCOMPLETE")
+    need(rows == expected and receipts == list(phases) and (not pending or writer_contract),
+         "DEV03_HISTORY_INCOMPLETE")
     return [v.decode("ascii") for v in rows + ([DRAFT_WRITER_CONTRACT] if writer_contract else [])]
 
 
@@ -3172,10 +3206,12 @@ def private_resume_prior_issue(api, q):
     expected = {k:v for k,v in q.items() if k not in ("resume_issue", "resume_release_id")}
     expected.update(action="issue", control=r["head"])
     need(previous == expected, "DEV03_RESUME_IDENTITY")
-    relation = get(api, REPO, "/compare/" + r["head"] + "..." + q["control"])
-    need(relation.get("too_large") is not True and relation.get("status") == "ahead"
-         and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == r["head"],
-         "DEV03_RESUME_CONTROL")
+    same_control = r["head"] == q["control"]
+    if not same_control:
+        relation = get(api, REPO, "/compare/" + r["head"] + "..." + q["control"])
+        need(relation.get("too_large") is not True and relation.get("status") == "ahead"
+             and relation.get("behind_by") == 0 and relation.get("merge_base_commit", {}).get("sha") == r["head"],
+             "DEV03_RESUME_CONTROL")
     jobs = get(api, REPO, "/actions/runs/" + str(r["run"]) + "/attempts/1/jobs?per_page=100")
     need(jobs.get("total_count") == len(jobs.get("jobs", [])) <= 100, "DEV03_RESUME_JOB")
     found = [j for j in jobs["jobs"] if j.get("id") == r["job"] and j.get("run_id") == r["run"]]
@@ -3193,13 +3229,20 @@ def private_resume_prior_issue(api, q):
          "DEV03_RESUME_JOB")
     raw = dev03_resume_read("HISTORY_LOG", dev03_history_log, r["run"], r["job"])
     lines = dev03_resume_read("HISTORY_PARSE", dev03_history_lines, raw, r["run"], r["head"])
-    need([v for v in lines if v.startswith("SHARED_PUBLISHER_STOP=")] ==
-         ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
+    stops = [v for v in lines if v.startswith("SHARED_PUBLISHER_STOP=")]
+    pending = stops == ["SHARED_PUBLISHER_STOP=" + DRAFT_CREATE_VISIBILITY_PENDING]
+    writer_contract = DRAFT_WRITER_CONTRACT.decode("ascii") in lines
+    need((pending or stops == ["SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"])
          and all(lines.count("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE=" + phase) == 1
                  for phase in ("admit", "verify", "authority-recheck", "recheck"))
          and lines.count("SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS") == 1, "DEV03_RESUME_FAILURE")
+    # A new commit is not proof of permission recovery. Keep the historical
+    # distinct-control requirement for ambiguous failures; only a prospective
+    # machine-proved visibility-pending outcome may omit it. This does not
+    # certify the Draft or bypass the fresh live writer inventory gate.
+    need(not same_control or (pending and writer_contract), "DEV03_RESUME_CONTROL")
     dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project=q["project"])
-    return DRAFT_WRITER_CONTRACT.decode("ascii") in lines
+    return writer_contract
 
 
 # Retain the existing test/caller name; both profiles use the same algorithm.
@@ -3392,7 +3435,8 @@ def publish(api, q, root):
     rid = rel["id"]
     print("SHARED_PUBLISHER_DRAFT=" + str(rid), flush=True)
     sole_draft(api, repo, tag, rid, q["source"],
-                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q)
+                allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q,
+                fresh_create=private_draft_profile(q))
     if get(api, repo, "/git/ref/tags/" + tag, missing=True) is None:
         publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": q["source"]})
     tag_identity(api, repo, tag, q["source"])
@@ -4267,6 +4311,7 @@ def cli(phase):
                 "REVIEWED_CONTROL_NORMAL_MERGE", "REVIEWED_CONTROL_PR_INVENTORY",
                 "HOLD_SOURCE_ANCESTRY", "ORIGINAL_TREE_ENTRY", "ORIGINAL_SHA256",
                 "EXISTING_RELEASE_OR_DRAFT", "TAG_RELEASE_EXISTS", "DRAFT_UNIQUENESS",
+                DRAFT_CREATE_VISIBILITY_PENDING,
                 "API_HTTP_422", "API_HTTP_429", "API_HTTP_502", "API_HTTP_503", "API_HTTP_504",
                 "PRIVATE_REVIEW_DRIFT", "PRIVATE_REVIEW_RECORD", "PRIVATE_REVIEW_OPERATION",
                 "RESUME_RELEASE_UNIQUENESS", "RESUME_RELEASE_CONTENT", "RESUME_ASSET_INVENTORY",
