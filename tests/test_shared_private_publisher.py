@@ -3865,6 +3865,17 @@ class CurrentIssuedReadbackTests(CommonIssuedMetadataTests):
                     if route=="repos/"+product["full_name"]+"/git/commits/"+m["release_product_commit"]:return commit
                     raise AssertionError("unapproved read")
             api=Reader();api.calls=[]
+            # Official downloads can increment mutable statistics; compare
+            # only the stable asset identity while rejecting altered bytes.
+            live_release=copy.deepcopy(release)
+            original_call=api.call
+            def live_call(route,**kw):
+                result=original_call(route,**kw)
+                if result is release and len([r for r,k in api.calls if r==route])>1:
+                    return live_release
+                return result
+            api.call=live_call
+            for row in live_release["assets"]:row["download_count"]=123
             with patch.object(p,"registry_scope"),patch.object(p,"text_at",return_value=(raw,pin)) as text_at, \
                  patch.object(p,"remote_bytes",return_value=b"fixture") as download:
                 got=e.current_issued_readback(api,project,{})

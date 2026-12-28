@@ -185,9 +185,11 @@ def current_issued_readback(api, project, registry):
     # Recheck the same visible immutable identity and channel head after bytes.
     p.need(p.get(api, repo, "/git/ref/tags/" + tag_name) == tag, "ISSUED_TAG_DRIFT")
     final_release = p.get(api, repo, "/releases/tags/" + tag_name)
+    def immutable_assets(rel):
+        return {name: {k: row[k] for k in ("name", "id", "size", "digest", "state")}
+                for name, row in release_assets(project, receipt["version"], rel).items()}
     p.need(issued_metadata(project, path, m, product_repo, channel_repo,
                           final_release, tag, commit) == receipt
-           and release_assets(project, receipt["version"], release) ==
-               release_assets(project, receipt["version"], final_release), "ISSUED_RELEASE_DRIFT")
+           and immutable_assets(release) == immutable_assets(final_release), "ISSUED_RELEASE_DRIFT")
     p.main_is(api, ch, main)
     return dict(receipt, observation="OFFICIAL_PACKAGE_BYTES_MATCH")
