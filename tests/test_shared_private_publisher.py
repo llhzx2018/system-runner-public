@@ -3869,6 +3869,113 @@ class App07ControlledPublisherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
                 p.private_resume_prior_issue(object(),q)
 
+    def test_fresh_draft_visibility_wait_is_bounded_and_never_weakens_uniqueness(self):
+        q=self.request("issue")
+        repo=p.profile("APP07")[0]
+        tag="v"+q["version"]
+        draft=dict(id=812,tag_name=tag,target_commitish=q["source"],draft=True,prerelease=False,
+                   author=dict(id=p.OID,login=p.OWNER),name=q["project"]+" "+tag,
+                   body=p.release_notes(q),assets=[])
+        def read(api,r,path,**kw):
+            self.assertEqual(r,repo)
+            if path=="/releases/812": return copy.deepcopy(draft)
+            if path=="/git/ref/tags/"+tag:
+                self.assertTrue(kw.get("missing"))
+                return None
+            raise AssertionError(path)
+        with patch.object(p,"get",side_effect=read) as direct, \
+             patch.object(p,"release_inventory",side_effect=[[],[draft]]) as inv, \
+             patch.object(p.time,"sleep") as delay:
+            p.sole_draft(object(),repo,tag,812,q["source"],request=q,fresh_create=True)
+            self.assertEqual(inv.call_count,2)
+            delay.assert_called_once_with(p.DRAFT_CREATE_VISIBILITY_DELAY)
+            direct.assert_called_once()
+        with patch.object(p,"get",side_effect=read) as direct, \
+             patch.object(p,"release_inventory",side_effect=[[],[]]) as inv, \
+             patch.object(p.time,"sleep") as delay:
+            with self.assertRaisesRegex(ValueError,"^"+p.DRAFT_CREATE_VISIBILITY_PENDING+"$"):
+                p.sole_draft(object(),repo,tag,812,q["source"],request=q,fresh_create=True)
+            self.assertEqual(inv.call_count,2)
+            self.assertEqual(direct.call_count,3)
+            delay.assert_called_once_with(p.DRAFT_CREATE_VISIBILITY_DELAY)
+        for inventory in ([draft,draft],[dict(draft,id=813)],[dict(draft,author={})],
+                          [dict(draft,body="altered")],ValueError("API_HTTP_403")):
+            with self.subTest(inventory=inventory),patch.object(p,"get",side_effect=read), \
+                 patch.object(p,"release_inventory",side_effect=[inventory]) as inv, \
+                 patch.object(p.time,"sleep") as delay:
+                with self.assertRaises(ValueError) as error:
+                    p.sole_draft(object(),repo,tag,812,q["source"],request=q,fresh_create=True)
+                self.assertNotEqual(str(error.exception),p.DRAFT_CREATE_VISIBILITY_PENDING)
+                inv.assert_called_once()
+                delay.assert_not_called()
+        # The final check / existing-Draft path cannot generate a prospective
+        # visibility witness, regardless of a later read becoming visible.
+        with patch.object(p,"get",side_effect=read), \
+             patch.object(p,"release_inventory",return_value=[]) as inv, \
+             patch.object(p.time,"sleep") as delay:
+            with self.assertRaisesRegex(ValueError,"^DRAFT_UNIQUENESS$"):
+                p.sole_draft(object(),repo,tag,812,q["source"],request=q)
+            self.assertEqual(inv.call_count,2)
+            delay.assert_not_called()
+        for changed in (dict(draft,assets=[{}]),dict(draft,body="changed"),dict(draft,id=813)):
+            with patch.object(p,"get",side_effect=[draft,changed]), \
+                 patch.object(p,"release_inventory",return_value=[]),patch.object(p.time,"sleep"):
+                with self.assertRaises(ValueError) as error:
+                    p.sole_draft(object(),repo,tag,812,q["source"],request=q,fresh_create=True)
+                self.assertNotEqual(str(error.exception),p.DRAFT_CREATE_VISIBILITY_PENDING)
+        with patch.object(p,"get",side_effect=[draft,draft,{"object":{"sha":q["source"]}}]), \
+             patch.object(p,"release_inventory",return_value=[]),patch.object(p.time,"sleep"):
+            with self.assertRaisesRegex(ValueError,"^TAG_RELEASE_EXISTS$"):
+                p.sole_draft(object(),repo,tag,812,q["source"],request=q,fresh_create=True)
+
+    def test_same_control_resume_requires_prospective_machine_visibility_reason(self):
+        old=self.request("issue")
+        prior=old["control"]
+        q=dict(copy.deepcopy(old),action="resume",resume_release_id=812,
+               resume_issue=dict(run=80,job=81,head=prior))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        owner=dict(id=p.OID,login=p.OWNER)
+        steps=[dict(name=n,conclusion="success") for n in (
+            "Bind fresh exact Owner request and reviewed protected main",
+            "Read-only verify approved Private originals and owning identity",
+            "Recheck live GOV and owning identity before issuance",
+            "Recheck live Owner GO and trusted main immediately before write",
+            "Always clean exact run-owned private staging")]
+        steps.extend([dict(name="Existing isolated Publisher for exact approved original bytes",conclusion="failure"),
+                      dict(name="Independently re-download all official remote assets read-only",conclusion="skipped")])
+        run=dict(id=80,repository=dict(id=p.RID),head_sha=prior,head_branch="main",
+                 path=".github/workflows/"+p.WORKFLOW,event="issue_comment",run_attempt=1,
+                 status="completed",conclusion="failure",actor=owner,triggering_actor=owner,
+                 display_title="VF Shared Publisher comment-99")
+        ticket=dict(project="APP07",action="issue",control=prior,private_ticket="8"*32)
+        row=dict(id=99,user=owner,author_association="OWNER",created_at="2026-01-01T00:00:00Z",
+                 updated_at="2026-01-01T00:00:00Z",body=p.PREFIX+json.dumps(ticket))
+        legacy=Dev03PrivateIntegrationTests.history_fixture(self,80,prior,writer_contract=True)
+        pending=legacy.replace(b"DRAFT_UNIQUENESS",p.DRAFT_CREATE_VISIBILITY_PENDING.encode())
+        logs=legacy
+        def read(api,repo,path="",**kw):
+            if path=="/actions/runs/80": return run
+            if path=="/issues/comments/99": return row
+            if path.endswith("/jobs?per_page=100"): return dict(total_count=1,jobs=[dict(id=81,run_id=80,name="publish",conclusion="failure",steps=steps)])
+            raise AssertionError(path)
+        with patch.object(p,"get",side_effect=read),patch.object(p,"dev03_history_log",side_effect=lambda *args:logs), \
+             patch.object(p,"private_request",return_value={"request":old}),patch.object(p,"dev01_prior_verify") as verify:
+            with self.assertRaisesRegex(ValueError,"^DEV03_RESUME_CONTROL$"):
+                p.private_resume_prior_issue(object(),q)
+            verify.assert_not_called()
+            logs=pending
+            self.assertTrue(p.private_resume_prior_issue(object(),q))
+            verify.assert_called_once_with(unittest.mock.ANY,old,project="APP07")
+            for bad in (pending.replace(p.DRAFT_WRITER_CONTRACT,b""),
+                        pending.replace(p.DRAFT_CREATE_VISIBILITY_PENDING.encode(),b"API_HTTP_403"),
+                        pending.replace(b'"reason": "'+p.DRAFT_CREATE_VISIBILITY_PENDING.encode()+b'"',b'"reason": "DRAFT_UNIQUENESS"')):
+                logs=bad
+                with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
+                    p.private_resume_prior_issue(object(),q)
+            logs=pending
+            with patch.dict(old,hold="f"*40),self.assertRaisesRegex(ValueError,"DEV03_RESUME_IDENTITY"):
+                p.private_resume_prior_issue(object(),q)
+
     def test_controlled_draft_resume_strict_inventory_and_no_new_release(self):
         q=self.request("issue")
         q.update(action="resume",resume_release_id=812,resume_issue=dict(run=80,job=81,head=q["control"]),control="0"*40)
