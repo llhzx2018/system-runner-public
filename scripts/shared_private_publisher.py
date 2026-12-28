@@ -308,7 +308,45 @@ def app101_release_transition(q):
             and q.get("action") in ("verify","issue") and "reviewed_control" not in q)
 
 
+def theme_patch(q):
+    # Keep the first exceptional control merge on its exact historical route.
+    return (q.get("project") == "APP101" and "integrated_source" in q
+            and q["integrated_source"] != q.get("source") and q.get("integrated_tree") == q.get("tree")
+            and q.get("action") in ("verify", "issue") and "reviewed_control" not in q
+            and match(r"1\.35\.[1-9][0-9]{0,7}", q.get("version"))
+            and int(q["version"].split(".")[-1]) > int(APP101_RELEASE["version"].split(".")[-1]))
+
+
+def theme_prior(q):
+    series, patch = q["version"].rsplit(".", 1)
+    return series+"."+str(int(patch)-1)
+
+
+def theme_patch_identity(api, repo, q, source, parent, current):
+    need([x.get("sha") for x in source["parents"]] == [parent], "APP101_PRODUCT_PARENTS")
+    previous = get(api, repo, "/git/commits/"+parent)
+    need(previous["sha"] == parent and match(HEX, previous["tree"]["sha"]), "APP101_PRODUCT_PARENTS")
+    base = previous["tree"]["sha"]
+    old = tree_inventory(api, repo, base)
+    paths = {"VERSION", "CHANGELOG.md", "src/style.css", "src/inc/runtime-constants.php"}
+    need({k for k in old.keys() | current.keys() if old.get(k) != current.get(k)} == paths and
+         all(old.get(k, ())[:2] == current.get(k, ())[:2] == ("blob","100644") for k in paths),
+         "APP101_CONTROL_DIFF")
+    need(text_at(api, repo, base, "VERSION")[0].strip() == theme_prior(q) and
+         text_at(api, repo, q["tree"], "VERSION")[0].strip() == q["version"], "APP101_RELEASE_IDENTITY")
+
+
 def app101_release_proofs(q):
+    if theme_patch(q):
+        wordpress_owning_parent(q)
+        extra = [v for v in q["proofs"] if v["repo"] != "OWNING"]
+        need((q["action"] == "verify" and not extra) or
+             (q["action"] == "issue" and len(extra) == 1 and extra[0]["repo"] == "SYS03"
+              and extra[0]["head"] == q["control"] and extra[0]["attempt"] == 1
+              and extra[0]["step"] == PUBLISHER_VERIFY_STEP), "APP101_VERIFICATION")
+        need(all(a["path"] == "release-inputs/v"+q["version"]+"/"+name
+                 for name,a in assets(q).items()), "APP101_ORIGINAL_IDENTITY")
+        return
     need(app101_release_transition(q),"APP101_RELEASE_IDENTITY")
     rows=q["proofs"]
     need(all(rows.count(v)==1 for v in APP101_RELEASE_PROOFS),"APP101_OWNING_PROOFS")
@@ -347,15 +385,23 @@ def app101_main_identity(api,repo,q,integrated):
 
 def app101_originals(q,receipt,sums):
     app101_release_proofs(q)
-    name="vf-tools-theme_V1.35.231.zip"
+    name="vf-tools-theme_V"+q["version"]+".zip"
     spec=assets(q)[name]
+    if theme_patch(q):
+        prior = receipt.get("predecessor")
+        run = next(x["run"] for x in q["proofs"] if x["repo"] == "OWNING")
+        need(isinstance(prior,dict) and prior.get("version")==theme_prior(q)
+             and all(pos(prior.get(k)) for k in ("asset_id","release_id","bytes"))
+             and match(DIGEST,prior.get("sha256")), "APP101_ORIGINAL_PROVENANCE")
+    else:
+        run = APP101_RELEASE_PROOFS[0]["run"]
+        prior = {"version":"1.35.230","release_id":477998014,"asset_id":864825065,"bytes":2053226,
+                 "sha256":"ec0342eae2be21f6383ecfc88d36186dc3695f048f48869412905f924e58d1b7"}
     need(all(receipt.get(k)==q[k] for k in ("version","source","tree")) and
          receipt.get("issued") is False and receipt.get("provider_mode")=="SYNTHETIC_UNISSUED_TARGET" and
-         receipt.get("native_acceptance_run")==52132689099 and
+         receipt.get("native_acceptance_run")==run and
          receipt.get("asset_name")==name and receipt.get("asset_bytes")==spec["bytes"] and
-         receipt.get("asset_sha256")==spec["sha256"] and receipt.get("predecessor")=={
-             "version":"1.35.230","release_id":477998014,"asset_id":864825065,"bytes":2053226,
-             "sha256":"ec0342eae2be21f6383ecfc88d36186dc3695f048f48869412905f924e58d1b7"},
+         receipt.get("asset_sha256")==spec["sha256"] and receipt.get("predecessor")==prior,
          "APP101_ORIGINAL_PROVENANCE")
     need(sums==(spec["sha256"]+"  "+name+"\n").encode("ascii"),"APP101_ORIGINAL_SUMS")
 
@@ -391,7 +437,7 @@ def app101_delivery_structure(api,q,root,repo):
              blob(script.read_bytes())=="9caeae90f77b7b54ed9d2ab07a398c84113048e7" and
              blob(router.read_bytes())=="7b307976ddb9850432a1cf045783e7d277831be7",
              "APP101_STRUCTURE_GOV")
-        name="vf-tools-theme_V1.35.231.zip"
+        name="vf-tools-theme_V"+q["version"]+".zip"
         receipt={"schema":"vf.public-authority.task-delivery-check.v1","project":"S01-C01","source":q["source"],
                  "project_authority":{"agents":"AGENTS.md","current":"docs/authority/CURRENT.md",
                      "acceptance":"docs/authority/ACCEPTANCE_MATRIX.md","applicability":"docs/authority/PUBLIC_AUTHORITY_APPLICABILITY.md"},
@@ -401,7 +447,8 @@ def app101_delivery_structure(api,q,root,repo):
                  "delivery":{"profile":"web_full_zip","entrypoint":"vf-tools-theme/style.css","requires_git":False,
                              "requires_manual_source_copy":False,"artifact":name,"sha256":assets(q)[name]["sha256"]}}
         scope={"category":"N_A","scope_source":q["source"],"scope_tree":q["tree"],
-               "scope_ref":"#448 exact version-only diff from 526da136fbfbde6a826f24706bcf0034bb93ad28",
+               "scope_ref":("Exact version-only diff from "+wordpress_owning_parent(q) if theme_patch(q) else
+                            "#448 exact version-only diff from 526da136fbfbde6a826f24706bcf0034bb93ad28"),
                "reason":"Only version metadata changes; existing independently machine-accepted product scopes remain unchanged."}
         write_private(work/"delivery.json",json.dumps(receipt).encode())
         write_private(work/"scope.json",json.dumps(scope).encode())
@@ -436,7 +483,7 @@ def wordpress_regular(q):
               and match(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", v)
               and tuple(map(int, v.split("."))) > (1, 21, 1121))
     app103 = app103_successor(q) and match(r"1\.25\.[1-9][0-9]{0,7}", v)
-    return ((app102 or app103)
+    return ((app102 or app103 or theme_patch(q))
             and "integrated_source" in q and "reviewed_control" not in q
             and q.get("action") in ("verify", "issue"))
 
@@ -444,8 +491,8 @@ def wordpress_regular(q):
 def wordpress_owning_parent(q):
     refs = [v for v in q["proofs"] if v["repo"] == "OWNING"]
     product_step = APP103_PRODUCT_STEP if q["project"] == "APP103" else APP102_PRODUCT_STEP
-    need(len(refs) == 2 and {v["step"] for v in refs} ==
-         {product_step, APP102_RETAIN_STEP} and
+    steps = {APP101_PRODUCT_STEP, APP101_RETAIN_STEP} if theme_patch(q) else {product_step, APP102_RETAIN_STEP}
+    need(len(refs) == 2 and {v["step"] for v in refs} == steps and
          len({v["job"] for v in refs}) == 2 and
          len({v["run"] for v in refs}) == len({v["head"] for v in refs}) == 1 and
          all(v["attempt"] == 1 for v in refs), q["project"] + "_OWNING_PROOFS")
@@ -1747,7 +1794,7 @@ def main_identity(api, repo, q):
     source_commit = commit_tree(api, repo, q["source"], q["tree"])
     integrated_commit = (source_commit if integrated_source == q["source"] and integrated_tree == q["tree"]
                          else commit_tree(api, repo, integrated_source, integrated_tree))
-    if q["project"]=="APP101" and "integrated_source" in q:
+    if q["project"]=="APP101" and "integrated_source" in q and not theme_patch(q):
         need(app101_release_transition(q),"INTEGRATION_MODE_NOT_ADOPTED")
         app101_main_identity(api,repo,q,integrated_commit)
         return
@@ -1849,6 +1896,9 @@ def main_identity(api, repo, q):
 
     original = tree_inventory(api, repo, q["tree"])
     integrated = tree_inventory(api, repo, integrated_tree)
+    if theme_patch(q):
+        need(wordpress_same_tree, "APP101_RELEASE_IDENTITY")
+        theme_patch_identity(api, repo, q, source_commit, wordpress_owning_parent(q), original)
     changed = sorted(path for path in set(original) | set(integrated)
                      if original.get(path) != integrated.get(path))
     # APP01 existing identical-tree route, plus APP03 and APP06 regular
@@ -2270,9 +2320,9 @@ def gov_owning(api, q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "APP07_HOLD_PARENT")
         ref = get(api, repo, "/git/ref/heads/private-hold/app07-v" + q["version"])
         need(ref.get("object", {}).get("sha") == q["hold"], "APP07_HOLD_REF")
-    if app101_release_transition(q):
+    if app101_release_transition(q) or theme_patch(q):
         need([p.get("sha") for p in hold.get("parents",[])]==[q["source"]],"APP101_HOLD_PARENT")
-        ref=get(api,repo,"/git/ref/heads/private-hold/app101-v1.35.231")
+        ref=get(api,repo,"/git/ref/heads/private-hold/app101-v"+q["version"])
         need(ref.get("object",{}).get("sha")==q["hold"],"APP101_HOLD_REF")
     if dev03_dual(q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "DEV03_HOLD_PARENT")
@@ -2494,7 +2544,7 @@ def proof_refs(api, q, repo):
                  and job.get("runner_name") == "VF-P01-HyperV"
                  and all(any(s.get("name") == name and s.get("conclusion") == "success"
                              for s in job.get("steps", [])) for name in checks), "APP07_MACHINE_PROOF")
-        if app101_release_transition(q) and p["repo"]=="OWNING":
+        if (app101_release_transition(q) or theme_patch(q)) and p["repo"]=="OWNING":
             retain=p["step"]==APP101_RETAIN_STEP
             job=found[0]
             steps=(APP101_RETAIN_STEP,) if retain else (
@@ -2507,6 +2557,17 @@ def proof_refs(api, q, repo):
                  job.get("runner_name")=="VF-S01-C01-HyperV" and all(
                      any(x.get("name")==step and x.get("conclusion")=="success" for x in job.get("steps",[]))
                      for step in steps),"APP101_MACHINE_PROOF")
+            if theme_patch(q):
+                raw = get(api, repo, "/actions/jobs/"+str(job["id"])+"/logs", binary=True)
+                spec = assets(q)["vf-tools-theme_V"+q["version"]+".zip"]
+                if retain:
+                    product = next(v for v in q["proofs"] if v["step"] == APP101_PRODUCT_STEP)
+                    marker = ("APP101_VERSION_HOLD=PASS;RUN="+str(p["run"])+";JOB="+str(product["job"])
+                              +";HOLD="+q["hold"]+";TREE="+q["hold_tree"]+";FILES=3;ISSUED=NO")
+                else:
+                    marker = ("APP101_VERSION_UPGRADE=PASS;SOURCE="+q["source"]+";TREE="+q["tree"]
+                              +";BYTES="+str(spec["bytes"])+";SHA256="+spec["sha256"]+";ISSUED=NO;PRODUCTION=NO")
+                need(app06_job_lines(raw).count(marker)==1, "APP101_MACHINE_PROOF")
         if dev03_dual(q) and p["repo"] == "OWNING":
             retain = p["step"] == DEV03_RETAIN_STEP
             job = found[0]
@@ -2684,7 +2745,9 @@ def private_request(api, ticket, event, *, historical=False):
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
     binding = (q["source"] == main if ticket["project"]=="SYS02" else
-               q["source"]==pr["head"]["sha"] and number=="448" and app101_release_transition(q) if ticket["project"]=="APP101" else
+               q["source"]==pr["head"]["sha"] and ((number=="448" and app101_release_transition(q)) or
+               (theme_patch(q) and pr["head"]["ref"]=="release/"+q["version"]+"-candidate"))
+               if ticket["project"]=="APP101" else
                q["source"] == pr["head"]["sha"] and wordpress_regular(q) and q["integrated_tree"] == q["tree"] if ticket["project"] in ("APP102","APP103") else
                q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
                q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
@@ -3362,7 +3425,7 @@ def stage_originals(api, q, root, repo, recovery):
         raw = (dev03_resume_read("ORIGINAL", read_blob, api, repo, q["hold_tree"], a, q, emit=True, **tree_args)
                if recovery else read_blob(api, repo, q["hold_tree"], a, q, emit=True))
         write_private(root / name, raw)
-    if app101_release_transition(q):
+    if app101_release_transition(q) or theme_patch(q):
         app101_originals(q,load(local_file(root,"RELEASE_PROVENANCE.json")),local_file(root,"SHA256SUMS"))
         app101_delivery_structure(api,q,root,repo)
     if sys02_module(q):
@@ -3390,7 +3453,7 @@ def stage(api, q, root):
             dev03_resume_read("PROOFS", proof_refs, api, q, repo)
         else:
             proof_refs(api, q, repo)
-    if app101_release_transition(q) and q["action"]=="issue":
+    if (app101_release_transition(q) or theme_patch(q)) and q["action"]=="issue":
         dev01_prior_verify(api,q,project="APP101")
     if dev01_split_recovery(q) and q["action"]=="issue":
         dev01_prior_verify(api,q)

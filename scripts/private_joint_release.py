@@ -8,6 +8,8 @@ from scripts import shared_private_publisher as p
 from scripts.issued_channel_evidence import ROUTES, channel_owner, issued_metadata, manifest_identity, version_tuple
 
 PROFILES = {
+    "APP101": (tuple(map(int, p.APP101_RELEASE["version"].split("."))), p.APP101_RELEASE_FLOW.split("/")[-1],
+               "Verify unactivated permanent channel candidate", p.APP101_PRODUCT_STEP),
     "APP102": ((1,21,1122), "app102-native-acceptance.yml",
                "Bind issued ZIP and unactivated permanent channel",
                "Build exact version and run native WordPress upgrade"),
@@ -330,7 +332,8 @@ def verify_client(api,q,pr,refs,facts,published_done,expires,now):
     p.need(c["body"]=="VFTEST-NATIVE-HEAVY-V1 SOURCE="+q["source"]+" TREE="+q["tree"]+
            " TEST="+project.lower()+"-issued-channel","PRIVATE_JOINT_CLIENT_REQUEST")
     r,j,_=successful_job(api,repo,rid,refs["client_run"],"native",q["integrated_source"],workflow,
-          ("Admit exact same-repository Owner request","Verify exact issued predecessor original",
+          ("Admit exact same-repository Owner request",
+           "Verify exact issued APP101 predecessor original" if project=="APP101" else "Verify exact issued predecessor original",
            bind,test,"Always clean this admitted checkout"),refs["client_job"])
     done=stamp(j["completed_at"])
     p.need(published_done<=created<=stamp(r["created_at"])<=stamp(j["started_at"])<=done<=now<expires
