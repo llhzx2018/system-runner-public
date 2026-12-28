@@ -198,6 +198,15 @@ def assets(q):
     return {file_name(a): a for a in q["assets"]}
 
 
+def app02_adjacent_merge(q):
+    """The ordinary W2 series, distinct from the frozen workflow restoration."""
+    v = q.get("version")
+    return (q.get("project") == "APP02" and match(r"2\.5\.[1-9][0-9]{0,7}", v)
+            and int(v.rsplit(".", 1)[1]) > 132 and q.get("action") in ("verify", "issue")
+            and "reviewed_control" not in q and match(HEX, q.get("integrated_source"))
+            and q["integrated_source"] != q.get("source") and q.get("integrated_tree") == q.get("tree"))
+
+
 def app03_adjacent_merge(q):
     v = q.get("version")
     return (q.get("project") == "APP03" and match(r"2\.8\.[1-9][0-9]{0,8}", v)
@@ -681,6 +690,14 @@ def validate(body, *, private=False):
         need(private, "DEV03_PRIVATE_REQUIRED")
         need(tuple(map(int, q["version"].split("."))) > (0, 1, 1), "DEV03_VERSION")
         dev03_proofs(q)
+    if app02_adjacent_merge(q):
+        need(private, "APP02_PRIVATE_REQUIRED")
+        # The ordinary issue job already verifies the exact originals before any write.
+        # That step alone cannot substitute for the Owner-selected machine evidence.
+        need(all(v["head"] in (q["source"], q["integrated_source"])
+                 for v in q["proofs"] if v["repo"] == "OWNING"), "APP02_ACCEPTANCE_HEAD")
+        need(q["action"] == "verify" or any(v["step"] != PUBLISHER_VERIFY_STEP
+             for v in q["proofs"]), "APP02_ACCEPTANCE_REQUIRED")
     if app03_adjacent_merge(q):
         need(private, "APP03_PRIVATE_REQUIRED")
         app03_owning_parent(q)
@@ -1855,6 +1872,15 @@ def main_identity(api, repo, q):
         need(parent not in (q["source"], integrated_source) and
              [v.get("sha") for v in integrated_commit.get("parents", [])] ==
              [parent, q["source"]], q["project"] + "_PRODUCT_PARENTS")
+    app02_regular = app02_transition and app02_adjacent_merge(q)
+    if app02_regular:
+        parents = [x.get("sha") for x in integrated_commit.get("parents", [])]
+        need(len(parents) == 2 and parents[1] == q["source"] and match(HEX, parents[0])
+             and parents[0] not in (q["source"], integrated_source), "APP02_PRODUCT_PARENTS")
+        previous = get(api, repo, "/git/commits/" + parents[0])
+        need(previous.get("sha") == parents[0] and match(HEX, previous.get("tree", {}).get("sha"))
+             and text_at(api, repo, previous["tree"]["sha"], "VERSION")[0].strip()
+             == "2.5." + str(int(q["version"].rsplit(".", 1)[1]) - 1), "APP02_PREVIOUS_VERSION")
     app03_regular = repo == profile("APP03")[0] and app03_adjacent_merge(q)
     if app03_regular:
         parent = app03_owning_parent(q)
@@ -1901,12 +1927,11 @@ def main_identity(api, repo, q):
         theme_patch_identity(api, repo, q, source_commit, wordpress_owning_parent(q), original)
     changed = sorted(path for path in set(original) | set(integrated)
                      if original.get(path) != integrated.get(path))
-    # APP01 existing identical-tree route, plus APP03 and APP06 regular
-    # releases. Both still require exact live main, tested source ancestry,
+    # Normal merges still require exact live main, tested source ancestry,
     # non-truncated complete tree inventory and zero changed blobs.
     # This is integration identity only, NEVER machine/hold/release admission.
     if ((q["project"] == "APP01" and repo == profile("APP01")[0] and integrated_tree == q["tree"])
-            or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or wordpress_same_tree):
+            or app02_regular or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or wordpress_same_tree):
         need(not changed, "INTEGRATION_IDENTICAL_TREE_INVENTORY")
         return
     if dev03_regular:
@@ -2700,9 +2725,9 @@ def public_input(body):
              "PRIVATE_TICKET")
         return ticket
     need(set(ticket) == {"action", "project", "private_ticket", "control"} and
-         ticket["project"] in ("APP03", "DEV01", "DEV03", "APP07", "APP08", "SYS02", "APP101", "APP102", "APP103")
+         ticket["project"] in ("APP02", "APP03", "DEV01", "DEV03", "APP07", "APP08", "SYS02", "APP101", "APP102", "APP103")
          and ticket["action"] in ("verify", "issue", "resume")
-         and (ticket["project"] not in ("APP08", "APP101", "APP102", "APP103") or ticket["action"] in ("verify", "issue")) and
+         and (ticket["project"] not in ("APP02", "APP08", "APP101", "APP102", "APP103") or ticket["action"] in ("verify", "issue")) and
          match(HEX, ticket["control"]) and match(r"[a-f0-9]{32}", ticket["private_ticket"]),
          "PRIVATE_TICKET")
     return ticket
@@ -2750,6 +2775,7 @@ def private_request(api, ticket, event, *, historical=False):
                if ticket["project"]=="APP101" else
                q["source"] == pr["head"]["sha"] and wordpress_regular(q) and q["integrated_tree"] == q["tree"] if ticket["project"] in ("APP102","APP103") else
                q["source"] == pr["head"]["sha"] and dev03_dual(q) if ticket["project"]=="DEV03" else
+               app02_adjacent_merge(q) and q["source"]==pr["head"]["sha"] if ticket["project"]=="APP02" else
                q["source"] in (main,pr["head"]["sha"]) if ticket["project"]=="APP03" else
                app07_controlled(q) if ticket["project"]=="APP07" else
                app08_recovery(q) and q["reviewed_control"]["pr"]==pr["number"] and q["reviewed_control"]["source"]==pr["head"]["sha"] if ticket["project"]=="APP08" else
