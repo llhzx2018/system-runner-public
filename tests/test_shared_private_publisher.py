@@ -4210,6 +4210,59 @@ class App07ControlledPublisherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"APP07_VERIFICATION"):
             p.validate(p.PREFIX+json.dumps(q),private=True)
 
+    def test_prospective_exact_main_keeps_private_same_run_proofs(self):
+        q = self.request()
+        q.update(version="0.1.8", integrated_source=q["source"], integrated_tree=q["tree"])
+        q["assets"] = [dict(path="private-hold/"+n, blob=p.blob(DATA),
+                            bytes=len(DATA), sha256=p.sha(DATA))
+                       for n in sorted(p.names("APP07", q["version"]))]
+        for proof in q["proofs"]:
+            proof["head"] = q["source"]
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with self.assertRaisesRegex(ValueError,"INTEGRATED_IDENTITY"):
+            p.validate(p.PREFIX+json.dumps(q))
+        for bad in (dict(run=99),dict(head="8"*40),dict(attempt=2)):
+            with patch.dict(q["proofs"][0],bad),self.assertRaises(ValueError):
+                p.validate(p.PREFIX+json.dumps(q),private=True)
+        q["version"]="0.1.7"
+        with self.assertRaisesRegex(ValueError,"INTEGRATED_IDENTITY"):
+            p.validate(p.PREFIX+json.dumps(q),private=True)
+
+    def test_exact_main_structured_normal_merge_and_tree(self):
+        q = self.request()
+        q.update(version="0.1.8", integrated_source=q["source"], integrated_tree=q["tree"])
+        for proof in q["proofs"]:
+            proof["head"] = q["source"]
+        repo,rid,_,_=p.profile("APP07")
+        parent="7"*40
+        head="8"*40
+        owner=dict(id=p.OID,login=p.OWNER)
+        rr=dict(id=rid,full_name=repo,private=True)
+        pr=dict(number=42,state="closed",merged=True,merge_commit_sha=q["source"],
+                user=owner,merged_by=owner,base=dict(ref="main",repo=rr),
+                head=dict(sha=head,repo=rr))
+        merged=dict(sha=q["source"],tree=dict(sha=q["tree"]),
+                    parents=[dict(sha=parent),dict(sha=head)])
+        def read(api, repository, path):
+            self.assertEqual(repository,repo)
+            return {"/pulls/42":pr,
+                    "/git/commits/"+parent:dict(sha=parent,tree=dict(sha="6"*40))}[path]
+        with patch.object(p,"reviewed_control_pr_number",return_value=42), \
+             patch.object(p,"get",side_effect=read), \
+             patch.object(p,"commit_tree") as check, \
+             patch.object(p,"text_at",return_value=("0.1.7","5"*40)):
+            p.app07_exact_main_identity(object(),repo,q,merged)
+            self.assertEqual(check.call_args.args[2:],(head,q["tree"]))
+            for drift in (dict(merged=False),dict(merge_commit_sha="9"*40),
+                          dict(head=dict(sha="9"*40,repo=rr)),dict(base=dict(ref="other",repo=rr))):
+                with patch.dict(pr,drift),self.assertRaisesRegex(ValueError,"APP07_EXACT_MAIN_PR"):
+                    p.app07_exact_main_identity(object(),repo,q,merged)
+            with patch.dict(merged,parents=[dict(sha=parent)]),self.assertRaisesRegex(ValueError,"APP07_EXACT_MAIN_PARENTS"):
+                p.app07_exact_main_identity(object(),repo,q,merged)
+            check.side_effect=ValueError("GIT_COMMIT_TREE")
+            with self.assertRaisesRegex(ValueError,"GIT_COMMIT_TREE"):
+                p.app07_exact_main_identity(object(),repo,q,merged)
+
     def test_original_receipt_binds_exact_candidate_and_local_gate(self):
         q=self.request()
         specs=p.assets(q)
