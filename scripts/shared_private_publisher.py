@@ -483,6 +483,14 @@ def validate(body, *, private=False):
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
     q = load(body[len(PREFIX):])
     need(isinstance(q, dict), "REQUEST_OBJECT")
+    if q.get("action") == "issued-readback":
+        from scripts.issued_channel_evidence import ROUTES
+        need(not private and set(q) == {"action", "projects", "gov", "control"}
+             and all(match(HEX, q[k]) for k in ("gov", "control"))
+             and isinstance(q["projects"], list) and 1 <= len(q["projects"]) <= len(ROUTES)
+             and all(isinstance(x, str) and x in ROUTES for x in q["projects"])
+             and len(set(q["projects"])) == len(q["projects"]), "ISSUED_READBACK_REQUEST")
+        return q
     if q.get("action") == "probe":
         need(set(q) == {"action", "projects", "gov", "control"} and
              match(HEX, q["gov"]) and match(HEX, q["control"]) and
@@ -4400,6 +4408,18 @@ def execute_phase(phase, q, c, number):
             q = resolved["request"]
             need(all(ticket[k] == q[k] for k in ("action", "project", "control")), "PRIVATE_BINDING")
             mark = {**mark, "private": resolved}
+        if q["action"] == "issued-readback":
+            need(phase == "issued-readback", "ISSUED_READBACK_PHASE")
+            from scripts.issued_channel_evidence import current_issued_readback
+            readonly = ReadOnly()
+            registry = gov_registry(readonly, q["gov"])
+            for project in q["projects"]:
+                current_issued_readback(readonly, project, registry)
+                print("VF_ISSUED_READBACK=PASS;PROJECT=" + project +
+                      ";SCOPE=OFFICIAL_PACKAGE_BYTES;CLIENT=NOT_PROVEN;AUTHORIZATION=NOT_GRANTED", flush=True)
+            gov_registry(readonly, q["gov"])
+            print("VF_ISSUED_READBACK_COMPLETE=PASS;MUTATIONS=0", flush=True)
+            return
         if q["action"] == "probe":
             readonly = ReadOnly()
             if phase == "probe-read":
