@@ -2498,22 +2498,50 @@ def sys02_consumer_proof(api, q, repo, proof, run, job):
                           "Exact native Git checkout (no external Action download)",
                           SYS02_CONSUMER_STEP, "Always erase only admitted checkout")),
          "SYS02_CONSUMER_PROOF")
-    commit_tree(api, consumer_repo, q["consumer_source"], q["consumer_tree"])
-    for name in ("GitHubClient.php", "RepositoryIdentity.php", "UpdateCore.php", "UpgradeConfirmation.php"):
-        owning = tree_entry(api, repo, q["tree"], "update-core/php/src/" + name)
-        consumer = tree_entry(api, consumer_repo, q["consumer_tree"], "vendor/" + name)
-        need(owning["sha"] == consumer["sha"], "SYS02_CONSUMER_BYTES")
+    origin = commit_tree(api, consumer_repo, q["consumer_source"], q["consumer_tree"])
+    inventory = tree_inventory(api, consumer_repo, q["consumer_tree"])
+    transport = ("GitHubClient.php", "RepositoryIdentity.php")
+    legacy = transport + ("UpdateCore.php", "UpgradeConfirmation.php")
+    tracked = {k for k in inventory if k.startswith("vendor/")}
+    modern = tracked == {"vendor/" + name for name in transport}
+    need(modern or tracked == {"vendor/" + name for name in legacy}, "SYS02_CONSUMER_BYTES")
+    if modern:
+        # The issued browser exercise is trusted only on the exact merged control.
+        need(proof["head"] == run.get("head_sha") == q["consumer_source"]
+             and len(origin.get("parents", [])) == 2 and
+             any(x.get("name") == "Exact native Git checkout of trusted specialist control"
+                 and x.get("conclusion") == "success" for x in job["steps"]), "SYS02_CONSUMER_PROOF")
+    blobs = []
+    cache = {}
+    for name in (transport if modern else legacy):
+        owning = tree_entry(api, repo, q["tree"], "update-core/php/src/" + name, tree_cache=cache)
+        consumer = inventory["vendor/" + name]
+        need(consumer[:2] == ("blob", "100644") and consumer[3] > 0
+             and owning["sha"] == consumer[2], "SYS02_CONSUMER_BYTES")
+        blobs.append(consumer[2])
     # Select the existing exact-attempt reader before the request; never fallback.
     raw = exact_history_log(consumer_repo, proof["run"], proof["job"])
     lines = sys02_consumer_lines(raw)
     markers = ("VF_NATIVE_SOURCE=" + q["consumer_source"], "VF_NATIVE_TREE=" + q["consumer_tree"],
                "P12_LIVE_ORIGINAL_FULL=PASS", "P12_LIVE_ORIGINAL_INSTALL=PASS",
-               "P12_LIVE_EXACT_CONFIRMATION_OVERLAY=PASS", "P12_LIVE_READ_AUTH_AND_SENTINEL=PASS",
+               ("P12_LIVE_EXACT_TRANSPORT_OVERLAY=PASS" if modern else "P12_LIVE_EXACT_CONFIRMATION_OVERLAY=PASS"),
+               "P12_LIVE_READ_AUTH_AND_SENTINEL=PASS",
                "P12_LIVE_OFFICIAL_ASSET_AND_ROLLBACK=PASS", "P12_LIVE_BROWSER_CLICK_AND_REFRESH=PASS",
                "P12_LIVE_SAME_VERSION_NO_REPEAT=PASS", "P12_LIVE_DATA_BACKUP_AND_PERSISTED_RECEIPT=PASS",
-               "P12_SYS02_" + q["version"].replace(".", "") + "_ISSUED_PREDECESSOR_LIVE_CONSUMER=PASS",
                "VF_NATIVE_WORKSPACE_CLEANUP=PASS")
-    need(all(x in lines for x in markers), "SYS02_CONSUMER_LOG")
+    if modern:
+        # The two runtime class blobs must match BOTH trees. The owning module
+        # version and complete ZIP contents are still checked independently.
+        identity = "P12_SYS02_MODULE=" + ":".join((q["version"], q["source"], q["tree"]))
+        need([x for x in lines if x.startswith("P12_SYS02_MODULE=")] == [identity],
+             "SYS02_CONSUMER_LOG")
+        binding = "P12_SYS02_TRANSPORT_BLOBS=" + " ".join(blobs)
+        need([x for x in lines if x.startswith("P12_SYS02_TRANSPORT_BLOBS=")] == [binding],
+             "SYS02_CONSUMER_LOG")
+        markers += ("P12_SYS02_ISSUED_PREDECESSOR_LIVE_CONSUMER=PASS",)
+    else:
+        markers += ("P12_SYS02_" + q["version"].replace(".", "") + "_ISSUED_PREDECESSOR_LIVE_CONSUMER=PASS",)
+    need(all(lines.count(x) == 1 for x in markers), "SYS02_CONSUMER_LOG")
 
 
 def proof_refs(api, q, repo):
