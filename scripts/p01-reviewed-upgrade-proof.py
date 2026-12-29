@@ -15,6 +15,7 @@ import sys
 from scripts import shared_private_publisher as shared
 from scripts.issued_channel_evidence import release_assets
 from scripts import private_joint_release as joint_release
+from scripts import atomic_issued_client as atomic
 from scripts import pages_runtime as pages
 from scripts.shared_test_result import emit_phase_receipt
 
@@ -2843,7 +2844,7 @@ def reviewed_build_required(remote):
     if isinstance(remote, str):
         if remote in ("none", "legacy", "permanent", "legacy-bootstrap", "issued-channel"):
             return True
-        if app08_mode(remote) or remote in (
+        if remote == atomic.MODE or app08_mode(remote) or remote in (
                 "app02-issued-channel", "app01-v520-channel", "app01-v521-channel",
                 "app03-v2814-channel", "app03-v2814-live-http"):
             return False
@@ -2906,6 +2907,10 @@ def admit():
     root=stage()
     root.mkdir(mode=0o700,exist_ok=False)
     shared.write_private(root/"review.json",json.dumps(request["review"]).encode())
+    if request["remote"] == atomic.MODE:
+        q = atomic.request(request)
+        write_reviewed_admission(root, request, q["source"])
+        return
     if request["remote"]=="app03-v2814-live-http":
         q=app03_live_request(request)
         write_reviewed_admission(root, request, q["integrated_source"], history_fpm=True)
@@ -2960,6 +2965,8 @@ def admit():
 def read_inputs():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"] == atomic.MODE:
+        return atomic.read(root, req)
     if req["remote"]=="app03-v2814-live-http":
         return app03_live_read(root,req)
     if req["remote"]=="app03-v2814-channel":
@@ -3073,6 +3080,8 @@ def run_build(q, candidate, out, inspect=False):
 def inspect():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"] == atomic.MODE:
+        return atomic.inspect(root, req)
     if req["remote"]=="app03-v2814-live-http":
         return app03_live_inspect(root,req)
     if req["remote"]=="app03-v2814-channel":
@@ -3321,6 +3330,8 @@ def legacy_apply():
 def remote():
     root=stage()
     req=shared.load((root/"request.json").read_bytes())
+    if req["remote"] == atomic.MODE:
+        return atomic.remote(root, req, issued_php)
     if req["remote"]=="app03-v2814-live-http":
         return app03_live_http(root,req)
     if req["remote"]=="app03-v2814-channel":

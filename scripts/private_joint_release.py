@@ -125,6 +125,12 @@ def request_digest(q, *, exact_body=None):
     return p.sha(canonical(q))
 
 
+def require_w2_origins(prev, m):
+    p.need(set(m["from_versions"]) == set(prev["from_versions"]) | {prev["target_version"]}
+           and prev["schema_from"] == m.get("schema_from") == "2401",
+           "PRIVATE_JOINT_CHANNEL_LINEAGE")
+
+
 def validate_lineage(prev, m, *, retained_origins, request):
     old = prev["target_version"]
     prior = version_tuple(old)
@@ -140,9 +146,8 @@ def validate_lineage(prev, m, *, retained_origins, request):
     if p.app02_adjacent_merge(request):
         # W2 patches support every existing origin plus the current version.
         # The private ticket cannot authorize dropping a source or migrating data.
-        p.need(retained_origins and set(sources) == set(allowed) | {old}
-               and prev["schema_from"] == m.get("schema_from") == "2401",
-               "PRIVATE_JOINT_CHANNEL_LINEAGE")
+        p.need(retained_origins, "PRIVATE_JOINT_CHANNEL_LINEAGE")
+        require_w2_origins(prev, m)
 
 
 def staged_client(project, version):
@@ -299,6 +304,12 @@ def verify_public_bytes(lines, specs, release, ids, reason="PRIVATE_JOINT_PUBLIS
 
 
 def channel_candidate(api,q,number,rel,receipt,*,scope_only=False):
+    oldblob,m,facts,_ = channel_pair(api,q,number,rel,receipt,scope_only=scope_only)
+    return oldblob,m,facts
+
+
+def channel_pair(api,q,number,rel,receipt,*,scope_only):
+    """Share the exact single-file candidate checks with the issued client reader."""
     project=q["project"];repo=p.profile(project)[0];owner=channel_owner(project)
     ch=p.scope(api,owner);cid=p.profile(owner)[1]
     pr=p.get(api,ch,"/pulls/"+str(number))
@@ -330,7 +341,7 @@ def channel_candidate(api,q,number,rel,receipt,*,scope_only=False):
     facts=dict(channel_pr=number,channel_base=base,channel_source=head,channel_tree=ht,manifest_blob=blob,
                predecessor_blob=oldblob,product_source=q["source"],product_tree=q["tree"],version=q["version"],
                release_id=m["release_id"],asset_id=m["asset_id"],bytes=m["asset_bytes"],sha256=m["asset_sha256"])
-    return oldblob,m,facts
+    return oldblob,m,facts,prev
 
 
 def verify_client(api,q,pr,refs,facts,published_done,expires,now):

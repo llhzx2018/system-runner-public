@@ -10,6 +10,8 @@ on:
       - 'scripts/p01-build-release-v2.py'
       - 'scripts/p01-maintenance-artifact-gate.sh'
       - 'scripts/p01-reviewed-upgrade-proof.py'
+      - 'scripts/atomic_issued_client.py'
+      - 'scripts/atomic_issued_client.php'
       - 'scripts/test_p01_maintenance_self_upgrade.py'
       - 'scripts/p01-v516-bootstrap-gate.sh'
       - 'scripts/p01-v516-legacy-client-read.php'
@@ -46,6 +48,7 @@ jobs:
           bash -n scripts/p01-maintenance-artifact-gate.sh
           bash -n scripts/p01-v516-bootstrap-gate.sh
           php -l scripts/p01-v516-legacy-client-read.php
+          php -l scripts/atomic_issued_client.php
           python3 - <<'PY'
           import hashlib, importlib.util
           from pathlib import Path
@@ -467,10 +470,23 @@ jobs:
       - name: Verify complete reviewed source and installed runtime delta without credentials
         id: inspect
         run: python3 -B -m scripts.p01-reviewed-upgrade-proof inspect
+      - name: Use the SYS02 PHP series for ordinary Atomic discovery
+        if: steps.admit.outputs.remote == 'atomic-issued-staged'
+        uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f
+        with:
+          php-version: '8.4'
+          extensions: curl
+          coverage: none
       - name: Prepare existing PHP runtime for isolated acceptance
         id: runtime
+        env:
+          REVIEW_MODE: ${{ steps.admit.outputs.remote }}
         run: |
           set -Eeuo pipefail
+          if [[ "$REVIEW_MODE" == atomic-issued-staged ]]; then
+            php -r 'exit(PHP_VERSION_ID >= 80401 && extension_loaded("curl") ? 0 : 1);'
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq php-cli php-sqlite3 php-curl php-mbstring php-zip php-gd unzip jq >/dev/null
           php -m | grep -Fx pdo_sqlite
