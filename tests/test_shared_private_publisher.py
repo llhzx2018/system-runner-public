@@ -319,6 +319,66 @@ class RequestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SYS02_CONSUMER_LOG"):
             p.sys02_consumer_lines(b"")
 
+    def test_sys02_exact_transport_and_legacy_profiles(self):
+        q = dict(version="1.3.0", source="b"*40, tree="d"*40, consumer_source=H, consumer_tree="e"*40)
+        proof = dict(head=H, run=23, job=45)
+        actor = dict(id=p.OID, login=p.OWNER)
+        run = dict(event="issue_comment", head_branch="main", head_sha=H,
+                   path=".github/workflows/vf-native-heavy.yml", actor=actor, triggering_actor=actor)
+        job = dict(name="native-heavy", steps=[dict(name=x, conclusion="success") for x in (
+            "Trusted Owner event and exact request identity", "Verify live same-repository Owner PR identity",
+            "Exact native Git checkout (no external Action download)", p.SYS02_CONSUMER_STEP,
+            "Always erase only admitted checkout", "Exact native Git checkout of trusted specialist control")])
+        names = ("GitHubClient.php", "RepositoryIdentity.php", "UpdateCore.php", "UpgradeConfirmation.php")
+        own = {name: str(i+1)*40 for i, name in enumerate(names)}
+        files = {"vendor/"+n: ("blob", "100644", own[n], 123) for n in names[:2]}
+        common = ["VF_NATIVE_SOURCE="+H, "VF_NATIVE_TREE="+q["consumer_tree"],
+                  "P12_LIVE_ORIGINAL_FULL=PASS", "P12_LIVE_ORIGINAL_INSTALL=PASS",
+                  "P12_LIVE_READ_AUTH_AND_SENTINEL=PASS", "P12_LIVE_OFFICIAL_ASSET_AND_ROLLBACK=PASS",
+                  "P12_LIVE_BROWSER_CLICK_AND_REFRESH=PASS", "P12_LIVE_SAME_VERSION_NO_REPEAT=PASS",
+                  "P12_LIVE_DATA_BACKUP_AND_PERSISTED_RECEIPT=PASS", "VF_NATIVE_WORKSPACE_CLEANUP=PASS"]
+        modern = common + ["P12_LIVE_EXACT_TRANSPORT_OVERLAY=PASS",
+                           "P12_SYS02_MODULE="+":".join((q["version"], q["source"], q["tree"])),
+                           "P12_SYS02_TRANSPORT_BLOBS="+" ".join(own[n] for n in names[:2]),
+                           "P12_SYS02_ISSUED_PREDECESSOR_LIVE_CONSUMER=PASS"]
+        old = common + ["P12_LIVE_EXACT_CONFIRMATION_OVERLAY=PASS",
+                        "P12_SYS02_130_ISSUED_PREDECESSOR_LIVE_CONSUMER=PASS"]
+
+        def attempt(lines, inventory=files, candidate=q):
+            log = "".join("2026-01-01T00:00:00.000Z "+x+"\n" for x in lines).encode()
+            def entry(api, repo, tree, path, **kw):
+                self.assertEqual(tree, q["tree"])
+                return {"sha": own[path.split("/")[-1]]}
+            with patch.object(p, "scope", return_value="consumer"), \
+                 patch.object(p, "commit_tree", return_value={"parents":[{},{}]}), \
+                 patch.object(p, "tree_inventory", return_value=inventory), \
+                 patch.object(p, "tree_entry", side_effect=entry), \
+                 patch.object(p, "exact_history_log", return_value=log):
+                p.sys02_consumer_proof(None, candidate, "owning", proof, run, job)
+
+        attempt(modern)
+        for marker in modern:
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                attempt([x for x in modern if x != marker])
+        for bad in (dict(version="1.3.1"), dict(source="c"*40), dict(consumer_source="c"*40)):
+            with self.assertRaises(ValueError):
+                attempt(modern, candidate={**q, **bad})
+        for logs in (old, modern+[modern[-2]], modern+["P12_SYS02_MODULE=other"], ["18 tests passed"]):
+            with self.assertRaises(ValueError):
+                attempt(logs)
+        for bad in ({"vendor/Extra.php": ("blob","100644",H,9)},
+                    {"vendor/GitHubClient.php": ("blob","100644",H,9)},
+                    {"vendor/RepositoryIdentity.php": ("blob","120000",own[names[1]],9)}):
+            with self.assertRaises(ValueError):
+                attempt(modern, {**files, **bad})
+        four = {"vendor/"+n: ("blob","100644",own[n],123) for n in names}
+        attempt(old, four)
+        with self.assertRaises(ValueError):
+            attempt(modern, four)
+        job["steps"].pop()
+        with self.assertRaises(ValueError):
+            attempt(modern)
+
     def test_sys02_exact_history_reader_no_fallback(self):
         repo = p.profile("APP08")[0]
         with patch.dict(p.os.environ, {"GH_TOKEN": "synthetic-token"}), patch.object(p.subprocess, "run") as call:
