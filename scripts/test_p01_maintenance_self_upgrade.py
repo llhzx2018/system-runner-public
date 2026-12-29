@@ -612,6 +612,77 @@ class App03LiveHttpScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"APP03_EXACT_LIVE_HTTP_PROFILE"):
                 proof.app03_live_request(bad)
 
+class AtomicStagedClient(unittest.TestCase):
+    def request(self,project="APP02"):
+        return dict(control=H, gov="1"*40, owning="2"*40, remote=proof.atomic.MODE, candidate_pr=77,
+                    review=dict(project=project, version="3.8.9", source="b"*40, tree="c"*40,
+                                channel_base="d"*40, channel_source="e"*40, channel_tree="f"*40))
+
+    def test_exact_read_only_route_no_extra_fields_or_checkout(self):
+        a=proof.atomic
+        self.assertFalse(proof.reviewed_build_required(a.MODE))
+        for k in ("APP01","APP02","APP03","APP06","APP07"):
+            req=self.request(k)
+            self.assertEqual(a.request(req),req["review"])
+            for field in req["review"]:
+                bad=copy.deepcopy(req)
+                del bad["review"][field]
+                with self.assertRaises(ValueError):
+                    a.request(bad)
+        for changes in (dict(candidate_pr=True),dict(remote="legacy"),dict(recipient_der="no"),
+                        dict(review=dict(req["review"],project="APP08")),
+                        dict(review=dict(req["review"],channel_source="d"*40)),
+                        dict(review=dict(req["review"],version="3.08.1")),
+                        dict(review=dict(req["review"],command="shell"))):
+            with self.assertRaises(ValueError):
+                a.request(dict(req,**changes))
+
+    def test_only_verified_members_extracted_no_build_no_untrusted_code(self):
+        a=proof.atomic
+        for k,(stamp,prefix) in a.LAYOUT.items():
+            files={path:("fixture "+path).encode() for path in a.pins(k)}
+            pins={path:proof.shared.sha(data) for path,data in files.items()}
+            def archive(extra=None):
+                buf=io.BytesIO()
+                with zipfile.ZipFile(buf,"w") as z:
+                    for path,raw in {**files,stamp:b"3.8.8","unused.php":b"untrusted",**(extra or {})}.items():
+                        z.writestr(path,raw)
+                return buf.getvalue()
+            with mock.patch.object(a,"pins",return_value=pins):
+                self.assertEqual(a.extract(archive(),k,"3.8.8"),files)
+                for bad in ({stamp:b"3.8.7"},{prefix+"UpdateCore.php":b"tampered"},
+                            {prefix+"updatecore.php":b"ambiguous"}):
+                    with self.assertRaises(ValueError):
+                        a.extract(archive(bad),k,"3.8.8")
+
+    def test_inspected_bytes_and_final_remote_drift(self):
+        a=proof.atomic
+        req=self.request("APP07")
+        data=dict(request=req, facts=dict(bytes=2,sha256=proof.shared.sha(b"ab")))
+        calls=[]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ("client.json","checked-client.json"):
+                (root/name).write_bytes(a.joint.canonical(data))
+            folder=root/"issued-core";folder.mkdir()
+            (folder/"fixture").write_bytes(b"client")
+            def php(cwd,code,args,marker,credential=False):
+                calls.append(credential)
+                if credential:
+                    (root/"update.zip").write_bytes(b"ab")
+            with mock.patch.object(a.p,"ReadOnly"),mock.patch.object(a,"inputs",return_value=data) as read, \
+                 mock.patch.object(a,"pins",return_value={"fixture":proof.shared.sha(b"client")}):
+                (folder/"other").write_bytes(b"x")
+                with self.assertRaisesRegex(ValueError,"CLIENT_PIN"):
+                    a.remote(root,req,php)
+                self.assertEqual(calls,[])
+                (folder/"other").unlink()
+                read.side_effect=[data,dict(data,drift=True)]
+                with self.assertRaisesRegex(ValueError,"FINAL_DRIFT"):
+                    a.remote(root,req,php)
+                self.assertEqual(calls,[False,True])
+
+
 class ReviewedAdmissionRouting(unittest.TestCase):
     def test_all_existing_modes_and_unknown_fail_closed(self):
         build_modes = {"none", "legacy", "permanent", "legacy-bootstrap", "issued-channel"}

@@ -5150,6 +5150,65 @@ class SoftwareJointScopeTests(unittest.TestCase):
             return j.scope_gate(None,p.public_input(f["event"]["body"]),f["event"],
                                 now=j.stamp("2026-01-01T00:30:00Z"))
 
+    def test_atomic_staged_uses_shared_channel_pair_and_issued_predecessor(self):
+        from scripts import atomic_issued_client as a
+        for project in a.LAYOUT:
+            f = self.fixture(project)
+            repo, ch, rows = f["repo"], f["ch"], f["rows"]
+            m = f["manifest"]
+            if project == "APP06":
+                m.update(schema_from="1.1", schema_to="1.1", minimum_php="8.4.1")
+            if project == "APP02":
+                m.update(schema_from="2401", schema_to="2401")
+            old = json.loads(json.dumps(m).replace("2.3.3","2.3.2").replace("2.3.4","2.3.3"))
+            old.update(release_product_commit="e"*40, release_product_tree="f"*40, release_id=2, asset_id=42)
+            if project == "APP02":
+                m["from_versions"].append("2.3.2")
+            if project == "APP06":
+                old.update(target_sha="e"*40, source_sha="7"*40, full_asset_id=43)
+            if project == "APP07":
+                old.update(source_sha="e"*40, from_source_sha="7"*40, release_asset_id=42)
+            original = json.loads(json.dumps(f["release"]).replace("2.3.4","2.3.3"))
+            original.update(id=2, target_commitish="e"*40)
+            for item in original["assets"]:
+                item["id"] += 32
+            rows[repo,"/releases/tags/v2.3.3"] = original
+            rows[repo,"/git/ref/tags/v2.3.3"] = dict(ref="refs/tags/v2.3.3",object=dict(type="commit",sha="e"*40))
+            rows[repo,"/git/commits/"+"e"*40] = dict(sha="e"*40, tree=dict(sha="f"*40))
+            pr = rows[ch,"/pulls/30"]
+            q = dict(project=project, source=f["q"]["source"], tree=f["q"]["tree"], version=m["target_version"],
+                     channel_base=pr["base"]["sha"], channel_source=pr["head"]["sha"], channel_tree=f["ht"])
+            request = dict(remote=a.MODE,control="1"*40,gov="2"*40,owning="3"*40,candidate_pr=30,review=q)
+            raw = {f["bt"]:json.dumps(old), f["ht"]:json.dumps(m)}
+            def read(api,name,tree,path):
+                if name == repo and path == "VERSION":
+                    return q["version"], H
+                if name == repo and path == "docs/authority/CURRENT.md":
+                    return "", request["owning"]
+                self.assertEqual((name,path),(ch,f["path"]))
+                return raw[tree], p.blob(raw[tree].encode())
+            def inventory(api,name,tree):
+                return {f["path"]:("blob","100644",p.blob(raw[tree].encode()),len(raw[tree]))}
+            with self.subTest(project=project), patch.object(p,"get",side_effect=lambda api,name,path="": rows[name,path]), \
+                 patch.object(p,"gov_registry",return_value={}), patch.object(p,"registry_scope"), \
+                 patch.object(p,"tree_inventory",side_effect=inventory), patch.object(p,"text_at",side_effect=read):
+                result = a.inputs(None,request)
+                self.assertEqual(result["baseline"],old)
+                self.assertEqual(result["offer"],m)
+                self.assertEqual(result["facts"]["manifest_blob"],p.blob(raw[f["ht"]].encode()))
+                with patch.dict(q,channel_tree=f["bt"]), self.assertRaisesRegex(ValueError,"CHANNEL_DRIFT"):
+                    a.inputs(None,request)
+                with patch.dict(pr,draft=False), self.assertRaisesRegex(ValueError,"CHANNEL_PR"):
+                    a.inputs(None,request)
+                with patch.dict(original,draft=True), self.assertRaisesRegex(ValueError,"RELEASE_IDENTITY"):
+                    a.inputs(None,request)
+                if project == "APP02":
+                    with self.assertRaisesRegex(ValueError,"LINEAGE"):
+                        a.pairing(project,old,dict(m,from_versions=["2.3.3"]))
+                if project in ("APP06","APP07"):
+                    with self.assertRaisesRegex(ValueError,"ORIGIN"):
+                        a.pairing(project,old,dict(m,source_sha=H,from_source_sha=H))
+
     def test_each_registered_channel_scope_is_never_client_evidence(self):
         from scripts.issued_channel_evidence import ROUTES
         for project in ROUTES:
