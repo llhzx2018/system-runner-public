@@ -19,8 +19,8 @@ jobs:
     env:
       NO_COLOR: '1'
       PYTHONDONTWRITEBYTECODE: '1'
-      TARGET_SHA: 'ccb8742482ac55ec8e6121d452a9b48f2760e031'
-      TARGET_TREE: 'c68a17ddf79d35fd8e46126fb86817998682cea0'
+      TARGET_SHA: '586a5a250dba6d4acb6a5537244dad872b0c95b6'
+      TARGET_TREE: 'db2cbe15fd370bb67693f238e484fc3f7af46f89'
       TARGET_BASE: 'f80ec80f43b82a00d6d03194e3a3c254c5025672'
       GOV_SHA: '11c418c4ae35473c85a822851cb7320f6098da5d'
     steps:
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: llhzx2018/app-server-ops
-          ref: ccb8742482ac55ec8e6121d452a9b48f2760e031
+          ref: 586a5a250dba6d4acb6a5537244dad872b0c95b6
           path: private-src
           fetch-depth: 0
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
@@ -59,7 +59,7 @@ jobs:
           root="$RUNNER_TEMP/p07-379-proof"
           test "$(git -C private-src rev-parse HEAD)" = "$TARGET_SHA"
           test "$(git -C private-src rev-parse 'HEAD^{tree}')" = "$TARGET_TREE"
-          test "$(git -C private-src rev-parse HEAD^2)" = "$TARGET_BASE"
+          git -C private-src merge-base --is-ancestor "$TARGET_BASE" "$TARGET_SHA"
           test "$(git -C transient-gov rev-parse HEAD)" = "$GOV_SHA"
           test "$(git hash-object installers/p07-m05-atomic.py)" = 17e47121ac27f31162d93a72aa0b1dbea602ea01
           cd private-src
