@@ -70,12 +70,28 @@ APP102_JOINT_BLOBS = {
     "tests/s01-joint-issued-native.py": "5aad3d162450ae6747a2ef60afc61eda1389a0c5",
 }
 APP102_JOINT_DIFF = {p: "modified" if p == APP102_FLOW else "added" for p in APP102_JOINT_BLOBS}
+APP102_JOINT_SUCCESSOR_IDENTITY = (
+    "bc1fdfd689a0f9c09f110dacdeea51698c0bd09b",
+    "a41e1425997d541d6748fceedefa3d8725c8b6a2",
+    "bae61f35adbdad47c26779eeefdb0b285baef67c",
+)
+APP102_JOINT_NATIVE = "tests/s01-joint-issued-native.py"
+APP102_JOINT_SUCCESSOR_BLOBS = {
+    APP102_FLOW:"f7b2479bb1d0cce1866d781f4c005c17d9d5d074",
+    APP102_JOINT_NATIVE:"262b63d3b1be5eb848fbbbb138fc0f0c298bd467",
+}
+APP102_JOINT_SUCCESSOR_DIFF = dict.fromkeys(APP102_JOINT_SUCCESSOR_BLOBS,"modified")
 
 
 def app102_joint_identity(meta, blobs):
+    if (meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_SUCCESSOR_IDENTITY:
+        need(meta.get("pr")==474 and set(meta.get("paths",()))==set(APP102_JOINT_SUCCESSOR_DIFF)
+             and blobs==APP102_JOINT_SUCCESSOR_BLOBS,"CONTROL_FROZEN_IDENTITY")
+        return APP102_JOINT_SUCCESSOR_DIFF
     need((meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_IDENTITY
          and meta.get("pr") == 473 and set(meta.get("paths",())) == set(APP102_JOINT_DIFF)
          and blobs == APP102_JOINT_BLOBS,"CONTROL_FROZEN_IDENTITY")
+    return APP102_JOINT_DIFF
 
 
 def app102_joint_surface(old, new):
@@ -128,19 +144,53 @@ def app102_joint_surface(old, new):
     return joint
 
 
+def app102_joint_successor_surface(old,new):
+    import yaml
+    need(blob_id(old)==APP102_JOINT_BLOBS[APP102_FLOW] and
+         blob_id(new)==APP102_JOINT_SUCCESSOR_BLOBS[APP102_FLOW],"CONTROL_FROZEN_BLOB")
+    start=old.index(b"\n  joint-business:")
+    body=old[start:]
+    for a,b in ((b"github.event.issue.number == 473",b"github.event.issue.number == 474"),
+                (b'event["issue"]["number"]==473',b'event["issue"]["number"]==474'),
+                (b'"/pulls/473"',b'"/pulls/474"'),
+                (b'"fix/s01-issued-joint-acceptance-421"',b'"fix/s01-joint-native-tool-path"'),
+                (APP102_JOINT_BLOBS[APP102_JOINT_NATIVE].encode(),
+                 APP102_JOINT_SUCCESSOR_BLOBS[APP102_JOINT_NATIVE].encode())):
+        need(a in body,"CONTROL_FROZEN_BLOB")
+        body=body.replace(a,b)
+    need(new==old[:start]+body,"CONTROL_PRESERVE_EXISTING")
+    before,after=yaml.safe_load(old),yaml.safe_load(new)
+    before["jobs"].pop("joint-business")
+    joint=after["jobs"].pop("joint-business")
+    need(before==after,"CONTROL_PRESERVE_EXISTING")
+    return joint
+
+
 def app102_joint_review(root, gov, env, meta, git_bytes):
-    app102_joint_identity(meta,meta["reviewed_blobs"])
-    for path,digest in APP102_JOINT_BLOBS.items():
+    delta=app102_joint_identity(meta,meta["reviewed_blobs"])
+    successor=meta["pr"]==474
+    for path,digest in meta["reviewed_blobs"].items():
         raw=(root/path).read_bytes()
         need(blob_id(raw)==digest and git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
              "CONTROL_FROZEN_BLOB")
         if path.endswith(".py"):
             compile(raw,"<joint-control>","exec")
-    joint=app102_joint_surface(git_bytes(root,"show",meta["base"]+":"+APP102_FLOW),(root/APP102_FLOW).read_bytes())
+    before=git_bytes(root,"show",meta["base"]+":"+APP102_FLOW)
+    after=(root/APP102_FLOW).read_bytes()
+    if successor:
+        # Prior reviewed fixture, original reader and business assertions remain exact.
+        for path,digest in APP102_JOINT_BLOBS.items():
+            if path not in delta:
+                need(blob_id((root/path).read_bytes())==digest,"CONTROL_FROZEN_BLOB")
+        need(blob_id(git_bytes(root,"show",meta["base"]+":"+APP102_JOINT_NATIVE))==
+             APP102_JOINT_BLOBS[APP102_JOINT_NATIVE],"CONTROL_FROZEN_BLOB")
+        joint=app102_joint_successor_surface(before,after)
+    else:
+        joint=app102_joint_surface(before,after)
+        result=subprocess.run(["php","-l","tests/s01-joint-issued-fixture.php"],cwd=root,env=env,
+                              capture_output=True,timeout=15)
+        need(result.returncode==0,"CONTROL_SYNTAX")
     need(len(syntax_blocks(joint,root,env))==1,"CONTROL_PYTHON_COVERAGE")
-    result=subprocess.run(["php","-l","tests/s01-joint-issued-fixture.php"],cwd=root,env=env,
-                          capture_output=True,timeout=15)
-    need(result.returncode==0,"CONTROL_SYNTAX")
     # Parse only: no candidate input reader, PHP fixture, browser, runtime
     # test or credential-bearing workflow command is executed by this review.
     print("APP102_JOINT_CONTROL_SURFACE=PASS",flush=True)
@@ -1723,9 +1773,10 @@ def _review_metadata(api, repo, source, tree):
                                     profile=("llhzx2018/"+repo, rid, set(APP101_PROOF_DIFF)))
             blobs = app101_proof_reviewed(api, meta)
             return dict(meta, repo=repo, reviewed_blobs=blobs, product_proof=True)
-        if repo == APP102_REPO and (source,tree)==APP102_JOINT_IDENTITY[1:]:
-            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(APP102_JOINT_DIFF)))
-            blobs=reviewed_files(api,meta,repo,APP102_JOINT_DIFF,"APP102")
+        if repo == APP102_REPO and (source,tree) in (APP102_JOINT_IDENTITY[1:],APP102_JOINT_SUCCESSOR_IDENTITY[1:]):
+            delta=APP102_JOINT_SUCCESSOR_DIFF if (source,tree)==APP102_JOINT_SUCCESSOR_IDENTITY[1:] else APP102_JOINT_DIFF
+            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
+            blobs=reviewed_files(api,meta,repo,delta,"APP102")
             app102_joint_identity(meta,blobs)
             return dict(meta,repo=repo,reviewed_blobs=blobs,joint_proof=True)
         allowed = APP101_PATHS if repo == APP101_REPO else APP102_PATHS if repo == APP102_REPO else set()
@@ -2154,7 +2205,7 @@ def review():
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
         if joint_proof:
-            expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP102_JOINT_DIFF.items()}
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in app102_joint_identity(meta,meta["reviewed_blobs"]).items()}
         elif release_proof:
             delta_scope=APP101_ISSUED_CANONICAL_DIFF if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1] else APP101_ISSUED_DIFF if meta["head"]==APP101_ISSUED_IDENTITY[1] else APP101_RELEASE_DIFF
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in delta_scope.items()}

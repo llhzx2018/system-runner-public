@@ -1793,5 +1793,44 @@ class App102JointControlTests(unittest.TestCase):
                 checked(bad)
 
 
+class App102JointSuccessorTests(unittest.TestCase):
+    def test_exact_successor_identity_and_review(self):
+        from unittest.mock import Mock,patch
+        from native_control_review import (APP102_REPO,APP102_JOINT_SUCCESSOR_IDENTITY,APP102_JOINT_SUCCESSOR_BLOBS,
+            APP102_JOINT_SUCCESSOR_DIFF,app101_review_marker,metadata)
+        base,source,tree=APP102_JOINT_SUCCESSOR_IDENTITY
+        meta=dict(base=base,head=source,tree=tree,pr=474,paths=sorted(APP102_JOINT_SUCCESSOR_DIFF))
+        files=[dict(filename=p,status="modified",sha=b) for p,b in APP102_JOINT_SUCCESSOR_BLOBS.items()]
+        review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login="llhzx2018"),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,APP102_JOINT_SUCCESSOR_BLOBS,"APP102"))
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+            self.assertEqual(metadata(Mock(return_value=[review]),APP102_REPO,source,tree)["reviewed_blobs"],APP102_JOINT_SUCCESSOR_BLOBS)
+        for changed in (dict(meta,pr=473),dict(meta,base="0"*40)):
+            with patch("native_control_review.control_metadata",return_value=dict(changed,verified_files=files)):
+                with self.assertRaises(ValueError):
+                    metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
+    def test_successor_only_replaces_fixed_request_identity(self):
+        from unittest.mock import patch
+        from native_control_review import (APP102_FLOW,APP102_JOINT_BLOBS,APP102_JOINT_NATIVE,
+            APP102_JOINT_SUCCESSOR_BLOBS,app102_joint_successor_surface,blob_id)
+        old=(b"jobs:\n  native: {}\n  retain: {}\n  joint-business:\n    run: |\n"
+             b"      github.event.issue.number == 473\n"
+             b'      event["issue"]["number"]==473\n'
+             b'      "/pulls/473"\n'
+             b'      "fix/s01-issued-joint-acceptance-421"\n      '+APP102_JOINT_BLOBS[APP102_JOINT_NATIVE].encode()+b"\n")
+        new=old.replace(b"github.event.issue.number == 473",b"github.event.issue.number == 474").replace(
+            b'event["issue"]["number"]==473',b'event["issue"]["number"]==474').replace(
+            b'"/pulls/473"',b'"/pulls/474"').replace(b'"fix/s01-issued-joint-acceptance-421"',b'"fix/s01-joint-native-tool-path"').replace(
+            APP102_JOINT_BLOBS[APP102_JOINT_NATIVE].encode(),APP102_JOINT_SUCCESSOR_BLOBS[APP102_JOINT_NATIVE].encode())
+        def checked(candidate):
+            with patch("native_control_review.APP102_JOINT_BLOBS",dict(APP102_JOINT_BLOBS,**{APP102_FLOW:blob_id(old)})),patch(
+                    "native_control_review.APP102_JOINT_SUCCESSOR_BLOBS",dict(APP102_JOINT_SUCCESSOR_BLOBS,**{APP102_FLOW:blob_id(candidate)})):
+                return app102_joint_successor_surface(old,candidate)
+        self.assertIn("474",checked(new)["run"])
+        for bad in (new.replace(b"native: {}",b"native: {changed: true}"),new+b"\n",new.replace(b'"/pulls/474"',b'"/pulls/475"')):
+            with self.assertRaises(ValueError):
+                checked(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
