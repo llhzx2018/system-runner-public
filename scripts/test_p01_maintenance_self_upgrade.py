@@ -655,10 +655,67 @@ class AtomicStagedClient(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         a.extract(archive(bad),k,"3.8.8")
 
+    def test_app07_v019_reviewed_pin_scope(self):
+        a=proof.atomic
+        old=a.pins("APP07", "0.1.8")
+        reviewed=a.pins("APP07", "0.1.9")
+        self.assertEqual(set(reviewed), set(old))
+        self.assertEqual(len(reviewed), 8)
+        self.assertEqual({k for k in old if old[k]!=reviewed[k]}, set(a.APP07_V019_PINS))
+        self.assertEqual(len(a.APP07_V019_PINS), 4)
+        for version in ("0.1.7", "0.1.8", "0.1.10", "9.9.9", None):
+            self.assertEqual(a.pins("APP07",version), old)
+        for project in ("APP01","APP02","APP03","APP06"):
+            self.assertEqual(a.pins(project,"0.1.9"), a.pins(project))
+        self.assertEqual(a.pins("APP07","0.1.8"),old) # no mutation of common pins
+
+    def test_app07_reviewed_source_must_match_before_archive_read(self):
+        a=proof.atomic
+        prev=dict(target_version="0.1.9",release_product_tree=H)
+        fixtures={path:("reviewed "+path).encode() for path in a.pins("APP07","0.1.9")}
+        pins={path:a.p.sha(raw) for path,raw in fixtures.items()}
+        def read(api,repo,tree,path):
+            self.assertEqual(tree,H)
+            return fixtures[path].decode(),a.p.blob(fixtures[path])
+        with mock.patch.object(a,"pins",return_value=pins) as selected, \
+             mock.patch.object(a.p,"text_at",side_effect=read) as source:
+            a.verify_reviewed_source(None,"owning", "APP07",prev)
+            self.assertEqual(source.call_count,8)
+            selected.assert_called_once_with("APP07","0.1.9")
+            for project,version in (("APP06","0.1.9"),("APP07","0.1.8"),("APP07","0.1.10")):
+                a.verify_reviewed_source(None,"owning",project,dict(prev,target_version=version))
+            self.assertEqual(source.call_count,8)
+            path=next(iter(fixtures))
+            fixtures[path]=b"changed"
+            with self.assertRaisesRegex(ValueError,"ATOMIC_CLIENT_SOURCE_PIN"):
+                a.verify_reviewed_source(None,"owning","APP07",prev)
+            source.side_effect=lambda api,repo,tree,path: (fixtures[path].decode(),"0"*40)
+            with self.assertRaisesRegex(ValueError,"ATOMIC_CLIENT_SOURCE_PIN"):
+                a.verify_reviewed_source(None,"owning","APP07",prev)
+
+    def test_app07_archive_profile_has_no_old_pin_fallback(self):
+        a=proof.atomic
+        files={path:("reviewed "+path).encode() for path in a.pins("APP07","0.1.9")}
+        pins={path:a.p.sha(raw) for path,raw in files.items()}
+        def archive(version, replacement=None):
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,"w") as z:
+                for path,raw in {**files,"VERSION":version.encode(),**(replacement or {})}.items():
+                    z.writestr(path,raw)
+            return buf.getvalue()
+        with mock.patch.object(a,"pins",return_value=pins) as selected:
+            self.assertEqual(a.extract(archive("0.1.9"),"APP07","0.1.9"),files)
+            selected.assert_called_once_with("APP07","0.1.9")
+            for path in a.APP07_V019_PINS:
+                with self.assertRaisesRegex(ValueError,"ATOMIC_CLIENT_PIN"):
+                    a.extract(archive("0.1.9",{path:b"old or tampered"}),"APP07","0.1.9")
+            with self.assertRaisesRegex(ValueError,"ATOMIC_CLIENT_VERSION"):
+                a.extract(archive("0.1.8"),"APP07","0.1.9")
+
     def test_inspected_bytes_and_final_remote_drift(self):
         a=proof.atomic
         req=self.request("APP07")
-        data=dict(request=req, facts=dict(bytes=2,sha256=proof.shared.sha(b"ab")))
+        data=dict(request=req, baseline=dict(target_version="0.1.9"), facts=dict(bytes=2,sha256=proof.shared.sha(b"ab")))
         calls=[]
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
