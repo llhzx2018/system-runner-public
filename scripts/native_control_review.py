@@ -81,9 +81,23 @@ APP102_JOINT_SUCCESSOR_BLOBS = {
     APP102_JOINT_NATIVE:"262b63d3b1be5eb848fbbbb138fc0f0c298bd467",
 }
 APP102_JOINT_SUCCESSOR_DIFF = dict.fromkeys(APP102_JOINT_SUCCESSOR_BLOBS,"modified")
+APP102_JOINT_FFMPEG_IDENTITY = (
+    "9ae6b5e4f5f1ba6ff675b653e42eea713a255496",
+    "2d6a39fef333f6545a0708663253ffbc03009f3e",
+    "2967b7530a19daf0bc1ca658ee2c1ae9054c0484",
+)
+APP102_JOINT_FFMPEG_BLOBS = {
+    APP102_FLOW:"8ab8989f1f7ebc97829c6201e7e2efca10656eb0",
+    APP102_JOINT_NATIVE:"74030a07b0892dc45f8c00e01494810a16b2bc9d",
+}
+APP102_JOINT_FFMPEG_DIFF = dict.fromkeys(APP102_JOINT_FFMPEG_BLOBS,"modified")
 
 
 def app102_joint_identity(meta, blobs):
+    if (meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_FFMPEG_IDENTITY:
+        need(meta.get("pr")==475 and set(meta.get("paths",()))==set(APP102_JOINT_FFMPEG_DIFF)
+             and blobs==APP102_JOINT_FFMPEG_BLOBS,"CONTROL_FROZEN_IDENTITY")
+        return APP102_JOINT_FFMPEG_DIFF
     if (meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_SUCCESSOR_IDENTITY:
         need(meta.get("pr")==474 and set(meta.get("paths",()))==set(APP102_JOINT_SUCCESSOR_DIFF)
              and blobs==APP102_JOINT_SUCCESSOR_BLOBS,"CONTROL_FROZEN_IDENTITY")
@@ -166,9 +180,31 @@ def app102_joint_successor_surface(old,new):
     return joint
 
 
+def app102_joint_ffmpeg_surface(old,new):
+    import yaml
+    need(blob_id(old)==APP102_JOINT_SUCCESSOR_BLOBS[APP102_FLOW] and
+         blob_id(new)==APP102_JOINT_FFMPEG_BLOBS[APP102_FLOW],"CONTROL_FROZEN_BLOB")
+    start=old.index(b"\n  joint-business:")
+    body=old[start:]
+    for a,b,count in ((b"github.event.issue.number == 474",b"github.event.issue.number == 475",1),
+                      (b'event["issue"]["number"]==474',b'event["issue"]["number"]==475',1),
+                      (b'"/pulls/474"',b'"/pulls/475"',2),
+                      (b'"fix/s01-joint-native-tool-path"',b'"fix/s01-joint-verified-ffmpeg"',1),
+                      (APP102_JOINT_SUCCESSOR_BLOBS[APP102_JOINT_NATIVE].encode(),
+                       APP102_JOINT_FFMPEG_BLOBS[APP102_JOINT_NATIVE].encode(),1)):
+        need(body.count(a)==count,"CONTROL_FROZEN_BLOB")
+        body=body.replace(a,b)
+    need(new==old[:start]+body,"CONTROL_PRESERVE_EXISTING")
+    before,after=yaml.safe_load(old),yaml.safe_load(new)
+    before["jobs"].pop("joint-business")
+    joint=after["jobs"].pop("joint-business")
+    need(before==after,"CONTROL_PRESERVE_EXISTING")
+    return joint
+
+
 def app102_joint_review(root, gov, env, meta, git_bytes):
     delta=app102_joint_identity(meta,meta["reviewed_blobs"])
-    successor=meta["pr"]==474
+    successor=meta["pr"] in (474,475)
     for path,digest in meta["reviewed_blobs"].items():
         raw=(root/path).read_bytes()
         need(blob_id(raw)==digest and git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
@@ -182,9 +218,10 @@ def app102_joint_review(root, gov, env, meta, git_bytes):
         for path,digest in APP102_JOINT_BLOBS.items():
             if path not in delta:
                 need(blob_id((root/path).read_bytes())==digest,"CONTROL_FROZEN_BLOB")
+        prior=APP102_JOINT_SUCCESSOR_BLOBS if meta["pr"]==475 else APP102_JOINT_BLOBS
         need(blob_id(git_bytes(root,"show",meta["base"]+":"+APP102_JOINT_NATIVE))==
-             APP102_JOINT_BLOBS[APP102_JOINT_NATIVE],"CONTROL_FROZEN_BLOB")
-        joint=app102_joint_successor_surface(before,after)
+             prior[APP102_JOINT_NATIVE],"CONTROL_FROZEN_BLOB")
+        joint=app102_joint_ffmpeg_surface(before,after) if meta["pr"]==475 else app102_joint_successor_surface(before,after)
     else:
         joint=app102_joint_surface(before,after)
         result=subprocess.run(["php","-l","tests/s01-joint-issued-fixture.php"],cwd=root,env=env,
@@ -1773,8 +1810,9 @@ def _review_metadata(api, repo, source, tree):
                                     profile=("llhzx2018/"+repo, rid, set(APP101_PROOF_DIFF)))
             blobs = app101_proof_reviewed(api, meta)
             return dict(meta, repo=repo, reviewed_blobs=blobs, product_proof=True)
-        if repo == APP102_REPO and (source,tree) in (APP102_JOINT_IDENTITY[1:],APP102_JOINT_SUCCESSOR_IDENTITY[1:]):
-            delta=APP102_JOINT_SUCCESSOR_DIFF if (source,tree)==APP102_JOINT_SUCCESSOR_IDENTITY[1:] else APP102_JOINT_DIFF
+        if repo == APP102_REPO and (source,tree) in (APP102_JOINT_IDENTITY[1:],APP102_JOINT_SUCCESSOR_IDENTITY[1:],APP102_JOINT_FFMPEG_IDENTITY[1:]):
+            delta=(APP102_JOINT_FFMPEG_DIFF if (source,tree)==APP102_JOINT_FFMPEG_IDENTITY[1:] else
+                   APP102_JOINT_SUCCESSOR_DIFF if (source,tree)==APP102_JOINT_SUCCESSOR_IDENTITY[1:] else APP102_JOINT_DIFF)
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
             blobs=reviewed_files(api,meta,repo,delta,"APP102")
             app102_joint_identity(meta,blobs)
