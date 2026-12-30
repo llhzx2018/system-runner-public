@@ -457,7 +457,7 @@ class TestOwnerCommentGateway(unittest.TestCase):
         prior={APP101_FLOW:blob_id(old_flow),APP101_MOBILE:blob_id(old_helper)}
         def verify(f,h):
             current={APP101_FLOW:blob_id(f),APP101_MOBILE:blob_id(h)}
-            with patch("native_control_review.APP101_EMBED_RECEIPT_PRIOR",prior), \\
+            with patch("native_control_review.APP101_EMBED_RECEIPT_PRIOR",prior), \
                  patch("native_control_review.APP101_EMBED_RECEIPT_BLOBS",current):
                 app101_embed_receipt_surface(old_flow,f,old_helper,h)
         verify(new_flow,new_helper)
