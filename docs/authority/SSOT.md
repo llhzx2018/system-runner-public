@@ -1,4 +1,4 @@
-# core-free-runner-public · Current Engineering SSOT
+# system-runner-public · Current Engineering SSOT
 
 > 状态：`CURRENT / PUBLIC-SAFE MACHINE EVIDENCE INFRASTRUCTURE`  
 > Rebaseline：2026-08-19
@@ -185,7 +185,7 @@ classify once
 → do not repeatedly rerun the same empty native job
 → do not edit product workflow solely to chase a green native check
 → if independent Machine Proof is still required:
-   route exact source to core-free-runner-public
+   route exact source to system-runner-public
    using transient private checkout + registered Runtime Secret
 → preserve Public-safe evidence only
 ```

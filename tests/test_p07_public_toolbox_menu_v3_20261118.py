@@ -1,12 +1,12 @@
 """Public P07 toolbox five-module terminal UX: only safe menu, help and no-write paths."""
 from __future__ import annotations
-import fcntl
-import math
-import os
-import re
-import struct
-import termios
 import unicodedata
+import termios
+import struct
+import re
+import math
+import fcntl
+import os
 from pathlib import Path
 import pty
 import select

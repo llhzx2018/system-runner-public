@@ -1,0 +1,503 @@
+name: S03 fixed reviewed Pages control
+run-name: ${{ github.event_name == 'issue_comment' && format('VF-S03-PAGES-FIXED-V1 router-{0}', github.event.comment.id) || (github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || (github.ref == 'refs/heads/main' && inputs.kind == 'sync' && inputs.comment_id == '0')) && format('VF-S03-PAGES-FIXED-V1 sync W01_APP manual-{0}', inputs.router_run) || inputs.comment_id == '0' && format('VF-S03-PAGES-FIXED-V1 sync {0} schedule-{1}', inputs.target, inputs.router_run) || format('VF-S03-PAGES-FIXED-V1 {0} {1} comment-{2}', inputs.kind, inputs.target, inputs.comment_id) }}
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      comment_id:
+        required: true
+        type: string
+      router_run:
+        required: true
+        type: string
+      kind:
+        required: true
+        type: choice
+        options: [admit, probe, deploy, sync]
+      target:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && ((github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'deploy')) || ((github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || github.ref == 'refs/heads/main') && inputs.kind == 'sync' && inputs.target == 'W01_APP' && inputs.comment_id == '0')) && github.actor_id == '41898282' && github.run_attempt == 1 && (inputs.kind == 'deploy' || inputs.kind == 'sync') && 's03-pages-production' || github.event_name == 'workflow_dispatch' && (github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'probe')) && github.actor_id == '41898282' && inputs.kind == 'probe' && 's03-pages-readonly' || format('s03-pages-nonwriting-{0}', github.run_id) }}
+  cancel-in-progress: false
+jobs:
+  router:
+    if: ${{ github.event_name == 'issue_comment' && github.repository_id == '1334918847' && github.ref == 'refs/heads/main' && github.actor_id == '211045687' && github.run_attempt == 1 && github.event.issue.number == 4764 && (startsWith(github.event.comment.body, 'VF-S03-PAGES-FIXED-V1 ') || startsWith(github.event.comment.body, 'VF-S03-PAGES-QUEUE-V1 ')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control route
+  admission:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      target: ${{ steps.intake.outputs.target }}
+      gov: ${{ steps.syncauth.outputs.gov }}
+      owning: ${{ steps.syncauth.outputs.owning }}
+      repository: ${{ steps.syncauth.outputs.repository }}
+      project_sha256: ${{ steps.syncauth.outputs.project_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: intake
+        name: Independently bind real Owner and exact immutable ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - name: Verify live owning and governance fixed-control adoption
+        if: inputs.kind == 'probe'
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.pages_fixed_control authority
+      - id: syncauth
+        name: Verify W01 live authority and exclusive writer
+        if: inputs.kind == 'sync'
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.pages_fixed_hourly authority
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/s03-pages-run"
+  readonly:
+    name: Fixed control provider GET-only
+    needs: admission
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'probe')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'probe' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: cloudflare-pages-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: intake
+        name: Recheck live fixed Owner request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - name: Only GET fixed Pages project
+        env:
+          TARGET: ${{ steps.intake.outputs.target }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 -B scripts/pages_readonly_target.py "$TARGET"
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/s03-pages-run"
+  prepare:
+    needs: admission
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'deploy')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'deploy' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha: ${{ steps.stage.outputs.manifest_sha }}
+      target: ${{ steps.intake.outputs.target }}
+      repository: ${{ steps.download.outputs.repository }}
+      source: ${{ steps.intake.outputs.source }}
+      owning: ${{ steps.intake.outputs.owning }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - id: intake
+        name: Verify exact live Owner comment and fixed control
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - id: download
+        name: Verify live GOV and owning adoption; read only exact original static bytes
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.pages_fixed_control download
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.download.outputs.repository }}
+          ref: ${{ steps.intake.outputs.checkout_ref }}
+          path: .private-pages-owning
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - id: stage
+        name: Run owning verifiers without provider credentials and stage compiled data only
+        run: python3 -B -m scripts.pages_fixed_control stage .private-pages-owning
+      - name: Revalidate Owner approval immediately before public data handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - name: Recheck live private authority before handoff
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.pages_fixed_control authority
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-public-pages-data-${{ github.run_id }}
+          path: ${{ runner.temp }}/s03-pages-run/handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Clear private sources, original ZIPs and temporary evidence
+        if: always()
+        run: |
+          rm -rf -- .private-pages-owning "$RUNNER_TEMP/s03-pages-run"
+          test ! -e .private-pages-owning
+          test ! -e "$RUNNER_TEMP/s03-pages-run"
+          echo PRIVATE_INPUT_CLEANUP=PASS
+  write-authority:
+    name: Recheck live private authority immediately before provider job
+    needs: [admission, prepare, hourly-prepare]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && ((github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'deploy')) || ((github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || github.ref == 'refs/heads/main') && inputs.kind == 'sync' && inputs.target == 'W01_APP' && inputs.comment_id == '0')) && github.actor_id == '41898282' && github.run_attempt == 1 && needs.admission.result == 'success' && ((inputs.kind == 'deploy' && needs.prepare.result == 'success') || (inputs.kind == 'sync' && needs.hourly-prepare.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checked_at: ${{ steps.receipt.outputs.checked_at }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - id: receipt
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          EXPECTED_GOV: ${{ needs.admission.outputs.gov }}
+          EXPECTED_OWNING: ${{ needs.admission.outputs.owning }}
+          EXPECTED_PROJECT_SHA256: ${{ needs.admission.outputs.project_sha256 }}
+        run: python3 -B -m scripts.pages_fixed_control receipt
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/s03-pages-run"
+  deploy:
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.write-authority.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'deploy')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'deploy' }}
+    needs: [prepare, write-authority]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-pages-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - name: Verify fixed public dependency lock and install without provider credentials
+        working-directory: ops/pages/wrangler
+        run: |
+          set -eu
+          echo 'b30d72cab5a7c02edfacb109fde42b9a487c1b1b262df81f2acd8c9320961b29  package.json' | sha256sum -c -
+          echo 'b91228009389d691bb8d75fd95c7211a9aec9895f5436b6eb7d7bd54c6367dcd  package-lock.json' | sha256sum -c -
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/wrangler --version
+      - name: Recheck fresh exact request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/s03-pages-run/handoff
+      - name: Rehash actual approved data without provider credentials
+        env:
+          EXPECTED_MANIFEST: ${{ needs.prepare.outputs.manifest_sha }}
+        run: python3 -B -m scripts.pages_fixed_control handoff
+      - name: Recheck live Owner comment, fixed control and single run immediately before write
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - name: Exact approved Direct Upload and canonical Provider readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHORITY_CHECKED_AT: ${{ needs.write-authority.outputs.checked_at }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          EXPECTED_MANIFEST: ${{ needs.prepare.outputs.manifest_sha }}
+        run: python3 -B -m scripts.pages_fixed_control deploy
+      - name: Clean stage
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/s03-pages-run"
+  public-readback:
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.deploy.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && inputs.kind == 'deploy')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'deploy' }}
+    needs: [prepare, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Bind exact same run and request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/s03-pages-run/handoff
+      - name: Actual anonymous HTTPS exact bytes and security headers
+        env:
+          EXPECTED_MANIFEST: ${{ needs.prepare.outputs.manifest_sha }}
+        run: python3 -B -m scripts.pages_fixed_control public-bytes
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ needs.prepare.outputs.repository }}
+          ref: ${{ needs.prepare.outputs.target == 'D01' && needs.prepare.outputs.source || needs.prepare.outputs.owning }}
+          path: .private-pages-browser
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Run existing owning real browser verifier without provider credentials
+        env:
+          EXPECTED_MANIFEST: ${{ needs.prepare.outputs.manifest_sha }}
+        run: python3 -B -m scripts.pages_fixed_control browser .private-pages-browser
+      - name: Remove private browser source and output
+        if: always()
+        run: |
+          rm -rf -- .private-pages-browser "$RUNNER_TEMP/s03-pages-run"
+          test ! -e .private-pages-browser
+          test ! -e "$RUNNER_TEMP/s03-pages-run"
+          echo PRIVATE_BROWSER_CLEANUP=PASS
+  hourly-read:
+    name: W01 existing canonical GET
+    needs: admission
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || ((github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || github.ref == 'refs/heads/main') && inputs.kind == 'sync' && inputs.target == 'W01_APP' && inputs.comment_id == '0')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'sync' && (inputs.target == 'W01' || inputs.target == 'W01_APP') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: cloudflare-pages-production
+    outputs:
+      source: ${{ steps.read.outputs.source }}
+      deployment: ${{ steps.read.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - id: read
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          EXPECTED_PROJECT_SHA256: ${{ needs.admission.outputs.project_sha256 }}
+        run: python3 -B -m scripts.pages_fixed_hourly read
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/s03-pages-run"
+  hourly-prepare:
+    name: W01 approved private projection only
+    needs: [admission, hourly-read]
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || ((github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || github.ref == 'refs/heads/main') && inputs.kind == 'sync' && inputs.target == 'W01_APP' && inputs.comment_id == '0')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'sync' && (inputs.target == 'W01' || inputs.target == 'W01_APP') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha: ${{ steps.stage.outputs.manifest_sha }}
+      old_catalog: ${{ steps.stage.outputs.old_catalog }}
+      version: ${{ steps.stage.outputs.version }}
+      source: ${{ steps.stage.outputs.source }}
+      tree: ${{ steps.stage.outputs.tree }}
+      delivery_mode: ${{ steps.stage.outputs.delivery_mode }}
+      hold: ${{ steps.stage.outputs.hold }}
+      release: ${{ steps.stage.outputs.release }}
+      asset: ${{ steps.stage.outputs.asset }}
+      bytes: ${{ steps.stage.outputs.bytes }}
+      sha256: ${{ steps.stage.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ needs.admission.outputs.repository }}
+          ref: ${{ needs.admission.outputs.owning }}
+          fetch-depth: 0
+          path: .private-pages-owning
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - id: stage
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          EXPECTED_GOV: ${{ needs.admission.outputs.gov }}
+          EXPECTED_OWNING: ${{ needs.admission.outputs.owning }}
+          EXPECTED_PROJECT_SHA256: ${{ needs.admission.outputs.project_sha256 }}
+          CANONICAL_SOURCE: ${{ needs.hourly-read.outputs.source }}
+        run: python3 -B -m scripts.pages_fixed_hourly prepare .private-pages-owning
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-public-pages-data-${{ github.run_id }}
+          path: ${{ runner.temp }}/s03-pages-run/handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - if: always()
+        run: |
+          rm -rf -- .private-pages-owning "$RUNNER_TEMP/s03-pages-run"
+          test ! -e .private-pages-owning
+          test ! -e "$RUNNER_TEMP/s03-pages-run"
+          echo PRIVATE_INPUT_CLEANUP=PASS
+  hourly-apply:
+    name: W01 changed-only provider write and HTTPS readback
+    needs: [admission, hourly-read, hourly-prepare, write-authority]
+    if: ${{ !cancelled() && needs.admission.result == 'success' && needs.hourly-read.result == 'success' && needs.hourly-prepare.result == 'success' && needs.write-authority.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && (github.ref == 'refs/tags/vf-pages-control-v5' || ((github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || github.ref == 'refs/heads/main') && inputs.kind == 'sync' && inputs.target == 'W01_APP' && inputs.comment_id == '0')) && github.actor_id == '41898282' && github.run_attempt == 1 && inputs.kind == 'sync' && (inputs.target == 'W01' || inputs.target == 'W01_APP') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-pages-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - name: Fixed reviewed provider toolchain without credentials
+        working-directory: ops/pages/wrangler
+        run: |
+          set -eu
+          echo 'b30d72cab5a7c02edfacb109fde42b9a487c1b1b262df81f2acd8c9320961b29  package.json' | sha256sum -c -
+          echo 'b91228009389d691bb8d75fd95c7211a9aec9895f5436b6eb7d7bd54c6367dcd  package-lock.json' | sha256sum -c -
+          npm ci --ignore-scripts --no-audit --no-fund
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.hourly-prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/s03-pages-run/handoff
+      - name: Recheck actual unrevoked request immediately before fixed provider action
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_fixed_control intake
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHORITY_CHECKED_AT: ${{ needs.write-authority.outputs.checked_at }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          EXPECTED_MANIFEST: ${{ needs.hourly-prepare.outputs.manifest_sha }}
+          OLD_CATALOG: ${{ needs.hourly-prepare.outputs.old_catalog }}
+          CANONICAL_DEPLOYMENT: ${{ needs.hourly-read.outputs.deployment }}
+          EXPECTED_PROJECT_SHA256: ${{ needs.admission.outputs.project_sha256 }}
+          VERSION: ${{ needs.hourly-prepare.outputs.version }}
+          SOURCE: ${{ needs.hourly-prepare.outputs.source }}
+          TREE: ${{ needs.hourly-prepare.outputs.tree }}
+          DELIVERY_MODE: ${{ needs.hourly-prepare.outputs.delivery_mode }}
+          HOLD: ${{ needs.hourly-prepare.outputs.hold }}
+          RELEASE: ${{ needs.hourly-prepare.outputs.release }}
+          ASSET: ${{ needs.hourly-prepare.outputs.asset }}
+          BYTES: ${{ needs.hourly-prepare.outputs.bytes }}
+          SHA256: ${{ needs.hourly-prepare.outputs.sha256 }}
+        run: python3 -B -m scripts.pages_fixed_hourly apply
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/s03-pages-run"
+  execution-result:
+    name: Require actual selected execution chain
+    needs: [admission, readonly, prepare, write-authority, deploy, public-readback, hourly-read, hourly-prepare, hourly-apply]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository_id == '1334918847' && ((github.ref == 'refs/tags/vf-pages-control-v5' || (github.ref == 'refs/heads/main' && inputs.comment_id != '0' && (inputs.kind == 'probe' || inputs.kind == 'deploy'))) || ((github.ref == 'refs/tags/vf-pages-control-app-manual-v1' || github.ref == 'refs/heads/main') && inputs.kind == 'sync' && inputs.target == 'W01_APP' && inputs.comment_id == '0')) && github.actor_id == '41898282' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Fail closed when a selected chain is incomplete
+        env:
+          KIND: ${{ inputs.kind }}
+          ADMISSION: ${{ needs.admission.result }}
+          READONLY: ${{ needs.readonly.result }}
+          PREPARE: ${{ needs.prepare.result }}
+          AUTHORITY: ${{ needs.write-authority.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+          READBACK: ${{ needs.public-readback.result }}
+          HOURLY_READ: ${{ needs.hourly-read.result }}
+          HOURLY_PREPARE: ${{ needs.hourly-prepare.result }}
+          HOURLY_APPLY: ${{ needs.hourly-apply.result }}
+        run: |
+          set -eu
+          test "$ADMISSION" = success
+          case "$KIND" in
+            admit) ;;
+            probe) test "$READONLY" = success ;;
+            deploy) test "$PREPARE:$AUTHORITY:$DEPLOY:$READBACK" = success:success:success:success ;;
+            sync) test "$HOURLY_READ:$HOURLY_PREPARE:$AUTHORITY:$HOURLY_APPLY" = success:success:success:success ;;
+            *) exit 1 ;;
+          esac
+          echo "FIXED_SELECTED_EXECUTION_CHAIN=PASS;MODE=$KIND"
+
+  independent-readback:
+    name: Existing retained Pages independent owning browser
+    if: ${{ github.event_name == 'issue_comment' && github.repository_id == '1334918847' && github.ref == 'refs/heads/main' && github.actor_id == '211045687' && github.run_attempt == 1 && github.event.issue.number == 4764 && startsWith(github.event.comment.body, 'VF-S03-PAGES-READBACK-V1 ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: admit
+        name: Bind fresh Owner, original successful deployment and exact retained public handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_independent_readback admit
+      - id: private
+        name: Verify exact approved owning verifier with existing private read credential
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 -B -m scripts.pages_independent_readback private
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.admit.outputs.helper }}
+          path: .readback-public
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.private.outputs.repository }}
+          ref: ${{ steps.admit.outputs.owning }}
+          path: .readback-owning
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Run exact existing owning dual-domain browser without build or provider credentials
+        run: python3 -B -m scripts.pages_independent_readback browser
+      - name: Remove temporary owning checkout and public handoff
+        if: always()
+        run: |
+          rm -rf -- .readback-owning .readback-public "$RUNNER_TEMP/s03-pages-run"
+          test ! -e .readback-owning
+          test ! -e .readback-public
+          test ! -e "$RUNNER_TEMP/s03-pages-run"
+          echo INDEPENDENT_READBACK_CLEANUP=PASS

@@ -1,0 +1,23 @@
+name: VF App Sync
+run-name: VF App manual sync
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  owner-route:
+    if: github.repository_id == '1334918847' && github.ref == 'refs/heads/main' && github.actor_id == '211045687' && github.actor == 'llhzx2018' && github.triggering_actor == 'llhzx2018' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.pages_app_manual

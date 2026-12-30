@@ -1,4 +1,4 @@
-# core-free-runner-public · Agent Bootstrap
+# system-runner-public · Agent Bootstrap
 
 ## GOV-DOC Infrastructure Entry · MUST
 
@@ -7,7 +7,7 @@ VF/Kewaro 工程任务先 live-read [CURRENT.md](https://github.com/llhzx2018/go
 需要 Machine Proof、CI/权限阻断或准备交给 OWNER 处理时，按 [Shared Infra §3.2](https://github.com/llhzx2018/gov-doc/blob/main/governance/agent/VF_AGENT_INFRA_AUTHORITY.md) 发现并验证已登记路线。共享规则只在 GOV-DOC 维护；本仓保留专用 Guard，普通任务不自动启动 Runner / Durable / Release / Production。
 
 
-`core-free-runner-public` 是 VF 固定的 **Public-safe GitHub Hosted Runner + Evidence 基础设施**，不是产品仓、Release 仓或私人数据仓。
+`system-runner-public` 是 VF 固定的 **Public-safe GitHub Hosted Runner + Evidence 基础设施**，不是产品仓、Release 仓或私人数据仓。
 
 ## P07 公共 SSH 安装／升级唯一入口 · MUST（OWNER 2026-11-19）
 
@@ -66,7 +66,7 @@ Runner = on demand proof capability
 固定测试空间只有：
 
 ```text
-PUBLIC  = llhzx2018/core-free-runner-public
+PUBLIC  = llhzx2018/system-runner-public
 PRIVATE = llhzx2018/core-free-runner-private
 ```
 

@@ -12,15 +12,19 @@ import urllib.error
 import urllib.request
 
 from shared_test_queue import InvalidTask
-from shared_test_router import validate, route
+from shared_test_router import NATIVE_REPOS, validate, route
 
 REPO = "llhzx2018/core-free-runner-public"
+RENAMED_REPO = "llhzx2018/system-runner-public"
+REPO_ID = 1334918847
 WORKFLOW = "shared-test-on-demand.yml"
 # Exact reviewed Draft workflow Git blob; will only dispatch when this blob
 # is independently observed on default main after separate Owner approval.
-REVIEWED_WORKFLOW_BLOB = "f9fa97a6afb59942e5c9a35119009274c93061b5"
+REVIEWED_WORKFLOW_BLOB = "319ff3bf6ff97c0d0bfa5201a5c70780720474e4"
 OWNER = "llhzx2018"
-TEST_IDS = {"git-integrity", "python-syntax"}
+TEST_IDS = {"git-integrity", "python-syntax", "gov-source-review"}
+COMPARE_REPOS = frozenset({"app-cloud", "app-adops", *NATIVE_REPOS.values()})
+COMPARE_PATH = re.compile(r"/repos/llhzx2018/([a-z0-9-]+)/compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\?per_page=1")
 
 def run_title(job):
     validate(job)
@@ -42,7 +46,12 @@ class GithubApiHTTPS:
         self.opener=urllib.request.build_opener(NoRedirect())
 
     def __call__(self,method,path,payload=None):
-        if method not in ("GET","POST") or not isinstance(path,str) or not path.startswith("/") or "://" in path or ".." in path:
+        # Reviewed owning control ancestry lookups use GitHub's literal triple-dot separator.
+        # Do not relax the traversal guard for any other endpoint, repo or method.
+        match = COMPARE_PATH.fullmatch(path) if isinstance(path, str) else None
+        owning_compare = (method == "GET" and payload is None and match is not None
+                          and match[1] in COMPARE_REPOS)
+        if method not in ("GET","POST") or not isinstance(path,str) or not path.startswith("/") or "://" in path or (".." in path and not owning_compare):
             raise InvalidTask("GITHUB_API_ENDPOINT_UNSAFE")
         data=None if payload is None else json.dumps(payload,separators=(",",":")).encode("utf-8")
         req=urllib.request.Request("https://api.github.com"+path,data=data,method=method,
@@ -73,17 +82,29 @@ class GithubActionsBridge:
             raise InvalidTask("UNPINNED_WORKFLOW")
         self.api = api
         self.expected_workflow_blob = expected_workflow_blob
+        self.repository = None
 
     def check_remote(self):
+        self.repository = None
         actor=self.api("GET", "/user")
         if actor.get("login") != OWNER:
             raise InvalidTask("UNAUTHORIZED_GITHUB_ACTOR")
-        repo=self.api("GET", "/repos/"+REPO)
-        if repo.get("default_branch")!="main" or repo.get("private") is not False:
+        name = REPO
+        try:
+            repo=self.api("GET", "/repos/"+name)
+        except InvalidTask as exc:
+            if str(exc) not in {"UNTRUSTED_GITHUB_REDIRECT", "GITHUB_API_HTTP_301", "GITHUB_API_HTTP_404"}:
+                raise
+            # Independently read only the fixed approved successor; never use a Location header.
+            name = RENAMED_REPO
+            repo=self.api("GET", "/repos/"+name)
+        if (repo.get("id")!=REPO_ID or repo.get("full_name")!=name
+                or repo.get("default_branch")!="main" or repo.get("private") is not False):
             raise InvalidTask("INVALID_PUBLIC_REPOSITORY")
-        file=self.api("GET","/repos/"+REPO+"/contents/.github/workflows/"+WORKFLOW+"?ref=main")
+        file=self.api("GET","/repos/"+name+"/contents/.github/workflows/"+WORKFLOW+"?ref=main")
         if file.get("sha") != self.expected_workflow_blob:
             raise InvalidTask("WORKFLOW_NOT_REVIEWED_ON_MAIN")
+        self.repository = name
         return True
 
     def dispatch(self, lease):
@@ -101,7 +122,7 @@ class GithubActionsBridge:
         inputs={"project":job["project"],"repo":repo,"source_sha":job["source"]["sha"],
                 "tree_sha":job["source"]["tree_sha"] or "",
                 "test_id":job["test_id"],"task_id":job["task_id"]}
-        self.api("POST","/repos/"+REPO+"/actions/workflows/"+WORKFLOW+"/dispatches",
+        self.api("POST","/repos/"+self.repository+"/actions/workflows/"+WORKFLOW+"/dispatches",
                  {"ref":"main","inputs":inputs})
         # GitHub returns HTTP 204 WITHOUT a Run ID. A Run must be located by
         # exact unique task ID, trusted source pins, actor and workflow readback.
@@ -115,7 +136,7 @@ class GithubActionsBridge:
         if not isinstance(sent_after_iso,str) or not re.fullmatch(r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ", sent_after_iso):
             raise InvalidTask("INVALID_DISPATCH_WINDOW")
         self.check_remote()
-        raw=self.api("GET","/repos/"+REPO+"/actions/workflows/"+WORKFLOW+"/runs?event=workflow_dispatch&per_page=100")
+        raw=self.api("GET","/repos/"+self.repository+"/actions/workflows/"+WORKFLOW+"/runs?event=workflow_dispatch&per_page=100")
         if not isinstance(raw.get("workflow_runs"),list):
             raise InvalidTask("UNVERIFIED_RUN_LIST")
         matches=[]
@@ -145,7 +166,7 @@ class GithubActionsBridge:
             raise InvalidTask("RUN_ID_INVALID")
         name=run_title(job)
         self.check_remote()
-        run=self.api("GET","/repos/"+REPO+"/actions/runs/"+str(run_id))
+        run=self.api("GET","/repos/"+self.repository+"/actions/runs/"+str(run_id))
         if (not isinstance(run,dict) or run.get("id")!=run_id
                 or run.get("display_title")!=name
                 or run.get("event")!="workflow_dispatch"
@@ -155,7 +176,7 @@ class GithubActionsBridge:
                 or not isinstance(run.get("triggering_actor"),dict)
                 or run["triggering_actor"].get("login")!=OWNER):
             raise InvalidTask("RUN_IDENTITY_READBACK_MISMATCH")
-        result=self.api("GET","/repos/"+REPO+"/actions/runs/"+str(run_id)+"/jobs?per_page=100")
+        result=self.api("GET","/repos/"+self.repository+"/actions/runs/"+str(run_id)+"/jobs?per_page=100")
         jobs=result.get("jobs") if isinstance(result,dict) else None
         if not isinstance(jobs,list) or len(jobs)!=1:
             raise InvalidTask("RUN_JOB_CARDINALITY_UNVERIFIED")
@@ -176,6 +197,10 @@ class GithubActionsBridge:
             "Verify exact SHA and run public-safe check",
             "Remove temporary private checkout",
         )
+        if job["project"]=="P07":
+            required += ("Verify same-ID P07 private repository before checkout",)
+        if job["project"]=="GOV01":
+            required += ("Verify exact GOV Owner PR and live main before checkout",)
         exact_steps_ok=all(step_status.get(name)=="success" for name in required)
         runner_id=one.get("runner_id")
         verified_pass=(run_terminal
@@ -203,7 +228,7 @@ class GithubActionsBridge:
         if proof["remote_terminal"]:
             return {"run_id":run_id,"state":"ALREADY_TERMINAL",
                     "cancel_confirmed":proof["cancel_confirmed"],"cancel_posted":False}
-        self.api("POST","/repos/"+REPO+"/actions/runs/"+str(run_id)+"/cancel",{})
+        self.api("POST","/repos/"+self.repository+"/actions/runs/"+str(run_id)+"/cancel",{})
         return {"run_id":run_id,"state":"CANCEL_REQUESTED",
                 "cancel_confirmed":False,"cancel_posted":True}
 
@@ -211,7 +236,7 @@ class GithubActionsBridge:
         if type(run_id) is not int or run_id<=0:
             raise InvalidTask("RUN_ID_INVALID")
         self.check_remote()
-        result=self.api("GET","/repos/"+REPO+"/actions/runs/"+str(run_id))
+        result=self.api("GET","/repos/"+self.repository+"/actions/runs/"+str(run_id))
         if result.get("id")!=run_id or result.get("event")!="workflow_dispatch":
             raise InvalidTask("RUN_READBACK_MISMATCH")
         return {"run_id":run_id,"state":result.get("status"),

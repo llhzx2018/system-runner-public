@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import os
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -16,6 +19,21 @@ SHA = "a" * 40
 
 
 class MainPushProvenanceTests(unittest.TestCase):
+    def test_native_read_token_is_bound_to_own_repository_and_not_redirected(self):
+        repo = "llhzx2018/core-free-runner-public"
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": repo, "VF_NATIVE_PROVENANCE_TOKEN": "synthetic-test-token"}):
+            with patch.object(MODULE.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                opener.open.return_value = io.BytesIO(b"[]")
+                self.assertEqual(MODULE.fetch_commit_pulls(repo, SHA), [])
+                req = opener.open.call_args.args[0]
+                self.assertEqual(req.full_url, "https://api.github.com/repos/" + repo + "/commits/" + SHA + "/pulls")
+                self.assertEqual(req.get_header("Authorization"), "Bearer synthetic-test-token")
+                self.assertIsNone(build.call_args.args[0].redirect_request(None, None, 302, None, {}, "https://other.example"))
+                with self.assertRaises(ValueError):
+                    MODULE.fetch_commit_pulls("llhzx2018/unrelated", SHA)
+                self.assertEqual(opener.open.call_count, 1)
+
     def test_merged_pr_to_main_passes(self):
         def loader(repository: str, sha: str):
             self.assertEqual(repository, "llhzx2018/core-free-runner-public")

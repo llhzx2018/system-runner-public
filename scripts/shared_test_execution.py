@@ -6,7 +6,12 @@ not dispatch jobs, choose authorization, run shell text, or change the host.
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import shutil
+import zipfile
+from contextlib import contextmanager
 import os
 import re
 import selectors
@@ -14,6 +19,9 @@ import signal
 import stat
 import subprocess
 import time
+import threading
+import platform
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,6 +101,36 @@ def _group_exists(pid: int) -> bool:
     return True
 
 
+def _pnpm_bootstrap_recursion(pgid: int) -> bool:
+    """Detect the observed repeated pnpm self-bootstrap inside our own group.
+
+    A pinned manager must not install successive temporary manager copies.
+    Do not signal or enumerate command lines outside the admitted group.
+    """
+    dirs = set()
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    if os.getpgid(int(entry.name)) != pgid:
+                        continue
+                    root = Path(entry.path)
+                    if (root / "comm").read_text().strip() not in ("node", "nodejs"):
+                        continue
+                    cwd = os.readlink(root / "cwd")
+                    if re.search(r"/\.tools/pnpm/[^/]+_tmp_[0-9]+(?:/|$)", cwd):
+                        dirs.add(cwd)
+                        if len(dirs) >= 3:
+                            return True
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        return False
+    return False
+
+
 def _stop_group(proc: subprocess.Popen) -> None:
     # Only the process group created by our own start_new_session=True.
     try:
@@ -109,6 +147,102 @@ def _stop_group(proc: subprocess.Popen) -> None:
         except ProcessLookupError:
             pass
     proc.wait(timeout=5)
+
+
+@contextmanager
+def trusted_service(argv, env, cwd, logfile):
+    """Use the existing process-group cleanup for admitted local services."""
+    with logfile.open("xb") as log:
+        proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True, shell=False)
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None or _group_exists(proc.pid):
+                _stop_group(proc)
+            if _group_exists(proc.pid):
+                raise ValueError("SERVICE_GROUP_REMAINS")
+
+
+# The upstream release digest is fixed by the existing APP101/102 contract.
+# No downloader, dependency installer, or new cache is introduced.
+_WP_CORE_LIMIT = 80 * 1024 * 1024
+_WP_CORE_SHA1 = "d7d004a092a4e8f2b28dc8f4089a11fea9a38807"
+_WP_CORE_MD5 = "b3cd3d168311b48027527aacdee447fe"
+
+
+def _wp_verified_bytes(path: Path) -> bytes:
+    for parent in path.parents:
+        st = parent.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or st.st_mode & 0o022):
+            raise ValueError("WP_CORE_CACHE_SCOPE")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or st.st_mode & 0o022 or st.st_nlink != 1
+                or not 0 < st.st_size <= _WP_CORE_LIMIT):
+            raise ValueError("WP_CORE_ARCHIVE_SCOPE")
+        raw = f.read(_WP_CORE_LIMIT + 1)
+    if (len(raw) != st.st_size or hashlib.sha1(raw).hexdigest() != _WP_CORE_SHA1
+            or hashlib.md5(raw).hexdigest() != _WP_CORE_MD5):
+        raise ValueError("WP_CORE_ARCHIVE_DIGEST")
+    return raw
+
+
+def cached_wordpress_core(home: Path, archive: Path) -> tuple[int, str]:
+    """Read the existing WP-CLI cache, never download or overwrite anything."""
+    if not home.is_absolute() or ".." in home.parts:
+        raise ValueError("WP_CORE_CACHE_SCOPE")
+    cache = home / ".wp-cli/cache/core/wordpress-7.1.5-en_US.zip"
+    if not os.path.lexists(cache):
+        raise ValueError("WP_CORE_CACHE_MISS_RECOVERY_REQUIRED")
+    raw = _wp_verified_bytes(cache)
+    with archive.open("xb") as out:
+        out.write(raw)
+    return len(raw), hashlib.sha256(raw).hexdigest()
+
+
+def extract_wordpress_core(archive: Path, destination: Path):
+    """Extract the verified official ZIP into a fresh caller-owned directory."""
+    st = destination.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+            or st.st_mode & 0o022 or any(destination.iterdir())):
+        raise ValueError("WP_CORE_DESTINATION")
+    # Workspaces may be under sticky /tmp; the source is the already verified
+    # private copy, not a second cache lookup. Validate the exact bytes again.
+    raw = _regular_bytes(archive, _WP_CORE_LIMIT)
+    if (hashlib.sha1(raw).hexdigest() != _WP_CORE_SHA1
+            or hashlib.md5(raw).hexdigest() != _WP_CORE_MD5):
+        raise ValueError("WP_CORE_ARCHIVE_DIGEST")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        seen, files, total = set(), set(), 0
+        for item in z.infolist():
+            parts = tuple(item.filename.rstrip("/").split("/"))
+            mode = item.external_attr >> 16
+            if (parts[0] != "wordpress" or any(p in ("", ".", "..") for p in parts)
+                    or "\\" in item.filename or parts in seen
+                    or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)
+                    or (len(parts) == 1 and not item.is_dir())):
+                raise ValueError("WP_CORE_ZIP_SCOPE")
+            seen.add(parts)
+            if not item.is_dir():
+                files.add(parts)
+            total += item.file_size
+            if len(seen) > 40000 or total > 400 * 1024 * 1024:
+                raise ValueError("WP_CORE_ZIP_LIMIT")
+        if not {("wordpress", "wp-load.php"),
+                ("wordpress", "wp-includes", "version.php")} <= files:
+            raise ValueError("WP_CORE_ZIP_CONTENT")
+        for item in z.infolist():
+            target = destination.joinpath(*item.filename.rstrip("/").split("/")[1:])
+            if item.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(item) as src, target.open("xb") as out:
+                    shutil.copyfileobj(src, out)
 
 
 def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],
@@ -140,7 +274,16 @@ def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],
     output = bytearray()
     reason = None
     deadline = time.monotonic() + timeout
+    handlers = {}
+    def abort_phase(signum, _frame):
+        raise SystemExit(128 + signum)
     try:
+        # Preserve explicit caller handlers (P02 already has a signal bridge).
+        # Default TERM/HUP would otherwise kill the supervisor before cleanup.
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) == signal.SIG_DFL:
+                    handlers[sig] = signal.signal(sig, abort_phase)
         assert proc.stdout is not None
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)
@@ -149,7 +292,11 @@ def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],
                 if left <= 0:
                     reason = "PROCESS_TIMEOUT"
                     break
-                for key, _ in sel.select(left):
+                # Poll even on silent commands; the timeout is still absolute.
+                if _pnpm_bootstrap_recursion(proc.pid):
+                    reason = "PNPM_BOOTSTRAP_RECURSION"
+                    break
+                for key, _ in sel.select(min(left, 1.0)):
                     chunk = os.read(key.fd, 65536)
                     if not chunk:
                         sel.unregister(key.fileobj)
@@ -173,6 +320,8 @@ def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],
         _stop_group(proc)
         raise
     finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
         if proc.stdout is not None:
             proc.stdout.close()
     report = _report(junit, known_names)
@@ -180,6 +329,9 @@ def run_trusted_phase(argv: list[str], *, cwd: Path, env: dict[str, str],
         if proc.returncode == 0:
             if junit is not None and (not report or report.get("status") != "REPORT_OBSERVED" or report.get("failed", 0)):
                 reason = "REPORT_INCONSISTENT_OR_MISSING"
+            elif junit is not None and report["cases"] == report["skipped"]:
+                # A successful command with no executed test case is not proof.
+                reason = "REPORT_ALL_SKIPPED"
             else:
                 reason = "EXIT_ZERO"
         elif report and report.get("failed", 0):
@@ -243,3 +395,97 @@ def discover_stack(root: Path) -> tuple[str, ...]:
                     hints.add(capability)
                     break
     return tuple(sorted(hints))
+
+
+# Fixed public runtime profile for Ubuntu 24.04 x86-64 / CPython 3.12.
+# Playwright matches the reviewed Node driver version; greenlet is the
+# upstream playwright-python v1.65.2 requirements.txt pin. Wheel digests:
+# https://pypi.org/project/playwright/1.65.2/
+# https://pypi.org/project/greenlet/3.5.6/
+PYTHON_BROWSER_LOCK = (
+    "playwright==1.65.2 --hash=sha256:58932d35f56767ab7ebcdd3d4a733bfb3e62a1a5bc43c08e28b9fa9b3e61cf33\n"
+    "greenlet==3.5.6 --hash=sha256:975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1\n"
+)
+
+def _browser_cache_directory(path, *, writable=False):
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError("BROWSER_CACHE_SCOPE")
+    for parent in (path, *path.parents):
+        st = parent.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, os.geteuid())
+                or st.st_mode & 0o022):
+            raise ValueError("BROWSER_CACHE_SCOPE")
+    if writable and path.stat().st_uid != os.geteuid():
+        raise ValueError("BROWSER_CACHE_SCOPE")
+    return str(path)
+
+# A real multiline program, not a string containing literal backslash-n tokens.
+BROWSER_LAUNCH_CODE = """from importlib.metadata import version
+from playwright.sync_api import sync_playwright
+assert version("playwright") == "1.65.2", "BROWSER_DRIVER_VERSION_MISMATCH"
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    try:
+        assert browser.is_connected(), "BROWSER_CONNECTION_FAILED"
+    finally:
+        browser.close()
+"""
+
+def browser_launch_diagnostic(output):
+    low = output.lower()
+    for marker, code in (
+        (b"syntaxerror", "PYTHON_SYNTAX"),
+        (b"browser_driver_version_mismatch", "DRIVER_VERSION_MISMATCH"),
+        (b"no module named", "DRIVER_IMPORT"),
+        (b"executable doesn't exist", "CACHE_REVISION_OR_EXECUTABLE_MISSING"),
+        (b"host system is missing dependencies", "HOST_LIBRARIES"),
+        (b"error while loading shared libraries", "HOST_LIBRARIES"),
+        (b"permission denied", "EXECUTION_PERMISSION"),
+        (b"browser_connection_failed", "CONNECTION_FAILED"),
+        (b"targetclosederror", "BROWSER_CLOSED"),
+    ):
+        if marker in low:
+            return code
+    return "UNCLASSIFIED"
+
+def prepare_python_browser(work: Path, env: dict[str, str], *, pip_cache: Path | None = None) -> str:
+    """Existing admitted job only: isolated driver, existing browser bytes, no host installs."""
+    if sys.platform != "linux" or sys.version_info[:2] != (3, 12) or platform.machine() != "x86_64":
+        raise ValueError("BROWSER_PYTHON_PROFILE")
+    st = work.lstat()
+    if not work.is_absolute() or work.resolve() != work or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise ValueError("BROWSER_WORK_SCOPE")
+    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        raise ValueError("BROWSER_CACHE_UNAVAILABLE")
+    browser_cache = _browser_cache_directory(Path(env["PLAYWRIGHT_BROWSERS_PATH"]))
+    cache_args = ["--no-cache-dir"] if pip_cache is None else ["--cache-dir", _browser_cache_directory(pip_cache, writable=True)]
+    home = work / "home"
+    home.mkdir(mode=0o700)
+    # Fresh explicit environment; never inherit caller secrets or Python startup settings.
+    safe = {"PATH":"/usr/local/bin:/usr/bin:/bin", "HOME":str(home), "LANG":"C.UTF-8",
+            "PIP_CONFIG_FILE":"/dev/null", "PLAYWRIGHT_BROWSERS_PATH":browser_cache,
+            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD":"1"}
+    for name in ("http_proxy","https_proxy","no_proxy","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"):
+        if env.get(name) and "@" not in env[name]:
+            safe[name] = env[name]
+    lock = work / "browser-requirements.txt"
+    with os.fdopen(os.open(lock, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"w") as f:
+        f.write(PYTHON_BROWSER_LOCK)
+    venv = work / "venv"
+    python = str(venv / "bin/python")
+    commands = (
+        ("browser-venv",[sys.executable,"-I","-m","venv","--copies",str(venv)],120),
+        ("browser-dependencies",[python,"-I","-m","pip","--isolated","--disable-pip-version-check","--no-input",
+            "install","--index-url","https://pypi.org/simple","--only-binary=:all:","--require-hashes","--no-deps",
+            "--retries","0","--timeout","30",*cache_args,"-r",str(lock)],300),
+        ("browser-dependency-check",[python,"-I","-m","pip","--isolated","--disable-pip-version-check","check"],30),
+        ("browser-launch",[python,"-I","-B","-c",BROWSER_LAUNCH_CODE],60),
+    )
+    for phase, argv, timeout in commands:
+        result = run_trusted_phase(argv,cwd=work,env=safe,phase=phase,timeout=timeout)
+        print(json.dumps(result.receipt(),sort_keys=True),flush=True)
+        if not result.ok:
+            if phase == "browser-launch":
+                print("BROWSER_LAUNCH_DIAGNOSTIC="+browser_launch_diagnostic(result.private_output),flush=True)
+            raise ValueError("BROWSER_RUNTIME_"+phase.upper().replace("-","_"))
+    return python

@@ -11,7 +11,7 @@ router = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(router)
 
 
-def job(task_id="task-000001", project="P01", privacy="PUBLIC_SAFE", profile="light", kind="unit", time=1):
+def job(task_id="task-000001", project="P11", privacy="PUBLIC_SAFE", profile="light", kind="unit", time=1):
     return {"schema": router.SCHEMA, "task_id": task_id, "project": project,
             "source": {"repo": "llhzx2018/vf-startnew", "sha": "a" * 40, "tree_sha": None},
             "test_id": "unit_basic", "kind": kind, "privacy": privacy, "profile": profile,
@@ -24,7 +24,7 @@ class TestRouter(unittest.TestCase):
         b["source"]["repo"] = "llhzx2018/vf-adops"
         result = router.plan([b, a], {"PUBLIC_HOSTED": 2, "PRIVATE": 1, "HYPERV_PRIVATE": 0})
         self.assertEqual([e["decision"] for e in result["entries"]], ["ADMIT", "ADMIT"])
-        self.assertEqual([e["project"] for e in result["entries"]], ["P01", "P08"])
+        self.assertEqual([e["project"] for e in result["entries"]], ["P11", "P08"])
 
     def test_resource_limits_and_fifo(self):
         a, b = job(), job("task-000002", "P08", time=2)
@@ -43,7 +43,7 @@ class TestRouter(unittest.TestCase):
         self.assertEqual(router.route(j), "HYPERV_PRIVATE")
 
     def test_negative_inputs(self):
-        for field, value in (("timeout_seconds", True), ("privacy", "PUBLIC_SAFE; TOKEN=xxx"), ("test_id", "bash -c foo"), ("project", "P09")):
+        for field, value in (("timeout_seconds", True), ("privacy", "PUBLIC_SAFE; TOKEN=xxx"), ("test_id", "bash -c foo"), ("project", "P09"), ("project", "P01"), ("project", "P02")):
             with self.subTest(field=field), self.assertRaises(router.InvalidTask):
                 x = job(); x[field] = value; router.validate(x)
         with self.assertRaises(router.InvalidTask):

@@ -11,7 +11,7 @@ class Fake:
         self.actor="llhzx2018";self.blob="b"*40;self.posts=[];self.runs=[]
     def __call__(self,method,path,payload=None):
         if path=="/user":return {"login":self.actor}
-        if path=="/repos/llhzx2018/core-free-runner-public":return {"default_branch":"main","private":False}
+        if path=="/repos/llhzx2018/core-free-runner-public":return {"id":1334918847,"full_name":"llhzx2018/core-free-runner-public","default_branch":"main","private":False}
         if "/contents/" in path:return {"sha":self.blob}
         if method=="POST":self.posts.append((path,payload));return {}
         if path.endswith("/runs?event=workflow_dispatch&per_page=100"):return {"workflow_runs":self.runs}
@@ -39,8 +39,108 @@ def lease(privacy="PUBLIC_SAFE",profile="light"):
             "lease_token":"private-leased-capability","job":j}
 
 class BridgeTest(unittest.TestCase):
+    def test_reviewed_native_projects_reach_only_their_exact_compare(self):
+        from unittest.mock import MagicMock
+        from native_control_review import PROFILES, S01, UPDATES, failure_code
+        from shared_test_router import NATIVE_REPOS
+        from shared_test_comment_request import PROJECT_REPOS
+        self.assertEqual(set(NATIVE_REPOS.values()), set(PROFILES) | set(S01) | {UPDATES})
+        api = GithubApiHTTPS("synthetic")
+        api.opener = MagicMock()
+        response = api.opener.open.return_value.__enter__.return_value
+        response.status, response.read.return_value = 200, b'{"status":"ahead"}'
+        for project, repo in NATIVE_REPOS.items():
+            self.assertEqual(PROJECT_REPOS[project], {repo})
+            path = f"/repos/llhzx2018/{repo}/compare/" + "a"*40 + "..." + "b"*40 + "?per_page=1"
+            self.assertEqual(api("GET", path), {"status": "ahead"})
+            api.opener.reset_mock()
+            for method, candidate, body in (
+                    ("POST", path, None), ("GET", path, {}),
+                    ("GET", path.replace("llhzx2018", "other"), None),
+                    ("GET", path.replace(repo, repo+"-copy"), None),
+                    ("GET", path.replace("...", "/../"), None),
+                    ("GET", path.replace("a"*40, "main"), None),
+                    ("GET", path+"&page=2", None)):
+                with self.assertRaises(InvalidTask) as error:
+                    api(method, candidate, body)
+                self.assertEqual(failure_code(error.exception), "CONTROL_LOCAL_ENDPOINT_SCOPE")
+            api.opener.open.assert_not_called()
+
+    def test_owning_compare_exact_get_only(self):
+        from unittest.mock import MagicMock
+        api = GithubApiHTTPS("synthetic-token")
+        api.opener = MagicMock()
+        response = api.opener.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b'{"status":"ahead"}'
+        path = "/repos/llhzx2018/app-cloud/compare/" + "a"*40 + "..." + "b"*40 + "?per_page=1"
+        self.assertEqual(api("GET", path), {"status":"ahead"})
+        self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+path)
+        self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
+        p08 = path.replace("app-cloud", "app-adops")
+        self.assertEqual(api("GET", p08), {"status":"ahead"})
+        self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+p08)
+        self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
+        app102 = path.replace("app-cloud", "app-wp-ops")
+        self.assertEqual(api("GET", app102), {"status":"ahead"})
+        self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+app102)
+        self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
+        app101 = path.replace("app-cloud", "app-wp-theme")
+        self.assertEqual(api("GET", app101), {"status":"ahead"})
+        self.assertEqual(api.opener.open.call_args.args[0].full_url, "https://api.github.com"+app101)
+        self.assertEqual(api.opener.open.call_args.args[0].get_method(), "GET")
+        api.opener.reset_mock()
+        for method, candidate, payload in (
+            ("POST", app101, None), ("GET", app101, {}),
+            ("GET", app101.replace("...", "/../"), None),
+            ("GET", app101.replace("app-wp-theme", "vf-tools-theme"), None),
+            ("GET", app101.replace("?per_page=1", "?per_page=100"), None),
+            ("POST", app102, None), ("GET", app102, {}),
+            ("GET", app102.replace("...", "/../"), None),
+            ("GET", app102.replace("app-wp-ops", "vf-tools-ops"), None),
+            ("GET", app102.replace("?per_page=1", "?per_page=100"), None),
+            ("POST", p08, None), ("GET", p08, {}),
+            ("GET", p08.replace("...", "/../"), None),
+            ("GET", p08.replace("app-adops", "vf-adops"), None),
+            ("POST", path, None), ("GET", path, {}),
+            ("GET", path.replace("app-cloud", "app-other"), None),
+            ("GET", path.replace("?per_page=1", "?per_page=100"), None),
+            ("GET", path + "&page=2", None),
+            ("GET", path.replace("a"*40, "main"), None),
+            ("GET", path.replace("...", "/../"), None),
+            ("GET", "/repos/llhzx2018/app-cloud/../secrets", None),
+        ):
+            with self.subTest(method=method, candidate=candidate):
+                with self.assertRaisesRegex(InvalidTask, "GITHUB_API_ENDPOINT_UNSAFE"):
+                    api(method, candidate, payload)
+        api.opener.open.assert_not_called()
+
     def setUp(self):
         self.api=Fake();self.bridge=GithubActionsBridge(self.api,expected_workflow_blob="b"*40)
+    def test_same_public_id_rename_and_fail_closed(self):
+        base = self.api
+        class Renamed:
+            def __init__(self, patch=None, old_error="UNTRUSTED_GITHUB_REDIRECT"):
+                self.patch = patch or {}
+                self.old_error = old_error
+            def __call__(self, method, path, payload=None):
+                if path == "/repos/llhzx2018/core-free-runner-public":
+                    raise InvalidTask(self.old_error)
+                if path == "/repos/llhzx2018/system-runner-public":
+                    return dict({"id":1334918847,"full_name":"llhzx2018/system-runner-public",
+                                 "default_branch":"main","private":False}, **self.patch)
+                return base(method, path, payload)
+        bridge = GithubActionsBridge(Renamed(), expected_workflow_blob="b"*40)
+        bridge.dispatch(lease())
+        self.assertTrue(base.posts[-1][0].startswith("/repos/llhzx2018/system-runner-public/"))
+        base.posts.clear()
+        for patch in ({"id":1}, {"private":True}, {"full_name":"llhzx2018/other"}, {"default_branch":"dev"}):
+            with self.assertRaisesRegex(InvalidTask,"INVALID_PUBLIC_REPOSITORY"):
+                GithubActionsBridge(Renamed(patch),expected_workflow_blob="b"*40).dispatch(lease())
+        with self.assertRaisesRegex(InvalidTask,"GITHUB_API_HTTP_403"):
+            GithubActionsBridge(Renamed(old_error="GITHUB_API_HTTP_403"),expected_workflow_blob="b"*40).dispatch(lease())
+        self.assertEqual(base.posts, [])
+
     def test_dispatch_and_no_fake_run(self):
         r=self.bridge.dispatch(lease())
         self.assertEqual(r["state"],"DISPATCH_ACCEPTED")
@@ -106,6 +206,28 @@ class BridgeTest(unittest.TestCase):
             def __call__(self2,method,path,payload=None): return no_runner(method,path,payload)
         b=GithubActionsBridge(NoRunner(),expected_workflow_blob="b"*40)
         self.assertFalse(b.inspect_bound_run(123,lease()["job"])["machine_pass"])
+
+    def test_p07_requires_same_id_step_for_verified_receipt(self):
+        request = lease()["job"]
+        request["project"] = "P07"
+        request["source"]["repo"] = "llhzx2018/app-server-ops"
+        self.assertFalse(self.bridge.inspect_bound_run(123, request)["machine_pass"])
+        base = self.api
+        class WithIdentity:
+            def __init__(self, status):
+                self.status = status
+            def __call__(self, method, path, payload=None):
+                result = base(method, path, payload)
+                if path.endswith("/jobs?per_page=100"):
+                    result["jobs"][0]["steps"].append({
+                        "name": "Verify same-ID P07 private repository before checkout",
+                        "conclusion": self.status,
+                    })
+                return result
+        for status in ("success", "failure", "skipped"):
+            with self.subTest(status=status):
+                bridge = GithubActionsBridge(WithIdentity(status), expected_workflow_blob="b"*40)
+                self.assertEqual(bridge.inspect_bound_run(123, request)["machine_pass"], status=="success")
 
     def test_wrong_task_sha_or_actor_never_correlates(self):
         mismatch=lease()

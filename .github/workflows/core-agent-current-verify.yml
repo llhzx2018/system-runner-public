@@ -24,10 +24,30 @@ jobs:
             exit 78
           fi
 
+      - name: Checkout trusted public verification controls
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: controls
+
+      - name: Resolve exact current private Agent repository and main
+        id: agent
+        env:
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          read -r repo source < <(python3 -B controls/scripts/check_estate_anti_drift.py --resolve-agent)
+          [[ "$repo" = llhzx2018/core-agent || "$repo" = llhzx2018/system-agent ]]
+          [[ "$source" =~ ^[a-f0-9]{40}$ ]]
+          echo "repository=$repo" >> "$GITHUB_OUTPUT"
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
       - name: Checkout current core-agent main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 Node24
         with:
-          repository: llhzx2018/core-agent
+          repository: ${{ steps.agent.outputs.repository }}
           ref: main
           token: ${{ env.PRIVATE_READ_TOKEN }}
           persist-credentials: false
@@ -39,7 +59,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           SOURCE_SHA="$(git -C source rev-parse HEAD)"
-          test -n "$SOURCE_SHA"
+          test "$SOURCE_SHA" = "${{ steps.agent.outputs.source }}"
           echo "CORE_AGENT_SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
           echo "CORE_AGENT_CURRENT_SOURCE_SHA=$SOURCE_SHA"
 
@@ -99,3 +119,8 @@ jobs:
           path: source/.evidence/current-public-evidence.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Cleanup transient private source and controls
+        if: always()
+        shell: bash
+        run: rm -rf -- source controls

@@ -1,0 +1,12 @@
+name: Retired historical Pages probe entry
+on:
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  retired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo 'RETIRED: use the shared reviewed Pages control; no Provider access'
+          exit 1

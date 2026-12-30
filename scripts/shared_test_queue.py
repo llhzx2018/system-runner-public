@@ -15,7 +15,7 @@ from shared_test_router import validate, identity, route, InvalidTask
 
 SCHEMA = "vf-shared-test-queue/v1"
 LANES = {"PUBLIC_HOSTED", "PRIVATE", "HYPERV_PRIVATE"}
-REPOS = {"P01": {"llhzx2018/vf-startnew"}, "P02": {"llhzx2018/vf-doc"},
+REPOS = {"P11": {"llhzx2018/vf-startnew"}, "P12": {"llhzx2018/vf-doc"},
          "P07": {"llhzx2018/vf-server-ops"}, "P08": {"llhzx2018/vf-adops"},
          "S01": {"llhzx2018/vf-tools-theme", "llhzx2018/vf-tools-ops", "llhzx2018/vf-tools-m3u8"}}
 STATES = {"QUEUED", "LEASED", "CANCEL_REQUESTED", "SUCCEEDED", "TEST_FAILED",
@@ -119,6 +119,12 @@ class DurableQueue:
             rows=db.execute("SELECT task_id,job_json,lane FROM tasks WHERE state='QUEUED' ORDER BY submitted_at,task_id").fetchall()
             for task_id, raw, lane in rows:
                 if active.get(lane,0)>=capacities[lane]: continue
+                pending = json.loads(raw)
+                # Preserve the original record and fail closed; an old queued
+                # request cannot acquire a new identity or be replayed.
+                validate(pending)
+                if pending["source"]["repo"] not in REPOS[pending["project"]]:
+                    raise InvalidTask("REPO_PROJECT_MISMATCH")
                 token=secrets.token_hex(24)
                 db.execute("UPDATE tasks SET state='LEASED',token=?,deadline=? WHERE task_id=?",
                            (token,now+lease_seconds,task_id))

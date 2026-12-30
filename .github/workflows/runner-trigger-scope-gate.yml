@@ -8,12 +8,21 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/runner-trigger-scope-gate.yml'
+      - 'scripts/check_pages_preflight.py'
+      - 'tests/test_pages_preflight.py'
+      - 'scripts/pages_readonly_target.py'
+      - 'tests/test_pages_readonly_target.py'
       - 'scripts/monitor_cross_project_public_authority.py'
       - 'tests/test_monitor_cross_project_public_authority.py'
   pull_request:
     branches: [main]
     paths:
       - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
+      - 'scripts/check_pages_preflight.py'
+      - 'tests/test_pages_preflight.py'
+      - 'scripts/pages_readonly_target.py'
+      - 'tests/test_pages_readonly_target.py'
       - 'scripts/check_runner_trigger_scope.py'
       - 'tests/test_runner_trigger_scope.py'
       - 'scripts/check_estate_anti_drift.py'
@@ -292,3 +301,4 @@ jobs:
           test "$TARGET_COUNT" = 8
           test "$MATRIX_RESULT" = success
           echo "GOV_MONITOR_LONG_TERM_8_OF_8=PASS"
+

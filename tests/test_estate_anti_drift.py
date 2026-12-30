@@ -20,7 +20,7 @@ def _registry() -> dict:
             {"repository": "llhzx2018/vf-start", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
             {"repository": "llhzx2018/vf-forge", "source_class": "VF_OWNED", "lifecycle": "HISTORICAL", "route_status": "NON_AUTHORITY"},
             {"repository": "llhzx2018/core-agent", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
-            {"repository": "llhzx2018/core-updates", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
+            {"repository": "llhzx2018/system-updates", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
             {"repository": "llhzx2018/core-free-runner-public", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
             {"repository": "llhzx2018/core-free-runner-private", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
             {"repository": "llhzx2018/gov-doc", "source_class": "VF_OWNED", "lifecycle": "ACTIVE", "route_status": "CURRENT_ROUTE"},
@@ -50,6 +50,99 @@ class EstateAntiDriftTests(unittest.TestCase):
     def test_current_repository_workflows_are_read_only(self):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(MODULE.verify_local_workflows(root), [])
+
+    def test_agent_canonical_old_and_new_names_and_private_identity(self):
+        for name in ("core-agent", "system-agent"):
+            value = _registry()
+            row = next(r for r in value["repositories"] if r["repository"] == "llhzx2018/core-agent")
+            row["repository"] = "llhzx2018/" + name
+            current = "## 7. Infrastructure Router\nAGENT = llhzx2018/" + name + "\n## 8. Other"
+            actual = MODULE.agent_repository(current, value)
+            self.assertEqual(actual, row["repository"])
+            self.assertEqual(MODULE.verify_registry(value), [])
+            repo = {"full_name": actual, "id": 1336580357, "private": True, "default_branch": "main"}
+            MODULE.verify_agent_identity(actual, repo)
+            for patch in ({"id": 1}, {"private": False}, {"full_name": "llhzx2018/other"}, {"default_branch": "develop"}):
+                with self.assertRaises(ValueError):
+                    MODULE.verify_agent_identity(actual, {**repo, **patch})
+            with self.assertRaises(ValueError):
+                MODULE.agent_repository(current.replace(name, "other"), value)
+            with self.assertRaises(ValueError):
+                MODULE.agent_repository(current.replace(name, "system-agent" if name == "core-agent" else "core-agent"), value)
+            value["repositories"].append({**row, "repository": "llhzx2018/" + ("system-agent" if name == "core-agent" else "core-agent")})
+            self.assertIn("AGENT_CANONICAL_ROUTE", MODULE.verify_registry(value))
+            with self.assertRaises(ValueError):
+                MODULE.agent_repository(current, value)
+
+    def test_private_runner_canonical_old_and_new_routes_and_identity(self):
+        for name in ("core-free-runner-private", "system-runner-private"):
+            with self.subTest(name=name):
+                registry, authority = _registry(), _authority()
+                row = next(r for r in registry["repositories"] if r["repository"] == "llhzx2018/core-free-runner-private")
+                row["repository"] = authority["private_runner"] = "llhzx2018/" + name
+                current = "## 7. Infrastructure Router\nPRIVATE = llhzx2018/" + name + "\n## 8. Other"
+                actual = MODULE.private_runner_repository(current, registry, authority)
+                self.assertEqual(actual, row["repository"])
+                self.assertEqual(MODULE.verify_registry(registry), [])
+                self.assertEqual(MODULE.verify_infra_authority(authority), [])
+                metadata = {"full_name": actual, "id": 1334919371, "private": True, "default_branch": "main"}
+                MODULE.verify_private_runner_identity(actual, metadata)
+                for patch in ({"id": 1}, {"private": False}, {"full_name": "llhzx2018/unrelated"}, {"default_branch": "dev"}):
+                    with self.assertRaises(ValueError):
+                        MODULE.verify_private_runner_identity(actual, {**metadata, **patch})
+                other = "system-runner-private" if name == "core-free-runner-private" else "core-free-runner-private"
+                with self.assertRaises(ValueError):
+                    MODULE.private_runner_repository(current.replace(name, other), registry, authority)
+                with self.assertRaises(ValueError):
+                    MODULE.private_runner_repository(current, registry, {**authority, "private_runner": "llhzx2018/" + other})
+                with self.assertRaises(ValueError):
+                    MODULE.private_runner_repository(current.replace(name, "unapproved"), registry, authority)
+                registry["repositories"].append({**row, "repository": "llhzx2018/" + other})
+                self.assertIn("PRIVATE_RUNNER_CANONICAL_ROUTE", MODULE.verify_registry(registry))
+                with self.assertRaises(ValueError):
+                    MODULE.private_runner_repository(current, registry, authority)
+
+    def test_public_runner_same_id_and_consistent_current_route(self):
+        for name in ("core-free-runner-public", "system-runner-public"):
+            registry, authority = _registry(), _authority()
+            row = next(r for r in registry["repositories"] if r["repository"] == "llhzx2018/core-free-runner-public")
+            row["repository"] = authority["public_runner"] = "llhzx2018/" + name
+            current = "## 7. Infrastructure Router\nPUBLIC = llhzx2018/" + name + "\n## 8. Other"
+            actual = MODULE.public_runner_repository(current, registry, authority)
+            self.assertEqual(actual, row["repository"])
+            self.assertEqual(MODULE.verify_registry(registry), [])
+            self.assertEqual(MODULE.verify_infra_authority(authority), [])
+            meta = {"id":1334918847,"full_name":actual,"private":False,"default_branch":"main"}
+            MODULE.verify_public_runner_identity(actual, meta)
+            for patch in ({"id":1},{"private":True},{"full_name":"llhzx2018/other"},{"default_branch":"dev"}):
+                with self.assertRaises(ValueError):
+                    MODULE.verify_public_runner_identity(actual,{**meta,**patch})
+            other = "system-runner-public" if name == "core-free-runner-public" else "core-free-runner-public"
+            with self.assertRaises(ValueError):
+                MODULE.public_runner_repository(current.replace(name,other),registry,authority)
+            with self.assertRaises(ValueError):
+                MODULE.public_runner_repository(current,registry,{**authority,"public_runner":"llhzx2018/"+other})
+            registry["repositories"].append({**row,"repository":"llhzx2018/"+other})
+            self.assertIn("PUBLIC_RUNNER_CANONICAL_ROUTE", MODULE.verify_registry(registry))
+            with self.assertRaises(ValueError):
+                MODULE.public_runner_repository(current,registry,authority)
+
+    def test_update_current_route_and_immutable_repository_id(self):
+        registry = _registry()
+        current = "## 7. Infrastructure Router\nUPDATE = llhzx2018/system-updates\n## 8. Other"
+        meta = {"full_name": "llhzx2018/system-updates", "id": 1334867234,
+                "private": True, "default_branch": "main"}
+        MODULE.verify_update_identity(current, registry, meta)
+        for patch in ({"id": 1}, {"full_name": "llhzx2018/core-updates"},
+                      {"private": False}, {"default_branch": "develop"}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                MODULE.verify_update_identity(current, registry, {**meta, **patch})
+        with self.assertRaises(ValueError):
+            MODULE.verify_update_identity(current.replace("system-updates", "core-updates"), registry, meta)
+        row = next(r for r in registry["repositories"] if r["repository"] == "llhzx2018/system-updates")
+        registry["repositories"].append({**row, "repository": "llhzx2018/core-updates"})
+        with self.assertRaises(ValueError):
+            MODULE.verify_update_identity(current, registry, meta)
 
     def test_current_authority_invariants_pass(self):
         self.assertEqual(MODULE.verify_registry(_registry()), [])

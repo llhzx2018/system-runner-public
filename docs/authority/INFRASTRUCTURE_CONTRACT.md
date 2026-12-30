@@ -1,12 +1,12 @@
-# core-free-runner-public · Current Infrastructure Contract
+# system-runner-public · Current Infrastructure Contract
 
 > 状态：`CURRENT / PUBLIC-SAFE RUNNER INFRASTRUCTURE`  
-> Repository：`llhzx2018/core-free-runner-public`  
+> Repository：`llhzx2018/system-runner-public`  
 > Rebaseline：2026-08-19
 
 ## 1. Role
 
-`core-free-runner-public` 是 VF 固定的**公开 GitHub Hosted Runner 执行壳 + Public-safe Evidence 空间**。
+`system-runner-public` 是 VF 固定的**公开 GitHub Hosted Runner 执行壳 + Public-safe Evidence 空间**。
 
 它用于：
 
@@ -69,7 +69,7 @@ Secret / Token 仅通过 GitHub Actions Secrets / Runtime 注入。Secret 名可
 ## 6. Role Separation
 
 ```text
-core-free-runner-public  = public-safe execution + evidence
+system-runner-public  = public-safe execution + evidence
 core-free-runner-private = private test input / private evidence when truly required
 ```
 

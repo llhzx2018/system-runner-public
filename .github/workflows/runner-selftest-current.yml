@@ -16,9 +16,15 @@ on:
       - 'scripts/shared_test_cache.py'
       - 'tests/test_shared_test_cache.py'
       - 'scripts/shared_test_execution.py'
+      - 'scripts/shared_test_lock.py'
+      - 'scripts/s01_native_static.py'
+      - '.github/actions/s01-static/**'
+      - 'tests/test_s01_native_static.py'
       - 'tests/test_shared_test_execution.py'
       - 'scripts/shared_test_result.py'
       - 'tests/test_shared_test_result.py'
+      - 'scripts/shared_private_evidence.py'
+      - 'tests/test_shared_private_hold.py'
       - 'scripts/shared_test_router.py'
       - 'tests/test_shared_test_router.py'
       - 'scripts/shared_test_queue.py'
@@ -26,6 +32,8 @@ on:
       - 'scripts/shared_test_actions_bridge.py'
       - 'tests/test_shared_test_actions_bridge.py'
       - 'scripts/shared_test_comment_request.py'
+      - 'scripts/p04_control_review.py'
+      - 'scripts/native_control_review.py'
       - 'tests/test_shared_test_comment_request.py'
       - 'tests/test_shared_test_scheduler_integration.py'
       - '.github/workflows/shared-test-on-demand.yml'
@@ -34,6 +42,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: public-runner-current-selftest
@@ -65,8 +74,10 @@ jobs:
         shell: bash
         env:
           VF_PUSH_SHA: ${{ github.sha }}
+          VF_NATIVE_PROVENANCE_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
+          test -n "$VF_NATIVE_PROVENANCE_TOKEN"
           python3 scripts/check_main_push_provenance.py \
             --repository "$GITHUB_REPOSITORY" \
             --sha "$VF_PUSH_SHA"
@@ -91,6 +102,9 @@ jobs:
         shell: bash
         run: python3 -m unittest discover -s tests -p test_shared_test_execution.py -v
 
+      - name: Verify native static admission and adoption
+        run: python3 -m unittest discover -s tests -p test_s01_native_static.py -v
+
       - name: Verify shared multi-project admission policy
         shell: bash
         run: python3 -m unittest discover -s tests -p test_shared_test_router.py -v
@@ -111,6 +125,10 @@ jobs:
         shell: bash
         run: python3 -m unittest discover -s tests -p test_shared_test_scheduler_integration.py -v
 
+      - name: Verify shared bounded private evidence transport with synthetic local Git fixtures
+        shell: bash
+        run: python3 -B -m unittest discover -s tests -p test_shared_private_hold.py -v
+
       - name: Build public-safe receipt
         shell: bash
         run: |
@@ -123,9 +141,10 @@ jobs:
           MAIN_PUSH_PROVENANCE_TESTS=PASS
           EPHEMERAL_LANE_HELPER=PASS
           EPHEMERAL_WORKTREE_HELPER=PASS
-          RUNNER_REPOSITORY=llhzx2018/core-free-runner-public
+          RUNNER_REPOSITORY=$GITHUB_REPOSITORY
           PRIVATE_SOURCE_USED=NO
           SECRET_USED=NO
+          NATIVE_REPOSITORY_READ_TOKEN_USED=${MAIN_PUSH_PROVENANCE:+YES}
           PRIVATE_SOURCE_PERSISTED=NO
           MAIN_WRITE=NO
           USER_MANUAL_EXECUTION_REQUIRED=NO

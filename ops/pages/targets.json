@@ -1,0 +1,35 @@
+{
+  "schema": "vf.pages.targets/1",
+  "sites": [
+    {
+      "repository": "llhzx2018/site-web",
+      "repository_id": 1482052934,
+      "gov_policy": "projects/current/P10_VF_App/02_CURRENT.md",
+      "native_workflow": "sync.yml",
+      "hold_prefix": "WEB01",
+      "verifier": "tests/multisite.browser.mjs",
+      "target": "W01_APP",
+      "site_id": "app",
+      "pages_project": "vf-app",
+      "custom_domain": "app.lanlihong.com",
+      "source_dir": "sites/app/source",
+      "sync_policy": "manual-reviewed-catalog",
+      "profile": "catalog"
+    },
+    {
+      "repository": "llhzx2018/site-web",
+      "repository_id": 1482052934,
+      "gov_policy": "projects/current/P10_VF_App/02_CURRENT.md",
+      "native_workflow": "sync.yml",
+      "hold_prefix": "WEB01",
+      "verifier": "tests/multisite.browser.mjs",
+      "target": "W01_DEV",
+      "site_id": "dev",
+      "pages_project": "vf-dev",
+      "custom_domain": "dev.lanlihong.com",
+      "source_dir": "sites/dev/portal",
+      "sync_policy": "release-only",
+      "profile": "compiled"
+    }
+  ]
+}

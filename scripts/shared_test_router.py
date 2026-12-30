@@ -11,7 +11,12 @@ from collections import defaultdict
 from pathlib import Path
 
 SCHEMA = "vf-shared-test-job/v1"
-PROJECTS = {"P01", "P02", "P07", "P08", "S01"}
+NATIVE_REPOS = {
+    "SYS02": "system-updates",
+    "DEV03": "dev-wordpress", "WEB01": "site-web",
+    "APP101": "app-wp-theme", "APP102": "app-wp-ops", "APP103": "app-wp-m3u8",
+}
+PROJECTS = {"P11", "P12", "P07", "P08", "S01", "GOV01", "DEV02", "P04", "DEV01"} | set(NATIVE_REPOS)
 KINDS = {"lint", "unit", "build", "integration", "install_restore"}
 PRIVACY = {"PUBLIC_SAFE", "PRIVATE_SOURCE", "PRIVATE_EVIDENCE"}
 PROFILES = {"light", "normal", "heavy"}
@@ -57,6 +62,49 @@ def validate(job: object) -> dict:
         raise InvalidTask("EPHEMERAL_PRIVACY_MISMATCH")
     if job["kind"] == "install_restore" and job["profile"] != "heavy":
         raise InvalidTask("HEAVY_PROFILE_REQUIRED")
+    if job["project"] == "GOV01" or job["test_id"] == "gov-source-review":
+        if (job["project"] != "GOV01" or source["repo"] != "llhzx2018/gov-doc"
+                or source["tree_sha"] is None or job["test_id"] != "gov-source-review"
+                or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "light"
+                or job["kind"] not in {"lint", "unit"}):
+            raise InvalidTask("GOV_SOURCE_REVIEW_SCOPE")
+    if job["project"] == "DEV02" or job["test_id"] in {"dev02-asset-review", "dev02-architecture-review"}:
+        if (job["project"] != "DEV02" or source["repo"] != "llhzx2018/dev-web"
+                or source["tree_sha"] is None or job["test_id"] not in {"dev02-asset-review", "dev02-architecture-review"}
+                or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "light"
+                or job["kind"] != ("lint" if job["test_id"] == "dev02-architecture-review" else "unit")):
+            raise InvalidTask("DEV02_ASSET_REVIEW_SCOPE")
+    if job["test_id"] == "p04-control-review":
+        if (job["project"] != "P04" or source["repo"] != "llhzx2018/app-cloud" or source["tree_sha"] is None
+                or job["kind"] != "lint" or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"
+                or job["allow_public_ephemeral"] is not False or job["timeout_seconds"] > 600):
+            raise InvalidTask("P04_CONTROL_REVIEW_SCOPE")
+    elif job["project"] == "P04" or job["test_id"] == "p04-source-structure":
+        if (job["project"] != "P04" or source["repo"] != "llhzx2018/app-cloud" or source["tree_sha"] is None
+                or job["test_id"] != "p04-source-structure" or job["kind"] != "lint"
+                or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"
+                or job["allow_public_ephemeral"] is not False):
+            raise InvalidTask("P04_SOURCE_STRUCTURE_SCOPE")
+    if job["test_id"] == "p08-stack-contract" or (job["project"] == "P08" and source["repo"] == "llhzx2018/app-adops"):
+        if (job["project"] != "P08" or source["repo"] != "llhzx2018/app-adops"
+                or source["tree_sha"] is None or job["test_id"] != "p08-stack-contract"
+                or job["kind"] != "unit" or job["profile"] != "light"
+                or job["privacy"] != "PUBLIC_SAFE" or job["allow_public_ephemeral"] is not False
+                or job["timeout_seconds"] > 600):
+            raise InvalidTask("P08_STACK_CONTRACT_SCOPE")
+    if job["project"] == "DEV01" or job["test_id"] == "dev01-page-review":
+        if (job["project"] != "DEV01" or source["repo"] != "llhzx2018/dev-ui"
+                or source["tree_sha"] is None or job["test_id"] != "dev01-page-review"
+                or job["privacy"] != "PUBLIC_SAFE" or job["profile"] != "normal"
+                or job["kind"] != "build" or job["timeout_seconds"] > 1100):
+            raise InvalidTask("DEV01_PAGE_REVIEW_SCOPE")
+    if job["project"] in NATIVE_REPOS or job["test_id"] == "native-control-review":
+        if (job["project"] not in NATIVE_REPOS or source["repo"] != "llhzx2018/"+NATIVE_REPOS[job["project"]]
+                or source["tree_sha"] is None
+                or job["test_id"] != "native-control-review" or job["kind"] != "lint"
+                or job["profile"] != "light" or job["privacy"] != "PUBLIC_SAFE"
+                or job["allow_public_ephemeral"] or job["timeout_seconds"] > 600):
+            raise InvalidTask("NATIVE_CONTROL_SCOPE")
     return job
 
 

@@ -10,12 +10,12 @@ on:
         description: Approved project identity
         required: true
         type: choice
-        options: ['P01', 'P02', 'P07', 'P08', 'S01']
+        options: ['P11', 'P12', 'P07', 'P08', 'S01', 'GOV01']
       repo:
         description: Exact canonical private repository
         required: true
         type: choice
-        options: ['vf-startnew', 'vf-doc', 'vf-server-ops', 'vf-adops', 'vf-tools-theme', 'vf-tools-ops', 'vf-tools-m3u8']
+        options: ['vf-startnew', 'vf-doc', 'vf-server-ops', 'app-server-ops', 'vf-adops', 'vf-tools-theme', 'vf-tools-ops', 'vf-tools-m3u8', 'gov-doc']
       source_sha:
         description: Full 40-hex canonical source SHA
         required: true
@@ -28,7 +28,7 @@ on:
         description: One allowlisted public-safe check
         required: true
         type: choice
-        options: ['git-integrity', 'python-syntax']
+        options: ['git-integrity', 'python-syntax', 'gov-source-review']
       task_id:
         description: Correlation identity (must be unique upstream)
         required: true
@@ -77,6 +77,7 @@ jobs:
           VF_SHA: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.source_sha || inputs.source_sha }}
           VF_TREE: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.tree_sha || inputs.tree_sha }}
           VF_TASK: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.task_id || inputs.task_id }}
+          VF_TEST: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.test_id || inputs.test_id }}
         run: |
           set -Eeuo pipefail
           set +x
@@ -85,10 +86,139 @@ jobs:
           if [[ -n "$VF_TREE" ]]; then [[ "$VF_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo 'BLOCKED_TREE_SHA'; exit 2; }; fi
           [[ "$VF_TASK" =~ ^[a-z0-9][a-z0-9_-]{7,63}$ ]] || { echo 'BLOCKED_TASK_ID'; exit 2; }
           case "$VF_PROJECT:$VF_REPO" in
-            P01:vf-startnew|P02:vf-doc|P07:vf-server-ops|P08:vf-adops|S01:vf-tools-theme|S01:vf-tools-ops|S01:vf-tools-m3u8) ;;
+            P11:vf-startnew|P12:vf-doc|P07:vf-server-ops|P07:app-server-ops|P08:vf-adops|P08:app-adops|S01:vf-tools-theme|S01:vf-tools-ops|S01:vf-tools-m3u8|GOV01:gov-doc|DEV02:dev-web|P04:app-cloud|DEV01:dev-ui|DEV03:dev-wordpress|WEB01:site-web|APP102:app-wp-ops|APP101:app-wp-theme|APP103:app-wp-m3u8|SYS02:system-updates) ;;
             *) echo 'BLOCKED_PROJECT_REPO_MISMATCH'; exit 2 ;;
           esac
+          if [[ "$VF_PROJECT" == GOV01 || "$VF_TEST" == gov-source-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == GOV01:gov-doc:gov-source-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo 'BLOCKED_GOV_SOURCE_SCOPE'; exit 2; }
+          fi
+          if [[ "$VF_PROJECT" == DEV02 || "$VF_TEST" == dev02-asset-review || "$VF_TEST" == dev02-architecture-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO" == DEV02:dev-web && ( "$VF_TEST" == dev02-asset-review || "$VF_TEST" == dev02-architecture-review ) && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV02_ASSET_SCOPE'; exit 2; }
+          fi
+          if [[ "$VF_TEST" == p04-control-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == P04:app-cloud:p04-control-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_P04_CONTROL_SCOPE'; exit 2; }
+          elif [[ "$VF_PROJECT" == P04 || "$VF_TEST" == p04-source-structure ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == P04:app-cloud:p04-source-structure && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_P04_SOURCE_SCOPE'; exit 2; }
+          fi
+          if [[ "$VF_PROJECT:$VF_REPO" == P08:app-adops || "$VF_TEST" == p08-stack-contract ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == P08:app-adops:p08-stack-contract && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_P08_CONTROL_SCOPE'; exit 2; }
+          fi
+          if [[ "$VF_PROJECT" == DEV01 || "$VF_TEST" == dev01-page-review ]]; then
+            [[ "$VF_PROJECT:$VF_REPO:$VF_TEST" == DEV01:dev-ui:dev01-page-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_DEV01_PAGE_SCOPE'; exit 2; }
+          fi
+          if [[ "$VF_PROJECT" == DEV03 || "$VF_PROJECT" == WEB01 || "$VF_PROJECT" == APP102 || "$VF_PROJECT" == APP101 || "$VF_PROJECT" == APP103 || "$VF_PROJECT" == SYS02 || "$VF_TEST" == native-control-review ]]; then
+            [[ ( "$VF_PROJECT:$VF_REPO" == DEV03:dev-wordpress || "$VF_PROJECT:$VF_REPO" == WEB01:site-web || "$VF_PROJECT:$VF_REPO" == APP102:app-wp-ops || "$VF_PROJECT:$VF_REPO" == APP101:app-wp-theme || "$VF_PROJECT:$VF_REPO" == APP103:app-wp-m3u8 || "$VF_PROJECT:$VF_REPO" == SYS02:system-updates ) && "$VF_TEST" == native-control-review && "$VF_TREE" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == issue_comment ]] || { echo 'BLOCKED_NATIVE_CONTROL_SCOPE'; exit 2; }
+          fi
           echo 'APPROVED_SOURCE_INPUT=PASS'
+
+      - name: Verify same-ID P07 private repository before checkout
+        if: ${{ (github.event_name == 'issue_comment' && steps.intake.outputs.project || inputs.project) == 'P07' }}
+        env:
+          VF_REPO: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.repo || inputs.repo }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: python3 scripts/shared_test_comment_request.py --verify-p07-repository
+
+      - name: Verify exact GOV Owner PR and live main before checkout
+        if: ${{ (github.event_name == 'issue_comment' && steps.intake.outputs.project || inputs.project) == 'GOV01' }}
+        env:
+          VF_SHA: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.source_sha || inputs.source_sha }}
+          VF_TREE: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.tree_sha || inputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-gov-pr
+
+      - name: Verify exact DEV02 Owner PR and live main before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'DEV02' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_TEST: ${{ steps.intake.outputs.test_id }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-dev02-pr
+
+      - name: Verify exact APP03 control PR before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-control-review' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-p04-control
+
+      - name: Verify exact native control PR before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.test_id == 'native-control-review' }}
+        env:
+          VF_REPO: ${{ steps.intake.outputs.repo }}
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-native-control
+
+      - name: Install existing YAML parser for control review
+        if: ${{ github.event_name == 'issue_comment' && (steps.intake.outputs.test_id == 'p04-control-review' || steps.intake.outputs.test_id == 'native-control-review') }}
+        shell: bash
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+
+      - name: Verify exact APP03 frozen source and GOV authority before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'P04' && steps.intake.outputs.test_id == 'p04-source-structure' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-p04-structure
+
+      - name: Verify exact APP06 control PR before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.test_id == 'p08-stack-contract' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-p08-control
+
+      - name: Verify exact DEV01 Owner PR and GOV authority before checkout
+        if: ${{ github.event_name == 'issue_comment' && steps.intake.outputs.project == 'DEV01' && steps.intake.outputs.test_id == 'dev01-page-review' }}
+        env:
+          VF_SHA: ${{ steps.intake.outputs.source_sha }}
+          VF_TREE: ${{ steps.intake.outputs.tree_sha }}
+          VF_PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          python3 -B scripts/shared_test_comment_request.py --verify-dev01-pr
+
+      - name: Exact current GOV authority checkout for DEV02 and APP03 architecture only
+        if: ${{ github.event_name == 'issue_comment' && ((steps.intake.outputs.project == 'DEV02' && steps.intake.outputs.test_id == 'dev02-architecture-review') || (steps.intake.outputs.project == 'P04' && (steps.intake.outputs.test_id == 'p04-source-structure' || steps.intake.outputs.test_id == 'p04-control-review')) || (steps.intake.outputs.project == 'DEV01' && steps.intake.outputs.test_id == 'dev01-page-review') || steps.intake.outputs.test_id == 'native-control-review') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: llhzx2018/gov-doc
+          ref: main
+          path: transient-gov-source
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
 
       - name: Exact private source transient checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,7 +228,7 @@ jobs:
           path: transient-private-source
           token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: ${{ ((github.event_name == 'issue_comment' && steps.intake.outputs.project || inputs.project) == 'GOV01' || steps.intake.outputs.project == 'DEV02' || steps.intake.outputs.project == 'P04' || steps.intake.outputs.project == 'P08' || steps.intake.outputs.project == 'DEV01' || steps.intake.outputs.test_id == 'native-control-review') && '0' || '1' }}
 
       - name: Verify exact SHA and run public-safe check
         shell: bash
@@ -116,6 +246,14 @@ jobs:
           case "$VF_TEST" in
             git-integrity) git fsck --no-reflogs > /dev/null 2>&1 || { echo 'UNRESOLVED_TEST_FAILURE'; exit 1; } ;;
             python-syntax) python3 -m compileall -q . > /dev/null 2>&1 || { echo 'UNRESOLVED_TEST_FAILURE'; exit 1; } ;;
+            gov-source-review) python3 -B ../scripts/shared_test_comment_request.py --run-gov-review ;;
+            dev01-page-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev01-review ;;
+            dev02-asset-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-review ;;
+            dev02-architecture-review) python3 -B ../scripts/shared_test_comment_request.py --run-dev02-architecture-review ;;
+            p04-source-structure) python3 -B ../scripts/shared_test_comment_request.py --run-p04-structure ;;
+            p04-control-review) python3 -B ../scripts/shared_test_comment_request.py --run-p04-control ;;
+            native-control-review) python3 -B ../scripts/shared_test_comment_request.py --run-native-control ;;
+            p08-stack-contract) python3 -B ../scripts/shared_test_comment_request.py --run-p08-stack-contract ;;
             *) echo 'BLOCKED_TEST_ID'; exit 2 ;;
           esac
           echo 'SHARED_PUBLIC_SAFE_TEST=PASS'
@@ -127,6 +265,7 @@ jobs:
         shell: bash
         run: |
           set +x
-          rm -rf -- transient-private-source
-          test ! -e transient-private-source
+          rm -rf -- transient-private-source transient-gov-source
+          rm -f -- "$RUNNER_TEMP/vf-gov-source-review.json" "$RUNNER_TEMP/vf-dev02-asset-review.json" "$RUNNER_TEMP/vf-p04-source-structure.json" "$RUNNER_TEMP/vf-p04-control-review.json" "$RUNNER_TEMP/vf-dev01-page-review.json" "$RUNNER_TEMP/vf-p08-stack-contract.json" "$RUNNER_TEMP/vf-native-control-review.json"
+          test ! -e transient-private-source && test ! -e transient-gov-source && test ! -e "$RUNNER_TEMP/vf-gov-source-review.json" && test ! -e "$RUNNER_TEMP/vf-dev02-asset-review.json" && test ! -e "$RUNNER_TEMP/vf-p04-source-structure.json" && test ! -e "$RUNNER_TEMP/vf-p04-control-review.json" && test ! -e "$RUNNER_TEMP/vf-dev01-page-review.json" && test ! -e "$RUNNER_TEMP/vf-p08-stack-contract.json" && test ! -e "$RUNNER_TEMP/vf-native-control-review.json"
           echo 'TRANSIENT_PRIVATE_CHECKOUT_CLEANUP=PASS'
