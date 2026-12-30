@@ -5081,6 +5081,63 @@ class PrivateJointReleaseTests(unittest.TestCase):
                 with self.subTest(project=project,mutation=mutation),self.assertRaises(ValueError):
                     self.invoke(f)
 
+    def test_issue_chronology_uses_publication_not_source_commit_time(self):
+        from scripts import private_joint_release as j
+        def verify(f, now="2026-01-01T00:30:00Z"):
+            with patch.object(p,"get",side_effect=lambda api,repo,path,**kw:
+                              copy.deepcopy(f["rows"][repo,path])):
+                return j.verify_publisher(
+                    None,f["q"],f["release"],j.parse_receipt(f["release"]["body"]),
+                    f["rows"][p.REPO,"/issues/comments/21"],
+                    j.stamp(f["go"]["created_at"]),j.stamp(f["approval"]["expires_at"]),
+                    j.stamp(now))
+
+        # The exact qualified commit predates the Owner decision; assets and
+        # publication are still within the trusted issuance job.
+        f=self.fixture("APP102")
+        f["release"]["created_at"]="2025-12-31T23:00:00Z"
+        self.assertEqual(verify(f),j.stamp("2026-01-01T00:14:00Z"))
+        self.assertIs(self.invoke(f),True)
+
+        for case in ("before_issue","after_issue","post_publication_edit",
+                     "future_commit","invalid_commit_time","asset_before_issue",
+                     "asset_after_publish","expired","no_readback","replaced_asset"):
+            with self.subTest(case=case):
+                f=self.fixture("APP102")
+                rel=f["release"]
+                rel["created_at"]="2025-12-31T23:00:00Z"
+                now="2026-01-01T00:30:00Z"
+                reason="PRIVATE_JOINT_CHRONOLOGY"
+                if case=="before_issue":
+                    rel["published_at"]=rel["updated_at"]="2026-01-01T00:05:00Z"
+                elif case=="after_issue":
+                    rel["published_at"]=rel["updated_at"]="2026-01-01T00:12:00Z"
+                elif case=="post_publication_edit":
+                    rel["updated_at"]="2026-01-01T00:15:00Z"
+                elif case=="future_commit":
+                    rel["created_at"]="2026-01-01T00:11:00Z"
+                elif case=="invalid_commit_time":
+                    rel["created_at"]=None
+                    reason="PRIVATE_JOINT_TIME"
+                elif case=="asset_before_issue":
+                    rel["assets"][0]["created_at"]="2026-01-01T00:05:00Z"
+                    reason="PRIVATE_JOINT_ASSET_TIME"
+                elif case=="asset_after_publish":
+                    rel["assets"][0]["updated_at"]="2026-01-01T00:12:00Z"
+                    reason="PRIVATE_JOINT_ASSET_TIME"
+                elif case=="expired":
+                    now=f["approval"]["expires_at"]
+                elif case=="no_readback":
+                    f["pubjob"]["steps"][5]["conclusion"]="skipped"
+                    reason="PRIVATE_JOINT_STEP"
+                elif case=="replaced_asset":
+                    rel["assets"][0]["id"]=999
+                    reason=None
+                if reason is None:
+                    with self.assertRaises(ValueError):verify(f,now)
+                else:
+                    with self.assertRaisesRegex(ValueError,reason):verify(f,now)
+
     def test_private_dispatch_is_status_only_and_writer_ineligible(self):
         import contextlib
         import yaml
@@ -5274,6 +5331,17 @@ class SoftwareJointScopeTests(unittest.TestCase):
         for project in ROUTES:
             with self.subTest(project=project):
                 self.assertEqual(self.invoke(self.fixture(project)), "SCOPE_ONLY")
+
+    def test_scope_accepts_earlier_source_commit_without_granting_activation(self):
+        from scripts.issued_channel_evidence import ROUTES
+        for project in ROUTES:
+            with self.subTest(project=project):
+                f=self.fixture(project)
+                f["release"]["created_at"]="2025-12-31T23:00:00Z"
+                self.assertEqual(self.invoke(f),"SCOPE_ONLY")
+        f=self.fixture("APP07",exact_main=True)
+        f["release"]["created_at"]="2025-12-31T23:00:00Z"
+        self.check_private_scope(f)
 
     def test_scope_rejects_wrong_or_missing_evidence(self):
         for case in ("changed_plan","late_go","revoked","cross_repo","wrong_job","extra_file",
