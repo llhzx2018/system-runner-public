@@ -318,6 +318,7 @@ APP101_PROFILES = {
     427: {APP101_FLOW: "modified"},
     428: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     429: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    457: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -673,6 +674,74 @@ def app101_search_handoff_surface(old, new):
     need(old.replace(old_a.encode(), new_a.encode(), 1).replace(old_r.encode(), new_r.encode(), 1) == new, code)
 
 
+
+# #385 request-rejection diagnostic control only; no runtime or approval grant.
+APP101_EMBED_RECEIPT_IDENTITY = (
+    "980ffc2f3382ee6eb6e20dd10a38d9749e89a61b",
+    "92b23beb2e2cc708fc5e95314a63a70f98859d2a",
+    "d8bf5078ddc0608861d9cf6fd948937169b0af62",
+)
+APP101_EMBED_RECEIPT_BLOBS = {
+    APP101_FLOW: "e374b3b9ba395c238461640fea8a2be4c72e5b1e",
+    APP101_MOBILE: "18c87ad3023e7aea8942d3ef3128bc39efd176c0",
+}
+APP101_EMBED_RECEIPT_PRIOR = {
+    APP101_FLOW: "0612baeacc9af5b9fdd99adefc63a2ef554947ad",
+    APP101_MOBILE: "ff332ce816d4df9ea3fd91b207da5c761db703d1",
+}
+
+
+def app101_embed_receipt_identity(meta, blobs):
+    need(meta.get("pr")==457 and
+         (meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_EMBED_RECEIPT_IDENTITY
+         and set(meta.get("paths",()))==set(APP101_EMBED_RECEIPT_BLOBS)
+         and blobs==APP101_EMBED_RECEIPT_BLOBS,"CONTROL_EMBED_RECEIPT_IDENTITY")
+
+
+def app101_embed_receipt_surface(old_flow, new_flow, old_helper, new_helper):
+    # Byte identities bind the exact reviewed additions. Reverse only the
+    # known line spans; all guards and every other job must remain identical.
+    need({APP101_FLOW:blob_id(old_flow),APP101_MOBILE:blob_id(old_helper)}==APP101_EMBED_RECEIPT_PRIOR
+         and {APP101_FLOW:blob_id(new_flow),APP101_MOBILE:blob_id(new_helper)}==APP101_EMBED_RECEIPT_BLOBS,
+         "CONTROL_FROZEN_BLOB")
+    prior=APP101_EMBED_RECEIPT_PRIOR[APP101_MOBILE].encode()
+    current=APP101_EMBED_RECEIPT_BLOBS[APP101_MOBILE].encode()
+    lines=new_flow.splitlines(keepends=True)
+    need(len(lines)==len(old_flow.splitlines(keepends=True))+3 and
+         old_flow.count(prior)==1 and new_flow.count(current)==1,"CONTROL_EMBED_RECEIPT_SCOPE")
+    del lines[871:874]
+    need(b"".join(lines).replace(current,prior)==old_flow,"CONTROL_EMBED_RECEIPT_SCOPE")
+    lines=new_helper.splitlines(keepends=True)
+    need(len(lines)==len(old_helper.splitlines(keepends=True))+29 and
+         lines[380].count(b"; rejected=[]")==1,"CONTROL_EMBED_RECEIPT_SCOPE")
+    del lines[459:486]
+    del lines[453:454]
+    del lines[393:394]
+    lines[380]=lines[380].replace(b"; rejected=[]",b"")
+    need(b"".join(lines)==old_helper,"CONTROL_EMBED_RECEIPT_SCOPE")
+
+
+def app101_embed_receipt_review(root, gov, env, meta, git_bytes):
+    import yaml
+    app101_embed_receipt_identity(meta,meta["reviewed_blobs"])
+    base=meta["base"]
+    old_flow,old_helper=(git_bytes(root,"show",base+":"+p) for p in (APP101_FLOW,APP101_MOBILE))
+    new_flow,new_helper=((root/p).read_bytes() for p in (APP101_FLOW,APP101_MOBILE))
+    for p in APP101_EMBED_RECEIPT_BLOBS:
+        need(git_bytes(root,"ls-tree",meta["head"],"--",p).startswith(b"100644 blob "),
+             "CONTROL_REGULAR_BLOB")
+    app101_embed_receipt_surface(old_flow,new_flow,old_helper,new_helper)
+    before,after=yaml.safe_load(old_flow),yaml.safe_load(new_flow)
+    need(set(before["jobs"])==set(after["jobs"]),"CONTROL_JOB_SCOPE")
+    old_trees=syntax_blocks(before["jobs"]["native"],root,env)
+    new_trees=syntax_blocks(after["jobs"]["native"],root,env)
+    need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
+    compile(new_helper,"<embed-receipt-control>","exec")
+    # Parse only, never import candidate code or perform native requests.
+    print("APP101_EMBED_RECEIPT_CONTROL_SURFACE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_profile(pr):
     """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
     need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
@@ -714,7 +783,10 @@ def app101_review_marker(meta, blobs, project="APP101"):
 
 
 def app101_reviewed_blobs(api, meta):
-    return reviewed_files(api, meta, APP101_REPO, app101_profile(meta["pr"]), "APP101")
+    blobs=reviewed_files(api, meta, APP101_REPO, app101_profile(meta["pr"]), "APP101")
+    if meta["pr"]==457:
+        app101_embed_receipt_identity(meta,blobs)
+    return blobs
 
 
 def reviewed_files(api, meta, repo, expected, project):
@@ -849,6 +921,8 @@ def app101_surface(old, new, pr):
 
 
 def app101_review(root, gov, env, meta, git_bytes):
+    if meta["pr"]==457:
+        return app101_embed_receipt_review(root,gov,env,meta,git_bytes)
     blobs = meta.get("reviewed_blobs")
     expected = app101_profile(meta["pr"])
     successor = meta["pr"] not in APP101_PROFILES
