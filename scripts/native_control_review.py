@@ -319,6 +319,7 @@ APP101_PROFILES = {
     428: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     429: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     457: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    458: {APP101_FLOW: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -742,6 +743,57 @@ def app101_embed_receipt_review(root, gov, env, meta, git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+
+# Exact successor admission review only. Does not replace the historic mobile
+# profile or admit any further product source or execution.
+APP101_RECONCILED_IDENTITY = (
+    "e522c60aa1d759412cceaa3d3cd8e4899e9ec539",
+    "532d589f0224f72b6e35bfedfe8ee97779bceb3b",
+    "0f2a498311c342fd838487903d062a09849c00f8",
+)
+APP101_RECONCILED_BLOBS = {APP101_FLOW: "d0dbb0651b5b60587a8750ac2eebda7116a510cf"}
+APP101_RECONCILED_PRIOR = "e374b3b9ba395c238461640fea8a2be4c72e5b1e"
+APP101_RECONCILED_SPANS = ((157,157,157,159), (600,601,602,604),
+                          (633,633,636,661), (655,656,683,685), (1094,1095,1123,1124))
+
+
+def app101_reconciled_identity(meta, blobs):
+    need(meta.get("pr")==458 and
+         (meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_RECONCILED_IDENTITY and
+         set(meta.get("paths",()))=={APP101_FLOW} and blobs==APP101_RECONCILED_BLOBS,
+         "CONTROL_RECONCILED_IDENTITY")
+
+
+def app101_reconciled_surface(old, new):
+    # Exact private blob identities plus byte-for-byte reconstruction. Only
+    # public metadata and synthetic fixtures are stored in the public repo.
+    need(blob_id(old)==APP101_RECONCILED_PRIOR and
+         blob_id(new)==APP101_RECONCILED_BLOBS[APP101_FLOW],"CONTROL_FROZEN_BLOB")
+    prior=old.splitlines(keepends=True)
+    current=new.splitlines(keepends=True)
+    need(len(current)==len(prior)+29,"CONTROL_RECONCILED_SCOPE")
+    for lo,hi,start,end in reversed(APP101_RECONCILED_SPANS):
+        current[start:end]=prior[lo:hi]
+    need(b"".join(current)==old,"CONTROL_RECONCILED_SCOPE")
+
+
+def app101_reconciled_review(root, gov, env, meta, git_bytes):
+    import yaml
+    app101_reconciled_identity(meta,meta["reviewed_blobs"])
+    old=git_bytes(root,"show",meta["base"]+":"+APP101_FLOW)
+    new=(root/APP101_FLOW).read_bytes()
+    need(git_bytes(root,"ls-tree",meta["head"],"--",APP101_FLOW).startswith(b"100644 blob "),
+         "CONTROL_REGULAR_BLOB")
+    app101_reconciled_surface(old,new)
+    before,after=yaml.safe_load(old),yaml.safe_load(new)
+    need(set(before["jobs"])==set(after["jobs"]),"CONTROL_JOB_SCOPE")
+    old_trees=syntax_blocks(before["jobs"]["native"],root,env)
+    new_trees=syntax_blocks(after["jobs"]["native"],root,env)
+    need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
+    print("APP101_RECONCILED_CONTROL_SURFACE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_profile(pr):
     """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
     need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
@@ -786,6 +838,8 @@ def app101_reviewed_blobs(api, meta):
     blobs=reviewed_files(api, meta, APP101_REPO, app101_profile(meta["pr"]), "APP101")
     if meta["pr"]==457:
         app101_embed_receipt_identity(meta,blobs)
+    if meta["pr"]==458:
+        app101_reconciled_identity(meta,blobs)
     return blobs
 
 
@@ -923,6 +977,8 @@ def app101_surface(old, new, pr):
 def app101_review(root, gov, env, meta, git_bytes):
     if meta["pr"]==457:
         return app101_embed_receipt_review(root,gov,env,meta,git_bytes)
+    if meta["pr"]==458:
+        return app101_reconciled_review(root,gov,env,meta,git_bytes)
     blobs = meta.get("reviewed_blobs")
     expected = app101_profile(meta["pr"])
     successor = meta["pr"] not in APP101_PROFILES
