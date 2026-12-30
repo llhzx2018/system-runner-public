@@ -53,6 +53,99 @@ APP102_TEST = "tests/unit/test_s01_static_modernization.py"
 APP102_PATHS = {APP102_FLOW, APP102_TEST}
 
 
+
+# Exact #421 original-issued joint business proof. This is a one-candidate
+# extension, not a generic cross-repository or arbitrary native test grant.
+APP102_JOINT_IDENTITY = (
+    "31193af9a5c7b66dfba5b94145ff3709ccc0b54f",
+    "953b981322f0c701a9039656e6979878e767481b",
+    "600f51b1daefb1661c4aca06ab60867c0a2cd578",
+)
+APP102_JOINT_PRIOR = "f2980764ce6d5ebb71e4459ffc910461b3a5c1db"
+APP102_JOINT_BLOBS = {
+    APP102_FLOW: "e297e21b35631488ca3ab4775086444197349f88",
+    "tests/s01-joint-issued-acceptance.py": "08184684f0e6be40663769b81cdc24c3e74f166c",
+    "tests/s01-joint-issued-fixture.php": "5fb9c812e04579ebaa9cb7450a6e33a52b7016bd",
+    "tests/s01-joint-issued-inputs.py": "71ef0c397f46fdf7da28c780309dd5fa11f1a99f",
+    "tests/s01-joint-issued-native.py": "5aad3d162450ae6747a2ef60afc61eda1389a0c5",
+}
+APP102_JOINT_DIFF = {p: "modified" if p == APP102_FLOW else "added" for p in APP102_JOINT_BLOBS}
+
+
+def app102_joint_identity(meta, blobs):
+    need((meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_IDENTITY
+         and meta.get("pr") == 473 and set(meta.get("paths",())) == set(APP102_JOINT_DIFF)
+         and blobs == APP102_JOINT_BLOBS,"CONTROL_FROZEN_IDENTITY")
+
+
+def app102_joint_surface(old, new):
+    import yaml
+    need(blob_id(old)==APP102_JOINT_PRIOR and blob_id(new)==APP102_JOINT_BLOBS[APP102_FLOW],
+         "CONTROL_FROZEN_BLOB")
+    before, after = yaml.safe_load(old), yaml.safe_load(new)
+    need(set(before["jobs"])=={"native","retain"} and set(after["jobs"])=={"native","retain","joint-business"},
+         "CONTROL_JOB_SCOPE")
+    joint=after["jobs"].pop("joint-business")
+    need(before==after and before["permissions"]=={"contents":"read","pull-requests":"read"},
+         "CONTROL_PRESERVE_EXISTING")
+    need(set(joint)=={"if","runs-on","timeout-minutes","steps"}
+         and joint["runs-on"]==["vf-s01-c02"] and joint["timeout-minutes"]==90,
+         "CONTROL_RUNNER")
+    condition=joint["if"]
+    for guard in ("github.repository_id == '1332776051'","github.repository == 'llhzx2018/app-wp-ops'",
+                  "github.event.repository.private == true","github.ref == 'refs/heads/main'",
+                  "github.actor_id == '211045687'","github.triggering_actor == 'llhzx2018'",
+                  "github.event.sender.id == 211045687","github.event.comment.user.id == 211045687",
+                  "github.event.comment.author_association == 'OWNER'","github.event.issue.pull_request",
+                  "github.event.issue.number == 473","github.run_attempt == 1",
+                  "startsWith(github.event.comment.body, 'VFTEST-NATIVE-HEAVY-V1 SOURCE=')",
+                  "endsWith(github.event.comment.body, ' TEST=app102-issued-joint-business')"):
+        need(guard in condition,"CONTROL_OWNER_GATE")
+    need("||" not in condition,"CONTROL_OWNER_GATE")
+    steps=joint["steps"]
+    expr=lambda x: "$"+"{{ "+x+" }}"
+    prefix="vf-app102-joint-"+expr("github.run_id")
+    action="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    need(len(steps)==7 and steps[0].get("id")=="joint"
+         and steps[0].get("env")=={"GH_TOKEN":expr("github.token")}
+         and steps[1]=={"uses":action,"with":{"ref":expr("github.sha"),"path":prefix+"/source",
+                       "fetch-depth":0,"persist-credentials":False,"lfs":False,"submodules":False}}
+         and steps[2]=={"uses":action,"with":{"repository":"llhzx2018/system-runner-public",
+                       "ref":"1e958f26a88e599d51bfaebc93ddb51d1771616e","path":prefix+"/public",
+                       "fetch-depth":1,"persist-credentials":False}}
+         and steps[3].get("env")=={"VF_TREE":expr("steps.joint.outputs.tree")}
+         and steps[4].get("env")=={"GH_TOKEN":expr("github.token"),"VF_PRIVATE_READ_TOKEN":expr("secrets.VF_PRIVATE_READ_TOKEN")}
+         and "env" not in steps[5] and "env" not in steps[6]
+         and all("uses" not in steps[i] and steps[i].get("shell")=="bash" for i in (0,3,4,5,6))
+         and all(steps[i].get("working-directory")==prefix for i in (3,4,5))
+         and steps[6].get("if")=="always() && steps.joint.outputs.admitted == 'yes'"
+         and "APP102_JOINT_WORKSPACE_CLEANUP=PASS" in steps[6]["run"],"CONTROL_PHASES")
+    for path, digest in APP102_JOINT_BLOBS.items():
+        if path != APP102_FLOW:
+            need(digest+" "+path in steps[3]["run"],"CONTROL_FROZEN_BLOB")
+    need('source/tests/s01-joint-issued-inputs.py "$PWD"' in steps[4]["run"]
+         and 'source/tests/s01-joint-issued-native.py "$PWD"' in steps[5]["run"],"CONTROL_PHASES")
+    return joint
+
+
+def app102_joint_review(root, gov, env, meta, git_bytes):
+    app102_joint_identity(meta,meta["reviewed_blobs"])
+    for path,digest in APP102_JOINT_BLOBS.items():
+        raw=(root/path).read_bytes()
+        need(blob_id(raw)==digest and git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
+             "CONTROL_FROZEN_BLOB")
+        if path.endswith(".py"):
+            compile(raw,"<joint-control>","exec")
+    joint=app102_joint_surface(git_bytes(root,"show",meta["base"]+":"+APP102_FLOW),(root/APP102_FLOW).read_bytes())
+    need(len(syntax_blocks(joint,root,env))==1,"CONTROL_PYTHON_COVERAGE")
+    result=subprocess.run(["php","-l","tests/s01-joint-issued-fixture.php"],cwd=root,env=env,
+                          capture_output=True,timeout=15)
+    need(result.returncode==0,"CONTROL_SYNTAX")
+    # Parse only: no candidate input reader, PHP fixture, browser, runtime
+    # test or credential-bearing workflow command is executed by this review.
+    print("APP102_JOINT_CONTROL_SURFACE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C02")
+
 def app102_reviewed_blobs(api, meta):
     # Private Owner source review, not a candidate-supplied approval or PASS.
     root = "/repos/llhzx2018/" + APP102_REPO + "/pulls/" + str(meta["pr"])
@@ -1630,6 +1723,11 @@ def _review_metadata(api, repo, source, tree):
                                     profile=("llhzx2018/"+repo, rid, set(APP101_PROOF_DIFF)))
             blobs = app101_proof_reviewed(api, meta)
             return dict(meta, repo=repo, reviewed_blobs=blobs, product_proof=True)
+        if repo == APP102_REPO and (source,tree)==APP102_JOINT_IDENTITY[1:]:
+            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(APP102_JOINT_DIFF)))
+            blobs=reviewed_files(api,meta,repo,APP102_JOINT_DIFF,"APP102")
+            app102_joint_identity(meta,blobs)
+            return dict(meta,repo=repo,reviewed_blobs=blobs,joint_proof=True)
         allowed = APP101_PATHS if repo == APP101_REPO else APP102_PATHS if repo == APP102_REPO else set()
         allowed = allowed | {APP101_FLOW, channel_path(component)}
         meta = control_metadata(api, source, tree,
@@ -2005,6 +2103,7 @@ def review():
     navigation_diagnostic = meta.get("navigation_diagnostic") is True
     admin_proof = meta.get("admin_proof") is True
     release_proof = meta.get("release_proof") is True
+    joint_proof = meta.get("joint_proof") is True
     path=S01[repo][2] if repo in S01 else None if repo == UPDATES else PROFILES[repo][1]
     routing = meta.get("routing") is True
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
@@ -2017,6 +2116,9 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
+        if joint_proof:
+            need(repo==APP102_REPO and not any((release_proof,admin_proof,navigation_diagnostic,product_proof,execution,routing)),"CONTROL_FROZEN_IDENTITY")
+            app102_joint_identity(meta,meta["reviewed_blobs"])
         if release_proof:
             need(repo==APP101_REPO and not execution and not routing and not admin_proof and not product_proof and not navigation_diagnostic,"CONTROL_FROZEN_IDENTITY")
             app101_release_identity(meta,meta["reviewed_blobs"])
@@ -2029,7 +2131,7 @@ def review():
         if product_proof:
             need(repo == APP101_REPO and not execution and not routing, "CONTROL_FROZEN_IDENTITY")
             app101_proof_identity(meta, meta["reviewed_blobs"])
-        need(release_proof or admin_proof or navigation_diagnostic or product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
+        need(joint_proof or release_proof or admin_proof or navigation_diagnostic or product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and execution_scope(repo, set(meta["paths"]))) or
              (routing and repo in S01 and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and set(meta["paths"]) & ROUTING and set(meta["paths"]) <= ROUTING | {path}) or
@@ -2051,7 +2153,9 @@ def review():
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
-        if release_proof:
+        if joint_proof:
+            expected={("A" if status=="added" else "M")+"\t"+p for p,status in APP102_JOINT_DIFF.items()}
+        elif release_proof:
             delta_scope=APP101_ISSUED_CANONICAL_DIFF if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1] else APP101_ISSUED_DIFF if meta["head"]==APP101_ISSUED_IDENTITY[1] else APP101_RELEASE_DIFF
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in delta_scope.items()}
         elif admin_proof:
@@ -2070,7 +2174,9 @@ def review():
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        if release_proof:
+        if joint_proof:
+            app102_joint_review(root,gov,env,meta,git_bytes)
+        elif release_proof:
             if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1]:
                 app101_issued_canonical_review(root,gov,env,meta,git_bytes)
             elif meta["head"]==APP101_ISSUED_IDENTITY[1]:
