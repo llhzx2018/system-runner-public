@@ -187,5 +187,68 @@ class PagesReadonlyTargetTest(unittest.TestCase):
         self.assertEqual(len(transport.calls), 1)
 
 
+    def test_fixed_web01_manual_sync_receipt(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from scripts.pages_readonly_target import web01_manual_sync_receipt
+        fingerprint = "ac1b47017daf7f332b85f5cc256d39af09c9651d92fb8c73d132cb2bf3f36d17"
+        source = "b89fadf812a97bd4b3f56a5d439d3e963a3ca95b"
+        marker = "VF-S03-APP-MANUAL-52786162177"
+        ident = "12345678-1234-1234-1234-123456789abc"
+        payload = self.payload("vf-app")
+        payload["result"]["id"] = "synthetic-project-123"
+        payload["result"]["canonical_deployment"] = {
+            "id": ident, "environment": "production", "is_skipped": False,
+            "latest_stage": {"status": "success"},
+            "deployment_trigger": {"type": "ad_hoc", "metadata": {
+                "branch": "main", "commit_hash": source, "commit_message": marker}}}
+        with patch("scripts.pages_readonly_target.project_identity", return_value=fingerprint):
+            transport = Transport(payload)
+            ordinary = project_read("W01_APP", self.account, self.token, transport)
+            self.assertNotIn("web01_manual_sync_identity", ordinary)
+            receipt = project_read("W01_APP", self.account, self.token, transport,
+                                   include_manual_identity=True)["web01_manual_sync_identity"]
+            self.assertEqual(receipt, {"status": "MATCHED", "deployment_id": ident,
+                                       "source": source, "marker": marker})
+            self.assertTrue(all(r.method == "GET" for r in transport.calls))
+            for key, value, reason in (("id", "8e53e9ab-4597-40b3-ae48-5014b44de5f5", "DEPLOYMENT_ID"),
+                                        ("id", "not-an-id", "DEPLOYMENT_ID"),
+                                        ("environment", "preview", "CANONICAL_STATUS"),
+                                        ("is_skipped", True, "CANONICAL_STATUS"),
+                                        ("latest_stage", {"status": "failure"}, "CANONICAL_STATUS")):
+                bad = deepcopy(payload["result"])
+                bad["canonical_deployment"][key] = value
+                self.assertEqual(web01_manual_sync_receipt(bad), {"status": "NOT_MATCHED", "reason": reason})
+            for key, value, reason in (("branch", "dev", "CANONICAL_SOURCE"),
+                                        ("commit_hash", "b"*40, "CANONICAL_SOURCE"),
+                                        ("commit_message", "unreviewed-private-value", "MANUAL_MARKER")):
+                bad = deepcopy(payload["result"])
+                bad["canonical_deployment"]["deployment_trigger"]["metadata"][key] = value
+                self.assertEqual(web01_manual_sync_receipt(bad), {"status": "NOT_MATCHED", "reason": reason})
+            bad = deepcopy(payload["result"])
+            del bad["canonical_deployment"]
+            self.assertEqual(web01_manual_sync_receipt(bad), {"status": "NOT_MATCHED", "reason": "CANONICAL_ABSENT"})
+        self.assertEqual(web01_manual_sync_receipt(payload["result"]), {"status": "NOT_MATCHED", "reason": "PROJECT_IDENTITY"})
+
+    def test_manual_sync_main_requires_exact_inventory(self):
+        import os
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from scripts.pages_readonly_target import main
+        receipt = {"status": "MATCHED", "deployment_id": "12345678-1234-1234-1234-123456789abc",
+                   "source": "b89fadf812a97bd4b3f56a5d439d3e963a3ca95b",
+                   "marker": "VF-S03-APP-MANUAL-52786162177"}
+        result = {"web01_manual_sync_identity": receipt}
+        with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": self.account, "CLOUDFLARE_API_TOKEN": self.token}), \
+             patch("sys.argv", ["pages_readonly_target.py", "W01_APP"]), \
+             patch("scripts.pages_readonly_target.project_read", return_value=result), \
+             patch("scripts.pages_readonly_target.deployment_inventory", return_value=1) as inv, \
+             redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(), 0)
+            inv.assert_called_once_with("W01_APP", self.account, self.token, allow_empty=False,
+                                        expected_id=receipt["deployment_id"], expected_source=receipt["source"])
+            self.assertEqual(json.loads(out.getvalue())["web01_manual_sync_identity"], receipt)
+
 if __name__ == "__main__":
     unittest.main()
