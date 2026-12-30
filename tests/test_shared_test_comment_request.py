@@ -1720,5 +1720,78 @@ class TestReviewReceipts(unittest.TestCase):
                 print("::notice title=VF synthetic review self-test::Fixture only " + sample, flush=True)
 
 
+class App102JointControlTests(unittest.TestCase):
+    def test_frozen_joint_metadata_and_review(self):
+        from unittest.mock import Mock, patch
+        from native_control_review import (APP102_REPO, APP102_JOINT_IDENTITY, APP102_JOINT_BLOBS,
+            APP102_JOINT_DIFF, app101_review_marker, metadata)
+        base,source,tree=APP102_JOINT_IDENTITY
+        meta=dict(base=base,head=source,tree=tree,pr=473,paths=sorted(APP102_JOINT_DIFF))
+        files=[dict(filename=p,status=APP102_JOINT_DIFF[p],sha=b) for p,b in APP102_JOINT_BLOBS.items()]
+        review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login="llhzx2018"),
+                    author_association="OWNER",submitted_at="fixture",
+                    body=app101_review_marker(meta,APP102_JOINT_BLOBS,"APP102"))
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+            result=metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
+            self.assertTrue(result["joint_proof"])
+            self.assertEqual(result["reviewed_blobs"],APP102_JOINT_BLOBS)
+            for invalid in ([],[dict(review,state="APPROVED")],[dict(review,commit_id="0"*40)],[review,review]):
+                with self.assertRaises(ValueError):
+                    metadata(Mock(return_value=invalid),APP102_REPO,source,tree)
+        for changed in (dict(meta,pr=474),dict(meta,base="0"*40),dict(meta,tree="0"*40)):
+            with patch("native_control_review.control_metadata",return_value=dict(changed,verified_files=files)):
+                with self.assertRaises(ValueError):
+                    metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files[:-1])):
+            with self.assertRaises(ValueError):
+                metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
+
+    def test_joint_surface_preserves_prior_and_rejects_scope_drift(self):
+        import yaml
+        from unittest.mock import patch
+        from native_control_review import (APP102_FLOW,APP102_JOINT_BLOBS,app102_joint_surface,blob_id)
+        expr=lambda x:"$"+"{{ "+x+" }}"
+        prefix="vf-app102-joint-"+expr("github.run_id")
+        checkout="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        prior={"permissions":{"contents":"read","pull-requests":"read"},"jobs":{"native":{"sentinel":"native"},"retain":{"sentinel":"retain"}}}
+        guards=("github.repository_id == '1332776051'","github.repository == 'llhzx2018/app-wp-ops'",
+            "github.event.repository.private == true","github.ref == 'refs/heads/main'",
+            "github.actor_id == '211045687'","github.triggering_actor == 'llhzx2018'",
+            "github.event.sender.id == 211045687","github.event.comment.user.id == 211045687",
+            "github.event.comment.author_association == 'OWNER'","github.event.issue.pull_request",
+            "github.event.issue.number == 473","github.run_attempt == 1",
+            "startsWith(github.event.comment.body, 'VFTEST-NATIVE-HEAVY-V1 SOURCE=')",
+            "endsWith(github.event.comment.body, ' TEST=app102-issued-joint-business')")
+        steps=[
+            {"id":"joint","env":{"GH_TOKEN":expr("github.token")},"shell":"bash","run":"true"},
+            {"uses":checkout,"with":{"ref":expr("github.sha"),"path":prefix+"/source","fetch-depth":0,"persist-credentials":False,"lfs":False,"submodules":False}},
+            {"uses":checkout,"with":{"repository":"llhzx2018/system-runner-public","ref":"1e958f26a88e599d51bfaebc93ddb51d1771616e","path":prefix+"/public","fetch-depth":1,"persist-credentials":False}},
+            {"env":{"VF_TREE":expr("steps.joint.outputs.tree")},"shell":"bash","working-directory":prefix,
+             "run":"\n".join(b+" "+p for p,b in APP102_JOINT_BLOBS.items() if p!=APP102_FLOW)},
+            {"env":{"GH_TOKEN":expr("github.token"),"VF_PRIVATE_READ_TOKEN":expr("secrets.VF_PRIVATE_READ_TOKEN")},"shell":"bash","working-directory":prefix,"run":'source/tests/s01-joint-issued-inputs.py "$PWD"'},
+            {"shell":"bash","working-directory":prefix,"run":'source/tests/s01-joint-issued-native.py "$PWD"'},
+            {"if":"always() && steps.joint.outputs.admitted == 'yes'","shell":"bash","run":"APP102_JOINT_WORKSPACE_CLEANUP=PASS"},
+        ]
+        good=copy.deepcopy(prior)
+        good["jobs"]["joint-business"]={"if":" && ".join(guards),"runs-on":["vf-s01-c02"],"timeout-minutes":90,"steps":steps}
+        raw=lambda x:yaml.safe_dump(x).encode()
+        def checked(candidate):
+            data=raw(candidate)
+            with patch("native_control_review.APP102_JOINT_PRIOR",blob_id(raw(prior))),patch(
+                    "native_control_review.APP102_JOINT_BLOBS",dict(APP102_JOINT_BLOBS,**{APP102_FLOW:blob_id(data)})):
+                return app102_joint_surface(raw(prior),data)
+        self.assertEqual(checked(good)["runs-on"],["vf-s01-c02"])
+        mutations=[]
+        bad=copy.deepcopy(good);bad["jobs"]["retain"]["sentinel"]="changed";mutations.append(bad)
+        bad=copy.deepcopy(good);bad["jobs"]["joint-business"]["runs-on"]=["ubuntu-24.04"];mutations.append(bad)
+        bad=copy.deepcopy(good);bad["jobs"]["joint-business"]["steps"][5]["env"]={"SECRET":"bad"};mutations.append(bad)
+        bad=copy.deepcopy(good);bad["jobs"]["joint-business"]["steps"][1]["with"]["persist-credentials"]=True;mutations.append(bad)
+        bad=copy.deepcopy(good);bad["jobs"]["joint-business"]["if"]+=" || true";mutations.append(bad)
+        bad=copy.deepcopy(good);bad["jobs"]["joint-business"]["steps"][-1]["run"]="true";mutations.append(bad)
+        for bad in mutations:
+            with self.assertRaises(ValueError):
+                checked(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
