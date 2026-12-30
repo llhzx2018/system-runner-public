@@ -6,6 +6,7 @@ Only the designated merged Public PR #4475 comment thread is eligible.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from shared_test_router import InvalidTask, NATIVE_REPOS, route, validate
+from shared_test_result import emit_review_failure
 
 OWNER = "llhzx2018"
 CONTROL_PR = 4475
@@ -202,6 +204,29 @@ def gov_review_file() -> Path:
     return Path(os.environ["RUNNER_TEMP"]) / "vf-gov-source-review.json"
 
 
+class CheckFailure(InvalidTask):
+    """Preserve the existing lane blocker and the failed check's bounded evidence."""
+    def __init__(self, code, *, step=None, result=None, reason="SOURCE_CHECK_FAILED"):
+        super().__init__(code)
+        self.step = step
+        self.reason = reason
+        if result is not None:
+            if result.ok:
+                self.reason = "EXPECTED_PROOF_MISSING"
+            else:
+                self.reason = {
+                    "PROCESS_TIMEOUT": "CHECK_TIMEOUT",
+                    "EXECUTABLE_MISSING": "DEPENDENCY_MISSING",
+                    "PROCESS_START_FAILED": "REVIEW_UNCLASSIFIED",
+                    "NETWORK_DNS": "NETWORK_HINT",
+                    "NETWORK_TIMEOUT": "NETWORK_HINT",
+                    "PERMISSION_DENIED": "ACCESS_HINT",
+                    "MISSING_DEPENDENCY": "DEPENDENCY_HINT",
+                    "OUTPUT_LIMIT": "OUTPUT_LIMIT",
+                    "PROCESS_GROUP_REMAINS": "CHECK_CLEANUP",
+                }.get(result.reason, self.reason)
+
+
 def run_gov_review() -> None:
     """Execute exact native source checks; raw private stdout/stderr never leave the job."""
     meta = json.loads(gov_review_file().read_text(encoding="utf-8"))
@@ -223,11 +248,14 @@ def run_gov_review() -> None:
         step_env = dict(env)
         if "--git-base" in command:
             step_env["PR_BODY"] = meta["body"]
-        result = subprocess.run(command, env=step_env, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=180)
+        try:
+            result = subprocess.run(command, env=step_env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=180)
+        except subprocess.TimeoutExpired:
+            raise CheckFailure("GOV_NATIVE_SOURCE_CHECK_TIMEOUT", step=i, reason="CHECK_TIMEOUT") from None
         print("GOV_NATIVE_SOURCE_STEP_" + str(i) + ("=PASS" if result.returncode == 0 else "=FAIL"), flush=True)
         if result.returncode:
-            raise InvalidTask("GOV_NATIVE_SOURCE_CHECK_FAILED")
+            raise CheckFailure("GOV_NATIVE_SOURCE_CHECK_FAILED", step=i)
     print("GOV_NATIVE_SOURCE_CHECKS=PASS COUNT=" + str(len(commands)))
     print("GOV_EXACT_BASE=" + base)
     print("GOV_EXACT_HEAD=" + head)
@@ -329,7 +357,7 @@ def run_dev02_review(*, architecture_only: bool = False) -> None:
                 result = run_trusted_phase(argv, cwd=root, env=env, phase=phase, timeout=180)
                 print("DEV02_" + phase.upper().replace("-", "_") + ("=PASS" if result.ok else "=FAIL"), flush=True)
                 if not result.ok:
-                    raise InvalidTask("DEV02_ARCHITECTURE_TEST_FAILED")
+                    raise CheckFailure("DEV02_ARCHITECTURE_TEST_FAILED", result=result)
             if not clean() or gov_git("status", "--porcelain", "--untracked-files=all"):
                 raise InvalidTask("DEV02_ARCHITECTURE_DIRTY_CHECKOUT")
             print("DEV02_GOV_MAIN=" + meta["gov_main"])
@@ -367,7 +395,7 @@ def run_dev02_asset_commands(root, env, paths, head, clean):
         result = run_trusted_phase(argv, cwd=root, env=env, phase=phase, timeout=180)
         if not result.ok:
             print("DEV02_ASSET_STEP_" + str(number) + "=FAIL", flush=True)
-            raise InvalidTask("DEV02_ASSET_TEST_FAILED")
+            raise CheckFailure("DEV02_ASSET_TEST_FAILED", step=number, result=result)
         if phase == "exact-consumer":
             proof = json.loads(result.private_output)
             expected_modules = {"Storage": "STO01", "Security": "SEC01", "Observability": "OBS01"}
@@ -575,7 +603,7 @@ def run_p04_structure():
                         if match:
                             print("P04_ARCHITECTURE_DENIED=" + match.group(1).decode("ascii"), flush=True)
                 print(name + "=FAIL", flush=True)
-                raise InvalidTask("P04_STRUCTURE_TEST_FAILED")
+                raise CheckFailure("P04_STRUCTURE_TEST_FAILED", result=result)
             print(name + "=PASS", flush=True)
         if not clean(root) or not clean(gov):
             raise InvalidTask("P04_DIRTY_CHECKOUT")
@@ -690,7 +718,7 @@ def run_dev01_page_review() -> None:
             marker = "DEV01_" + phase.upper().replace("-", "_")
             if not result.ok:
                 print(marker + "=FAIL;CLASS=" + result.reason, flush=True)
-                raise InvalidTask("DEV01_PAGE_TEST_FAILED")
+                raise CheckFailure("DEV01_PAGE_TEST_FAILED", result=result)
             if phase == "node-version":
                 ver = re.fullmatch(rb"v(\d+)\.(\d+)\.\d+\s*", result.private_output)
                 if not ver or not ((int(ver[1]) == 20 and int(ver[2]) >= 19)
@@ -774,7 +802,7 @@ def run_p08_stack_contract():
             result = run_trusted_phase(argv, cwd=root, env=env, phase=name, timeout=180)
             if not result.ok or not any(line.startswith(marker) for line in result.private_output.splitlines()):
                 print("P08_" + name.upper().replace("-", "_") + "=FAIL", flush=True)
-                raise InvalidTask("P08_CONTROL_TEST_FAILED")
+                raise CheckFailure("P08_CONTROL_TEST_FAILED", result=result)
             if name == "stack-negative" and not any(
                     line.startswith(b"test_v020_new_hold_request_preserves_one_attempt_and_requires_terminal_input_failure ")
                     and line.endswith(b" ... ok") for line in result.private_output.splitlines()):
@@ -785,6 +813,58 @@ def run_p08_stack_contract():
         print("P08_EXACT_SOURCE=" + head + ";TREE=" + tree + ";BASE=" + base)
     print("P08_CONTROL_STACK_ONLY=PASS")
 
+
+
+def _failure_reason(exc, phase):
+    if isinstance(exc, CheckFailure):
+        return exc.reason
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "CHECK_TIMEOUT"
+    if isinstance(exc, OSError) and exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+        return "LOCAL_STORAGE_FULL"
+    if isinstance(exc, PermissionError):
+        return "LOCAL_ACCESS_DENIED"
+    if isinstance(exc, ImportError):
+        return "DEPENDENCY_MISSING"
+    if isinstance(exc, InvalidTask):
+        code = str(exc)
+        if code == "GITHUB_API_TRANSPORT_UNAVAILABLE":
+            return "API_TRANSPORT"
+        if code == "GITHUB_API_HTTP_403":
+            return "API_HTTP_403_UNCLASSIFIED"
+        if code in {"GITHUB_API_HTTP_401", "GITHUB_API_HTTP_404", "GITHUB_API_HTTP_429"}:
+            return code.removeprefix("GITHUB_")
+        if re.fullmatch(r"GITHUB_API_HTTP_5[0-9]{2}", code):
+            return "API_HTTP_5XX"
+        if code.endswith(("_IDENTITY", "_EXACT_PR", "_PR_NOT_UNIQUE", "_MAIN_DRIFT")):
+            return "IDENTITY_NOT_VERIFIED"
+        if code == "DEV01_TOTAL_TIMEOUT":
+            return "CHECK_TIMEOUT"
+        if phase == "admission":
+            return "ADMISSION_DENIED"
+    if phase == "invocation":
+        return "INVALID_INVOCATION"
+    return "REVIEW_UNCLASSIFIED"
+
+
+def _report_failure(args, exc):
+    # Intake and each later check run in separate processes. A failed review
+    # cannot revoke a previously admitted comment, even for workflow_dispatch.
+    if not args:
+        phase = "admission"
+        print("VFTEST_OWNER_COMMENT_ADMISSION=BLOCKED")
+    elif len(args) != 1 or str(exc) == "INVALID_ARGS":
+        phase = "invocation"
+    elif args[0].startswith("--verify-"):
+        phase = "verification"
+    else:
+        phase = "review"
+    reason = _failure_reason(exc, phase)
+    try:
+        emit_review_failure(phase, reason, exc.step if isinstance(exc, CheckFailure) else None)
+    except (KeyError, ValueError, OSError):
+        # A missing or malformed Actions context must not mask the original exit.
+        print("VF_PHASE_RECEIPT_UNAVAILABLE", flush=True)
 
 
 def main() -> int:
@@ -923,8 +1003,7 @@ def main() -> int:
             if str(exc) in {"P04_PRODUCT_DIFF_SCOPE", "P04_RELEASE_METADATA_SCOPE", "P04_TEST_GATE_CHANGED",
                             "P04_MANIFEST_DRIFT", "P04_CHECKOUT_IDENTITY", "P04_STRUCTURE_TEST_FAILED"}:
                 print("P04_STRUCTURE_BLOCKER=" + str(exc))
-        # Never expose the raw public comment body, a URL, or any secret.
-        print("VFTEST_OWNER_COMMENT_ADMISSION=BLOCKED")
+        _report_failure(sys.argv[1:], exc)
         return 2
 
 
