@@ -1,5 +1,11 @@
 """Public P07 toolbox five-module terminal UX: only safe menu, help and no-write paths."""
 from __future__ import annotations
+import unicodedata
+import termios
+import struct
+import re
+import math
+import fcntl
 import os
 from pathlib import Path
 import pty
@@ -60,6 +66,70 @@ class ToolboxTerminalUX(unittest.TestCase):
         self.assertIn("0. 退出",out)
         self.assertLess(out.index("1. 网络代理节点"),out.index("5. 新服务器初始化"))
         self.assertNotIn("\033[",out)
+
+    def test_actual_main_and_m03_route_fit_both_terminal_sizes(self):
+        # Real complete public entry, only no-write paths (main invalid input,
+        # M03 version selector, then 0 return); no installer or business action.
+        def cells(line):
+            return sum(0 if unicodedata.combining(c) else
+                       2 if ord(c)>127 and unicodedata.east_asian_width(c) in ("W","F","A")
+                       else 1 for c in line)
+
+        for cols in (80,40):
+            for color_mode in ("NO_COLOR","TERM_DUMB"):
+                with self.subTest(cols=cols,color_mode=color_mode):
+                    master,slave=pty.openpty()
+                    fcntl.ioctl(slave,termios.TIOCSWINSZ,
+                                struct.pack("HHHH",24,cols,0,0))
+                    env={**os.environ,"TERM":"xterm"}
+                    env.pop("NO_COLOR",None)
+                    if color_mode=="NO_COLOR":
+                        env["NO_COLOR"]="1"
+                    else:
+                        env["TERM"]="dumb"
+                    proc=subprocess.Popen(["bash",str(SHELL)],stdin=slave,
+                          stdout=slave,stderr=slave,env=env)
+                    os.close(slave)
+                    output=bytearray()
+
+                    def observe(prompt,answer,assertions):
+                        target=prompt.encode("utf-8")
+                        end=time.monotonic()+8
+                        while time.monotonic()<end:
+                            pos=output.find(target)
+                            if pos>=0:
+                                stop=pos+len(target)
+                                screen=bytes(output[:stop]).decode("utf-8","replace")
+                                del output[:stop]
+                                self.assertNotIn("\033[",screen)
+                                lines=screen.replace("\r","").splitlines()
+                                width=max([cells(line) for line in lines]+[0])
+                                rows=sum(max(1,math.ceil(cells(line)/cols)) for line in lines)
+                                self.assertLessEqual(width,cols,screen)
+                                self.assertLessEqual(rows,24,screen)
+                                for token in assertions:
+                                    self.assertIn(token,screen)
+                                os.write(master,(answer+"\n").encode())
+                                return
+                            ready,_,_=select.select([master],[],[],0.1)
+                            if ready:
+                                try: output.extend(os.read(master,65536))
+                                except OSError: break
+                            if proc.poll() is not None: break
+                        self.fail("Expected actual menu prompt missing")
+
+                    try:
+                        observe("请选择 [0-5]：","3",
+                                ["功能：5 项","0. 退出"])
+                        observe("请选择 [0-2]：","0",
+                                ["进入正式版","0.1.0-release146","独立维护版",
+                                 "0.1.0-release147-rc4","迁移未验收","0. 返回"])
+                        observe("请选择 [0-5]：","0",["功能：5 项"])
+                        self.assertEqual(proc.wait(timeout=5),0)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill();proc.wait(timeout=2)
+                        os.close(master)
 
     def test_readonly_modules_status_returns_without_install(self):
         p=self.run_safe("--modules")
