@@ -385,7 +385,7 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
             with self.assertRaises(InvalidTask): admit(bad)
         for pr, paths in APP101_PROFILES.items():
-            if pr in (457,458):
+            if pr in (457,458,459):
                 continue  # exact frozen cases tested separately below
             blobs={p:format(i+10,"040x") for i,p in enumerate(sorted(paths))}
             meta=dict(base=base,head=source,tree=tree,paths=sorted(paths),pr=pr)
@@ -508,6 +508,47 @@ class TestOwnerCommentGateway(unittest.TestCase):
                     new.replace(b"original 1483\n",b"changed cleanup\n",1)):
             with self.assertRaisesRegex(ValueError,"CONTROL_RECONCILED_SCOPE"):
                 verify(bad)
+
+
+    def test_app101_static_resume_exact_identity_and_review(self):
+        from native_control_review import (APP101_REPO,APP101_FLOW,APP101_STATIC_RESUME_IDENTITY,
+            APP101_STATIC_RESUME_BLOBS,app101_static_resume_identity,app101_review_marker,metadata,OID)
+        base,head,tree=APP101_STATIC_RESUME_IDENTITY
+        blobs=APP101_STATIC_RESUME_BLOBS
+        meta=dict(pr=459,base=base,head=head,tree=tree,paths=sorted(blobs))
+        files=[dict(filename=p,status="modified",sha=b) for p,b in blobs.items()]
+        review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,blobs))
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+            self.assertEqual(metadata(lambda method,path:[review],APP101_REPO,head,tree)["reviewed_blobs"],blobs)
+            for bad in ([],[review,review],[dict(review,state="APPROVED")],
+                        [dict(review,author_association="MEMBER")]):
+                with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                    metadata(lambda method,path:bad,APP101_REPO,head,tree)
+        for key,val in (("base","0"*40),("head","0"*40),("tree","0"*40),("pr",458),("paths",[APP101_FLOW])):
+            with self.assertRaisesRegex(ValueError,"CONTROL_STATIC_RESUME_IDENTITY"):
+                app101_static_resume_identity(dict(meta,**{key:val}),blobs)
+        with self.assertRaisesRegex(ValueError,"CONTROL_STATIC_RESUME_IDENTITY"):
+            app101_static_resume_identity(meta,dict(blobs,**{APP101_FLOW:"0"*40}))
+
+    def test_app101_static_resume_byte_preservation(self):
+        from native_control_review import (APP101_FLOW,APP101_MOBILE,APP101_STATIC_RESUME_SPANS,
+            app101_static_resume_surface,blob_id)
+        for path,size in ((APP101_FLOW,1513),(APP101_MOBILE,541)):
+            prior=[("original %d\n"%i).encode() for i in range(size)]
+            current=prior[:]
+            for lo,hi,start,end in reversed(APP101_STATIC_RESUME_SPANS[path]):
+                current[lo:hi]=[b"synthetic reviewed change\n"]*(end-start)
+            old,new=b"".join(prior),b"".join(current)
+            def verify(candidate):
+                with patch("native_control_review.APP101_STATIC_RESUME_PRIOR",{path:blob_id(old)}), patch(
+                        "native_control_review.APP101_STATIC_RESUME_BLOBS",{path:blob_id(candidate)}):
+                    app101_static_resume_surface(path,old,candidate)
+            verify(new)
+            for bad in (new+b"extra\n",new.replace(b"original 0\n",b"other job\n",1),
+                        new.replace(("original %d\n"%(size-1)).encode(),b"changed terminal\n",1)):
+                with self.assertRaisesRegex(ValueError,"CONTROL_STATIC_RESUME_SCOPE"):
+                    verify(bad)
 
     def test_reviewed_locator_maintenance_uses_one_verified_inventory(self):
         from native_control_review import (APP101_REPO, APP101_ID, APP101_FLOW, APP101_MOBILE,
