@@ -1818,6 +1818,44 @@ class TestReviewReceipts(unittest.TestCase):
                 if code == "HTTP_403":
                     self.assertEqual(row["next_action"], "REVIEW_AUTHORIZED_RESPONSE_NO_REPLAY")
 
+    def test_python_syntax_failure_is_private_even_during_import(self):
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td) / "native_control_review.py"
+            summary = Path(td) / "summary"
+            for arg, phase, program in (
+                ("--run-native-control", "review",
+                 """def review(): compile("PRIVATE_SENTINEL = '", "PRIVATE_SENTINEL.py", "exec")"""),
+                ("--verify-native-control", "verification", "PRIVATE_SENTINEL = '"),
+            ):
+                with self.subTest(phase=phase):
+                    fixture.write_text(program, encoding="utf-8")
+                    summary.write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", "-c",
+                         "import sys; sys.path[:0] = ['.', sys.argv.pop(1)]; "
+                         "import shared_test_comment_request as entry; sys.exit(entry.main())",
+                         str(scripts), arg], cwd=td, text=True, capture_output=True, timeout=20,
+                        env={**{k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ},
+                             "GITHUB_ACTIONS": "true", "GITHUB_RUN_ID": "71",
+                             "GITHUB_SHA": "b" * 40, "GITHUB_STEP_SUMMARY": str(summary)})
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr, "")
+                    self.assertNotIn("PRIVATE_SENTINEL", result.stdout + summary.read_text(encoding="utf-8"))
+                    self.assertNotIn("ADMISSION=", result.stdout)
+                    self.assertIn("NATIVE_CONTROL_BLOCKER=CONTROL_SYNTAX", result.stdout)
+                    rows = [json.loads(line.split("=", 1)[1]) for line in result.stdout.splitlines()
+                            if line.startswith("VF_PHASE_RECEIPT=")]
+                    self.assertEqual(len(rows), 1)
+                    row = rows[0]
+                    self.assertEqual((row["phase"], row["outcome"], row["reason"], row["next_action"]),
+                                     (phase, "FAIL", "PYTHON_SYNTAX_ERROR", "INSPECT_PYTHON_SYNTAX_PRIVATELY"))
+                    self.assertNotIn("failed_step", row)
+                    self.assertIn("::error title=VF shared-test::phase=" + phase, result.stdout)
+                    self.assertIn(row["reason"], summary.read_text(encoding="utf-8"))
+                    print("SYNTHETIC_SYNTAX_SELFTEST=" + json.dumps(
+                        {key: row[key] for key in ("phase", "reason", "next_action")}, sort_keys=True))
+
     def test_phase_errors_are_bounded_and_never_publish_inputs(self):
         from shared_test_comment_request import CheckFailure
         from shared_test_execution import PhaseResult
