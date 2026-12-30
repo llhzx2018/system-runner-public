@@ -2145,5 +2145,40 @@ class App102JointLicensedFixtureTests(unittest.TestCase):
                 checked(bad)
 
 
+class App102JointIssuedIdentityTests(unittest.TestCase):
+    def test_issued_identity_successor_no_other_workflow_change(self):
+        from unittest.mock import patch,Mock
+        from native_control_review import (APP102_REPO,APP102_FLOW,APP102_JOINT_NATIVE,
+            APP102_JOINT_ISSUED_IDENTITY,APP102_JOINT_ISSUED_BLOBS,APP102_JOINT_ISSUED_DIFF,
+            APP102_JOINT_LICENSED_BLOBS,app101_review_marker,metadata,app102_joint_ffmpeg_surface,blob_id)
+        base,source,tree=APP102_JOINT_ISSUED_IDENTITY
+        meta=dict(base=base,head=source,tree=tree,pr=481,paths=sorted(APP102_JOINT_ISSUED_DIFF))
+        files=[dict(filename=p,status="modified",sha=b) for p,b in APP102_JOINT_ISSUED_BLOBS.items()]
+        review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login="llhzx2018"),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,APP102_JOINT_ISSUED_BLOBS,"APP102"))
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+            self.assertEqual(metadata(Mock(return_value=[review]),APP102_REPO,source,tree)["reviewed_blobs"],APP102_JOINT_ISSUED_BLOBS)
+        with patch("native_control_review.control_metadata",return_value=dict(meta,pr=480,verified_files=files)):
+            with self.assertRaises(ValueError):
+                metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
+        old=(b"jobs:\n  native: {}\n  retain: {}\n  joint-business:\n    run: |\n"
+             b"      github.event.issue.number == 480\n"
+             b'      event["issue"]["number"]==480\n'
+             b'      "/pulls/480"\n      "/pulls/480"\n'
+             b'      "fix/s01-joint-licensed-pro-exact-member"\n      '+APP102_JOINT_LICENSED_BLOBS[APP102_JOINT_NATIVE].encode()+b"\n")
+        new=old.replace(b"github.event.issue.number == 480",b"github.event.issue.number == 481").replace(
+            b'event["issue"]["number"]==480',b'event["issue"]["number"]==481').replace(
+            b'"/pulls/480"',b'"/pulls/481"').replace(b'"fix/s01-joint-licensed-pro-exact-member"',b'"fix/s01-joint-native-issued-identity"').replace(
+            APP102_JOINT_LICENSED_BLOBS[APP102_JOINT_NATIVE].encode(),APP102_JOINT_ISSUED_BLOBS[APP102_JOINT_NATIVE].encode())
+        def checked(candidate):
+            with patch("native_control_review.APP102_JOINT_LICENSED_BLOBS",dict(APP102_JOINT_LICENSED_BLOBS,**{APP102_FLOW:blob_id(old)})),patch(
+                    "native_control_review.APP102_JOINT_ISSUED_BLOBS",dict(APP102_JOINT_ISSUED_BLOBS,**{APP102_FLOW:blob_id(candidate)})):
+                return app102_joint_ffmpeg_surface(old,candidate,481)
+        self.assertIn("481",checked(new)["run"])
+        for bad in (new.replace(b"native: {}",b"native: {changed: true}"),new+b"\n",new.replace(b'"/pulls/481"',b'"/pulls/482"')):
+            with self.assertRaises(ValueError):
+                checked(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
