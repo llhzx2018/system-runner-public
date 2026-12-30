@@ -385,6 +385,8 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
             with self.assertRaises(InvalidTask): admit(bad)
         for pr, paths in APP101_PROFILES.items():
+            if pr==457:
+                continue  # exact frozen case tested separately below
             blobs={p:format(i+10,"040x") for i,p in enumerate(sorted(paths))}
             meta=dict(base=base,head=source,tree=tree,paths=sorted(paths),pr=pr)
             files=[dict(filename=p,status=status,sha=blobs[p]) for p,status in paths.items()]
@@ -405,6 +407,66 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with patch("native_control_review.control_metadata",return_value=dict(meta,pr=999)):
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
                     metadata(Mock(),APP101_REPO,source,tree)
+
+
+    def test_app101_embed_receipt_exact_admission(self):
+        from native_control_review import (APP101_REPO, APP101_EMBED_RECEIPT_IDENTITY,
+            APP101_EMBED_RECEIPT_BLOBS, APP101_FLOW, app101_review_marker, metadata, OID)
+        base,head,tree=APP101_EMBED_RECEIPT_IDENTITY
+        blobs=APP101_EMBED_RECEIPT_BLOBS
+        meta=dict(pr=457,base=base,head=head,tree=tree,paths=sorted(blobs))
+        files=[dict(filename=p,status="modified",sha=b) for p,b in blobs.items()]
+        review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,blobs))
+        def run(m, rows=files, reviews=None):
+            with patch("native_control_review.control_metadata",return_value=dict(m,verified_files=rows)):
+                return metadata(lambda method,path: [review] if reviews is None else reviews,APP101_REPO,head,tree)
+        self.assertEqual(run(meta)["reviewed_blobs"],blobs)
+        for key in ("base","head","tree"):
+            bad=dict(meta,**{key:"0"*40})
+            r=dict(review,commit_id=bad["head"],body=app101_review_marker(bad,blobs))
+            with self.assertRaisesRegex(ValueError,"CONTROL_EMBED_RECEIPT_IDENTITY"):
+                run(bad,reviews=[r])
+        changed=[dict(row,sha="0"*40) if row["filename"]==APP101_FLOW else row for row in files]
+        changed_blobs={row["filename"]:row["sha"] for row in changed}
+        with self.assertRaisesRegex(ValueError,"CONTROL_EMBED_RECEIPT_IDENTITY"):
+            run(meta,rows=changed,reviews=[dict(review,body=app101_review_marker(meta,changed_blobs))])
+        for bad_reviews in ([],[review,review],[dict(review,state="APPROVED")],
+                            [dict(review,author_association="MEMBER")]):
+            with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                run(meta,reviews=bad_reviews)
+        with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+            run(meta,rows=files[:1])
+
+    def test_app101_embed_receipt_byte_preservation(self):
+        from native_control_review import (APP101_FLOW,APP101_MOBILE,blob_id,app101_embed_receipt_surface)
+        # Public synthetic bytes mimic only the frozen line ranges, not private code.
+        helper=[b"unchanged guard\n"]*512
+        old_helper=b"".join(helper)
+        helper[380]=b"unchanged guard; rejected=[]\n"
+        helper.insert(393,b"diagnostic A\n")
+        helper.insert(453,b"diagnostic B\n")
+        helper[459:459]=[b"diagnostic function\n"]*27
+        new_helper=b"".join(helper)
+        flow=[b"unchanged workflow\n"]*1481
+        flow[654]=blob_id(old_helper).encode()+b"\n"
+        old_flow=b"".join(flow)
+        flow[654]=blob_id(new_helper).encode()+b"\n"
+        flow[871:871]=[b"diagnostic receipt\n"]*3
+        new_flow=b"".join(flow)
+        prior={APP101_FLOW:blob_id(old_flow),APP101_MOBILE:blob_id(old_helper)}
+        def verify(f,h):
+            current={APP101_FLOW:blob_id(f),APP101_MOBILE:blob_id(h)}
+            with patch("native_control_review.APP101_EMBED_RECEIPT_PRIOR",prior), \
+                 patch("native_control_review.APP101_EMBED_RECEIPT_BLOBS",current):
+                app101_embed_receipt_surface(old_flow,f,old_helper,h)
+        verify(new_flow,new_helper)
+        for f,h in ((new_flow.replace(b"unchanged workflow",b"modified workflow",1),new_helper),
+                    (new_flow,new_helper.replace(b"unchanged guard",b"modified guard",1)),
+                    (new_flow+b"extra\n",new_helper),
+                    (new_flow,new_helper+b"extra\n")):
+            with self.assertRaisesRegex(ValueError,"CONTROL_EMBED_RECEIPT_SCOPE"):
+                verify(f,h)
 
     def test_reviewed_locator_maintenance_uses_one_verified_inventory(self):
         from native_control_review import (APP101_REPO, APP101_ID, APP101_FLOW, APP101_MOBILE,
