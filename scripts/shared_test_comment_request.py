@@ -818,6 +818,8 @@ def run_p08_stack_contract():
 def _failure_reason(exc, phase):
     if isinstance(exc, CheckFailure):
         return exc.reason
+    if isinstance(exc, SyntaxError):
+        return "PYTHON_SYNTAX_ERROR"
     if isinstance(exc, subprocess.TimeoutExpired):
         return "CHECK_TIMEOUT"
     if isinstance(exc, OSError) and exc.errno in {errno.ENOSPC, errno.EDQUOT}:
@@ -982,6 +984,13 @@ def main() -> int:
         print("VFTEST_OWNER_COMMENT_ADMISSION=PASS")
         print("VFTEST_COMMENT_ID=" + values["comment_id"])
         return 0
+    except SyntaxError as exc:
+        # A traceback can include the private source line. The imported
+        # reviewer itself may have failed to load, so do not import it again.
+        if sys.argv[1:] in (["--verify-native-control"], ["--run-native-control"]):
+            print("NATIVE_CONTROL_BLOCKER=CONTROL_SYNTAX")
+        _report_failure(sys.argv[1:], exc)
+        return 2
     except (InvalidTask, KeyError, TypeError, ValueError, OSError, ImportError, subprocess.SubprocessError) as exc:
         if sys.argv[1:] in (["--verify-native-control"], ["--run-native-control"]):
             from native_control_review import failure_code

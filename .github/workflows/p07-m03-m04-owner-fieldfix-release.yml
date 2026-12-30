@@ -28,7 +28,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
-          test "$GITHUB_REPOSITORY" = llhzx2018/core-free-runner-public
+          # Repository ID survives a rename; verify both the trusted event and live API route.
+          test "$GITHUB_REPOSITORY_ID" = 1334918847
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .id)" = 1334918847
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .full_name)" = "$GITHUB_REPOSITORY"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git hash-object installers/p07-m03-release135-repair.sh)" = ede84039edc66fdbb5f218b6b505b9edd00bb3a7
           test "$(git hash-object installers/p07-system-care-ux3-isolated.sh)" = b22bc0af418d84b4686aff665605afd8674f98e5
@@ -40,7 +43,7 @@ jobs:
           python3 -B scripts/check_p07_public_install_contract.py
           python3 -B -m unittest discover -s tests -p 'test_p07_public_install_contract.py' -q
           historic="$RUNNER_TEMP/p07-m03-m04-owner-fieldfix1-original-toolbox.sh"
-          gh api 'repos/llhzx2018/core-free-runner-public/contents/installers/p07-toolbox.sh?ref=bc5688712965b911a365674d160d7f9ea49b0dd8' --jq .content | base64 -d > "$historic"
+          gh api "repos/$GITHUB_REPOSITORY/contents/installers/p07-toolbox.sh?ref=bc5688712965b911a365674d160d7f9ea49b0dd8" --jq .content | base64 -d > "$historic"
           test "$(git hash-object "$historic")" = 5ee311ff553868e424e796cd5536e5bc6a72ed4c
           bash -n "$historic"
           grep -Fqx 'BUILD_ID="0.1.0-five-modules-ux3-fieldfix1"' "$historic"
@@ -48,9 +51,9 @@ jobs:
           grep -Fqx 'M04_BUILD_EXPECTED="0.1.0-ux3"' "$historic"
           grep -Fqx 'M04_PREVIOUS_BUILD="0.1.0-ux2"' "$historic"
           tag='p07-m03-m04-owner-fieldfix1-20261114'
-          test "$(gh api "repos/llhzx2018/core-free-runner-public/git/ref/tags/$tag" --jq .object.sha)" = 'bc5688712965b911a365674d160d7f9ea49b0dd8'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = 'bc5688712965b911a365674d160d7f9ea49b0dd8'
           mkdir -p "$RUNNER_TEMP/p07-owner-fieldfix-original"
-          gh release download "$tag" -R llhzx2018/core-free-runner-public \
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" \
             -p 'P07-TOOLBOX-0.1.0-ux3-fieldfix1.sh' \
             --dir "$RUNNER_TEMP/p07-owner-fieldfix-original"
           echo 'd6b4b1e9447d971f3c28da4e8a9bd43392c62946313e1057e8e908a44d43b381  '"$RUNNER_TEMP/p07-owner-fieldfix-original/P07-TOOLBOX-0.1.0-ux3-fieldfix1.sh" | sha256sum -c - >/dev/null
