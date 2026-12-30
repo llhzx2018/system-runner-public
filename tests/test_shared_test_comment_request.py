@@ -1902,5 +1902,40 @@ class App102JointExactDownloadTests(unittest.TestCase):
                 checked(bad)
 
 
+class App102JointBrowserDependencyTests(unittest.TestCase):
+    def test_browser_dependency_successor_no_other_workflow_change(self):
+        from unittest.mock import patch,Mock
+        from native_control_review import (APP102_REPO,APP102_FLOW,APP102_JOINT_NATIVE,
+            APP102_JOINT_BROWSER_IDENTITY,APP102_JOINT_BROWSER_BLOBS,APP102_JOINT_BROWSER_DIFF,
+            APP102_JOINT_EXACT_DOWNLOAD_BLOBS,app101_review_marker,metadata,app102_joint_ffmpeg_surface,blob_id)
+        base,source,tree=APP102_JOINT_BROWSER_IDENTITY
+        meta=dict(base=base,head=source,tree=tree,pr=477,paths=sorted(APP102_JOINT_BROWSER_DIFF))
+        files=[dict(filename=p,status="modified",sha=b) for p,b in APP102_JOINT_BROWSER_BLOBS.items()]
+        review=dict(state="COMMENTED",commit_id=source,user=dict(id=211045687,login="llhzx2018"),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,APP102_JOINT_BROWSER_BLOBS,"APP102"))
+        with patch("native_control_review.control_metadata",return_value=dict(meta,verified_files=files)):
+            self.assertEqual(metadata(Mock(return_value=[review]),APP102_REPO,source,tree)["reviewed_blobs"],APP102_JOINT_BROWSER_BLOBS)
+        with patch("native_control_review.control_metadata",return_value=dict(meta,pr=476,verified_files=files)):
+            with self.assertRaises(ValueError):
+                metadata(Mock(return_value=[review]),APP102_REPO,source,tree)
+        old=(b"jobs:\n  native: {}\n  retain: {}\n  joint-business:\n    run: |\n"
+             b"      github.event.issue.number == 476\n"
+             b'      event["issue"]["number"]==476\n'
+             b'      "/pulls/476"\n      "/pulls/476"\n'
+             b'      "fix/s01-joint-ffmpeg-exact-download"\n      '+APP102_JOINT_EXACT_DOWNLOAD_BLOBS[APP102_JOINT_NATIVE].encode()+b"\n")
+        new=old.replace(b"github.event.issue.number == 476",b"github.event.issue.number == 477").replace(
+            b'event["issue"]["number"]==476',b'event["issue"]["number"]==477').replace(
+            b'"/pulls/476"',b'"/pulls/477"').replace(b'"fix/s01-joint-ffmpeg-exact-download"',b'"fix/s01-joint-offline-browser-wheels"').replace(
+            APP102_JOINT_EXACT_DOWNLOAD_BLOBS[APP102_JOINT_NATIVE].encode(),APP102_JOINT_BROWSER_BLOBS[APP102_JOINT_NATIVE].encode())
+        def checked(candidate):
+            with patch("native_control_review.APP102_JOINT_EXACT_DOWNLOAD_BLOBS",dict(APP102_JOINT_EXACT_DOWNLOAD_BLOBS,**{APP102_FLOW:blob_id(old)})),patch(
+                    "native_control_review.APP102_JOINT_BROWSER_BLOBS",dict(APP102_JOINT_BROWSER_BLOBS,**{APP102_FLOW:blob_id(candidate)})):
+                return app102_joint_ffmpeg_surface(old,candidate,477)
+        self.assertIn("477",checked(new)["run"])
+        for bad in (new.replace(b"native: {}",b"native: {changed: true}"),new+b"\n",new.replace(b'"/pulls/477"',b'"/pulls/478"')):
+            with self.assertRaises(ValueError):
+                checked(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
