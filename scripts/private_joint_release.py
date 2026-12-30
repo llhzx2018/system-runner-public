@@ -270,10 +270,13 @@ def issue_proof(api, q, rel, receipt, comment, approved, expires, now, *, privat
     start,end=stamp(steps[4].get("started_at")),stamp(steps[4].get("completed_at"))
     rs,re=stamp(steps[5].get("started_at")),stamp(steps[5].get("completed_at"))
     pub=stamp(rel.get("published_at")); done=stamp(j["completed_at"])
-    # Provider timestamps must prove this is the original object, not a
-    # later same-tag replacement or post-readback edit of private notes.
-    p.need(approved<=issued<=stamp(r["created_at"])<=stamp(j["started_at"])<=start
-           <=stamp(rel.get("created_at"))<=pub<=end<=rs<=re<=done<=now<expires
+    # GitHub REST Release.created_at is the source commit date, not the
+    # draft creation or publication time. Only the trusted Publisher step,
+    # publication time, original asset times and subsequent byte readback
+    # establish issuance chronology. Keep metadata and drift checks intact.
+    p.need(stamp(rel.get("created_at"))<=pub
+           and approved<=issued<=stamp(r["created_at"])<=stamp(j["started_at"])<=start
+           <=pub<=end<=rs<=re<=done<=now<expires
            and pub<re and rel.get("updated_at")==rel.get("published_at")
            and stamp(r["created_at"])-issued<=dt.timedelta(hours=1),"PRIVATE_JOINT_CHRONOLOGY")
     for a in rel["assets"]:
