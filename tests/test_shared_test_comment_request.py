@@ -1,8 +1,15 @@
 import copy
+import contextlib
+import errno
+import io
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from shared_test_comment_request import (OWNER, CONTROL_PR, PREFIX, parse_owner_comment,
@@ -1590,6 +1597,127 @@ class TestApp101GeneratedHoldScope(unittest.TestCase):
                     "native_control_review.APP101_GENERATED_HOLD_BLOB", digest):
                 with self.assertRaises(ValueError): app101_generated_hold_surface(
                     prior, value, {**meta, "reviewed_blobs": {APP101_FLOW: digest}})
+
+
+class TestReviewReceipts(unittest.TestCase):
+    def invoke(self, *args, **extra):
+        import shared_test_comment_request as entry
+        env = {"GITHUB_RUN_ID": "71", "GITHUB_SHA": "b" * 40, **extra}
+        output = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["entry", *args]), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(entry.main(), 2)
+        log = output.getvalue()
+        self.assertNotIn("PRIVATE_SENTINEL", log)
+        self.assertEqual("VFTEST_OWNER_COMMENT_ADMISSION=BLOCKED" in log, not args)
+        return log
+
+    def receipt(self, *args, **extra):
+        log = self.invoke(*args, **extra)
+        rows = [json.loads(line.split("=", 1)[1]) for line in log.splitlines()
+                if line.startswith("VF_PHASE_RECEIPT=")]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row["lane"], row["run"], row["control"], row["identity"], row["outcome"]),
+                         ("shared-test", "71", "b" * 40, {}, "FAIL"))
+        return row
+
+    def test_admission_is_not_a_review(self):
+        row = self.receipt(GITHUB_EVENT_NAME="push")
+        self.assertEqual((row["phase"], row["reason"]), ("admission", "ADMISSION_DENIED"))
+        self.assertEqual(self.receipt("--run-PRIVATE_SENTINEL")["phase"], "invocation")
+
+    def test_verification_does_not_infer_a_ban_or_grant_retry(self):
+        for code, expected in [("HTTP_401", "API_HTTP_401"), ("HTTP_403", "API_HTTP_403_UNCLASSIFIED"),
+                               ("HTTP_404", "API_HTTP_404"), ("HTTP_429", "API_HTTP_429"),
+                               ("HTTP_503", "API_HTTP_5XX"), ("TRANSPORT_UNAVAILABLE", "API_TRANSPORT"),
+                               ("HTTP_403_PRIVATE_SENTINEL", "REVIEW_UNCLASSIFIED")]:
+            with self.subTest(code=code), patch("shared_test_actions_bridge.GithubApiHTTPS",
+                                                side_effect=InvalidTask("GITHUB_API_" + code)) as api:
+                row = self.receipt("--verify-gov-pr")
+                api.assert_called_once()
+                self.assertEqual((row["phase"], row["reason"]), ("verification", expected))
+                if code == "HTTP_403":
+                    self.assertEqual(row["next_action"], "REVIEW_AUTHORIZED_RESPONSE_NO_REPLAY")
+
+    def test_phase_errors_are_bounded_and_never_publish_inputs(self):
+        from shared_test_comment_request import CheckFailure
+        from shared_test_execution import PhaseResult
+        for failure, reason in [
+            (InvalidTask("GOV_CHECKOUT_IDENTITY"), "IDENTITY_NOT_VERIFIED"),
+            (OSError(errno.ENOSPC, "PRIVATE_SENTINEL"), "LOCAL_STORAGE_FULL"),
+            (PermissionError("PRIVATE_SENTINEL"), "LOCAL_ACCESS_DENIED"),
+            (subprocess.TimeoutExpired("PRIVATE_SENTINEL", 1), "CHECK_TIMEOUT"),
+            (CheckFailure("PRIVATE_SENTINEL", result=PhaseResult("test", 0, "EXIT_ZERO", b"")), "EXPECTED_PROOF_MISSING"),
+            (CheckFailure("test", result=PhaseResult("test", 1, "NETWORK_DNS", b"PRIVATE_SENTINEL")), "NETWORK_HINT"),
+            (CheckFailure("test", reason="PRIVATE_SENTINEL"), "REVIEW_UNCLASSIFIED"),
+            (ValueError("PRIVATE_SENTINEL"), "REVIEW_UNCLASSIFIED"),
+        ]:
+            with self.subTest(reason=reason), patch("shared_test_comment_request.run_dev02_review",
+                                                   side_effect=failure):
+                row = self.receipt("--run-dev02-review")
+                self.assertEqual((row["phase"], row["reason"]), ("review", reason))
+                self.assertNotIn("failed_step", row)
+
+    def test_missing_actions_context_and_unwritable_summary_keep_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("VF_PHASE_SUMMARY_UNAVAILABLE", self.invoke(GITHUB_STEP_SUMMARY=tmp))
+            self.assertIn("VF_PHASE_RECEIPT_UNAVAILABLE", self.invoke(GITHUB_SHA="PRIVATE_SENTINEL"))
+        with patch("shared_test_comment_request.run_gov_review",
+                   side_effect=InvalidTask("PRIVATE_SENTINEL\n::notice::fake")):
+            log = self.invoke("--run-gov-review", GITHUB_ACTIONS="true")
+        self.assertNotIn("::notice::", log)
+        self.assertIn("::error title=VF shared-test::phase=review reason=REVIEW_UNCLASSIFIED", log)
+
+    def test_real_native_step_failure_is_not_owner_rejection(self):
+        # Real temporary Git, pinned base/head/tree and child exit; no live request or private input.
+        from shared_test_comment_request import GOV_WORKFLOW
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tmp, *args], text=True).strip()
+            git("init", "-q")
+            workflow = root / GOV_WORKFLOW
+            workflow.parent.mkdir(parents=True)
+            scripts = root / "governance/agent"
+            scripts.mkdir(parents=True)
+            workflow.write_text("jobs:\n  example:\n    runs-on: ubuntu-24.04\n    steps:\n" + "".join(
+                f"      - name: {n}\n        run: python3 -B governance/agent/{n}.py\n"
+                for n in ("first", "second", "third")), encoding="utf-8")
+            (scripts / "first.py").write_text("print('PRIVATE_SENTINEL')\n")
+            (scripts / "second.py").write_text("raise SystemExit('PRIVATE_SENTINEL')\n")
+            (scripts / "third.py").write_text("open('ran-third', 'w').close()\n")
+            git("add", ".")
+            def commit():
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            base = commit()
+            git("update-ref", "refs/remotes/origin/main", base)
+            meta = dict(base=base, head=commit(), tree=git("rev-parse", "HEAD^{tree}"),
+                        body="PRIVATE_SENTINEL")
+            (root / "vf-gov-source-review.json").write_text(json.dumps(meta))
+            summary = root / "summary"
+            # Windows may only expose the current interpreter under python.exe.
+            run = subprocess.run
+            def child(argv, **kwargs):
+                if argv[0] == "python3":
+                    argv = [sys.executable, *argv[1:]]
+                return run(argv, **kwargs)
+            with contextlib.chdir(tmp), patch.object(subprocess, "run", child):
+                row = self.receipt("--run-gov-review", RUNNER_TEMP=tmp, PATH=os.environ["PATH"],
+                                   GITHUB_STEP_SUMMARY=str(summary))
+            self.assertEqual((row["phase"], row["reason"], row["failed_step"], row["next_action"]),
+                             ("review", "SOURCE_CHECK_FAILED", 2, "INSPECT_FAILED_CHECK_PRIVATELY"))
+            self.assertFalse((root / "ran-third").exists())
+            self.assertNotIn("PRIVATE_SENTINEL", summary.read_text())
+            self.assertIn(json.dumps(row, sort_keys=True, separators=(",", ":")), summary.read_text())
+            # A bounded demonstration for read-only clients. Never emit a live job receipt here.
+            sample = json.dumps({k: row[k] for k in ("phase", "reason", "failed_step", "next_action")},
+                                sort_keys=True)
+            print("SYNTHETIC_REVIEW_SELFTEST=" + sample)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print("::notice title=VF synthetic review self-test::Fixture only " + sample, flush=True)
 
 
 if __name__ == "__main__":
