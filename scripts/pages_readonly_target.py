@@ -175,13 +175,46 @@ def deployment_inventory(target, account, token, expected_id=None, allow_empty=F
     raise Denied("DEPLOYMENT_LIST_PAGE_BOUND")
 
 
-def project_read(target, account, token, opener=None):
+def web01_manual_sync_receipt(project):
+    """Fixed public identity receipt for the already executed WEB01 #25 sync.
+    No request-supplied source, marker, target or provider mutation.
+    Other canonical deployments remain valid for the ordinary generic probe.
+    """
+    source = "b89fadf812a97bd4b3f56a5d439d3e963a3ca95b"
+    marker = "VF-S03-APP-MANUAL-52786162177"
+    if project_identity(project) != "ac1b47017daf7f332b85f5cc256d39af09c9651d92fb8c73d132cb2bf3f36d17":
+        return {"status": "NOT_MATCHED", "reason": "PROJECT_IDENTITY"}
+    d = project.get("canonical_deployment")
+    if not isinstance(d, dict):
+        return {"status": "NOT_MATCHED", "reason": "CANONICAL_ABSENT"}
+    trigger = d.get("deployment_trigger")
+    stage = d.get("latest_stage")
+    if (not isinstance(trigger, dict) or not isinstance(stage, dict)
+            or d.get("environment") != "production" or stage.get("status") != "success"
+            or d.get("is_skipped") is not False or trigger.get("type") != "ad_hoc"):
+        return {"status": "NOT_MATCHED", "reason": "CANONICAL_STATUS"}
+    meta = trigger.get("metadata")
+    if not isinstance(meta, dict) or meta.get("branch") != "main" or meta.get("commit_hash") != source:
+        return {"status": "NOT_MATCHED", "reason": "CANONICAL_SOURCE"}
+    if meta.get("commit_message") != marker:
+        return {"status": "NOT_MATCHED", "reason": "MANUAL_MARKER"}
+    ident = d.get("id")
+    if (not isinstance(ident, str)
+            or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", ident)
+            or ident == "8e53e9ab-4597-40b3-ae48-5014b44de5f5"):
+        return {"status": "NOT_MATCHED", "reason": "DEPLOYMENT_ID"}
+    return {"status": "MATCHED", "deployment_id": ident, "source": source, "marker": marker}
+
+
+def project_read(target, account, token, opener=None, *, include_manual_identity=False):
     project = _read_project(target, account, token, opener)
     slug = TARGETS[target]
     result = {"target": target, "project": slug, "native_host": slug + ".pages.dev",
               "provider_read": "PASS", "provider_write": "NOT_TESTED"}
     if target in WEB01_SITES:
         result["project_sha256"] = project_identity(project)
+    if target == "W01_APP" and include_manual_identity:
+        result["web01_manual_sync_identity"] = web01_manual_sync_receipt(project)
     return result
 
 
@@ -193,8 +226,13 @@ def main():
         if len(sys.argv) != 2 or sys.argv[1] not in TARGETS:
             raise Denied("FIXED_PROJECT_REQUIRED")
         target = sys.argv[1]
-        result = project_read(target, account, token)
-        result["native_deployment_hosts"] = deployment_inventory(target, account, token, allow_empty=True)
+        result = project_read(target, account, token, include_manual_identity=True)
+        receipt = result.get("web01_manual_sync_identity", {})
+        matched = receipt.get("status") == "MATCHED"
+        result["native_deployment_hosts"] = deployment_inventory(
+            target, account, token, allow_empty=not matched,
+            expected_id=receipt["deployment_id"] if matched else None,
+            expected_source=receipt["source"] if matched else None)
         print(json.dumps(result, sort_keys=True))
         return 0
     except Denied as error:
