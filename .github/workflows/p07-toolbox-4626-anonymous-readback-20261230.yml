@@ -1,0 +1,66 @@
+name: TEMP P07 toolbox 4626 exact public byte readback
+on:
+  push:
+    branches:
+      - verify-p07-4626-anonymous-readback-20261230
+    paths:
+      - .github/workflows/p07-toolbox-4626-anonymous-readback-20261230.yml
+permissions: {}
+jobs:
+  anonymous-readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify six exact existing public files without credentials or executing downloads
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/p07-4626-readback.XXXXXXXX")"
+          cleanup() {
+            rm -rf -- "$tmp"
+            test ! -e "$tmp"
+            echo P07_PUBLIC_BYTE_READBACK_CLEANUP=PASS
+          }
+          trap cleanup EXIT
+          echo 'SOURCE=b26749fee529c531492618febaac5817a03cd0bb TREE=1a4532a73581fdc6ad6e9a9c9eaff97f2ae2cfa9'
+          fail=0
+          readback() {
+            local name="$1" version="$2" url="$3" size="$4" expected="$5" code actual bytes f
+            f="$tmp/$name"
+            if ! code="$(env -u GH_TOKEN -u GITHUB_TOKEN -u GITHUB_PAT curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --connect-timeout 15 --max-time 90 --retry 0 --output "$f" --write-out '%{http_code}' "$url")"; then
+              echo "READBACK=$name VERSION=$version RESULT=DOWNLOAD_FAILED HTTP=$code"
+              fail=1
+              return 0
+            fi
+            bytes="$(wc -c < "$f" | tr -d '[:space:]')"
+            actual="$(sha256sum "$f" | cut -d' ' -f1)"
+            if [[ "$code" != 200 || "$bytes" != "$size" || "$actual" != "$expected" ]]; then
+              echo "READBACK=$name VERSION=$version RESULT=IDENTITY_MISMATCH HTTP=$code BYTES=$bytes SHA256=$actual"
+              fail=1
+              return 0
+            fi
+            if [[ "$name" == TOOLBOX ]]; then
+              local blob
+              blob="$(git hash-object --no-filters "$f")"
+              if [[ "$blob" != c901e26e248513564831933fa99478fe55a84242 ]]; then
+                echo "READBACK=TOOLBOX RESULT=BLOB_MISMATCH BLOB=$blob"
+                fail=1
+                return 0
+              fi
+              echo "TOOLBOX_GIT_BLOB=$blob"
+            fi
+            echo "READBACK=$name VERSION=$version RESULT=PASS HTTP=$code BYTES=$bytes SHA256=$actual"
+          }
+          readback TOOLBOX V0.1.0 'https://raw.githubusercontent.com/llhzx2018/core-free-runner-public/main/installers/p07-toolbox.sh' 78036 a7da0ac4807db86ab558b16dc45f91c798e6061c4a40ef9a399fc19f710b328e
+          readback M01 0.1.0-ux3 'https://github.com/llhzx2018/core-free-runner-public/releases/download/p07-all-ux-v0.1.0-20261118/P07-M01-0.1.0-ux3.zip' 16260 13e79e7c7a4f1170c74da24e783804c3c2bda06fe6c46b768497694e826b3ed7
+          readback M02 2.1.1-ux4 'https://github.com/llhzx2018/core-free-runner-public/releases/download/p07-m02-v2.1.1-ux4-20261128/P07-M02-2.1.1-ux4.zip' 9511 1cae35bf31f119ae1ad891df4846503bbea45745ad8ac55678b666a35aaa35ad
+          readback M03 0.1.0-release146 'https://github.com/llhzx2018/core-free-runner-public/releases/download/p07-m03-v0.1.0-release146-20261122/P07-M03-0.1.0-release146.zip' 693468 7b3e46c651c5ce3597e4ab535fbdc734023fc1b706fe85189a344ee600514321
+          readback M04 0.1.0-ux5 'https://github.com/llhzx2018/core-free-runner-public/releases/download/p07-all-ux-v0.1.0-20261118/P07-M04-0.1.0-ux5.zip' 81811 2ff45c263f930e258a3c323b6c009e0973531d3f90a2e432a66aed704c9baa7d
+          readback M05 0.1.0-m05-ux16-runtime-identity-catalog 'https://github.com/llhzx2018/core-free-runner-public/releases/download/p07-m05-v0.1.0-ux16-runtime-identity-catalog-20261126/P07-M05-0.1.0-m05-ux16-runtime-identity-catalog.zip' 591130 5445a006327969ca9c3987680ae808def4a4991bd833a0ed176eeb5ab671c095
+          if ((fail)); then
+            echo P07_CURRENT_SIX_ANONYMOUS_READBACK=FAIL
+            exit 1
+          fi
+          echo P07_CURRENT_SIX_ANONYMOUS_READBACK=PASS
