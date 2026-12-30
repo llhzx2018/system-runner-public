@@ -411,6 +411,7 @@ APP101_PROFILES = {
     457: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     458: {APP101_FLOW: "modified"},
     459: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    460: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -909,19 +910,47 @@ APP101_STATIC_RESUME_SPANS = {
 }
 
 
+
+# Exact Checker captured-subset correction; same review function and gates.
+APP101_CHECKER_RESUME_IDENTITY = (
+    "b23e8a813e99adae6f3e85704ba62ef1def76570",
+    "2febb9dfcda82a92b819406d6087f254f23b2f89",
+    "9a220ae5e14342353f2046fd94dc6152feee1ab3",
+)
+APP101_CHECKER_RESUME_PRIOR = {
+    APP101_FLOW:"8584404ff7a3291efe24c0597734b3f93927ca44",
+    APP101_MOBILE:"919932eb2bf7203ecf85ca7f03f317845f15c7c0",
+}
+APP101_CHECKER_RESUME_BLOBS = {
+    APP101_FLOW:"d38876724a6d57645cdd434ad539508303ded22d",
+    APP101_MOBILE:"6b2191798707326588d7787c05a86804c8b8dbf9",
+}
+APP101_CHECKER_RESUME_SPANS = {
+    APP101_FLOW: ((669,669,669,673),(699,700,703,704),(896,897,900,901),
+        (911,912,915,916),(1099,1100,1103,1104),(1167,1168,1171,1172)),
+    APP101_MOBILE: ((302,302,302,309),(368,369,375,376),(370,371,377,378),
+        (379,379,386,387),(518,519,526,528),(520,521,529,530),
+        (537,538,546,548),(543,543,553,555)),
+}
+
+
 def app101_static_resume_identity(meta, blobs):
-    need(meta.get("pr")==459 and
-         (meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_STATIC_RESUME_IDENTITY and
-         set(meta.get("paths",()))==set(APP101_STATIC_RESUME_BLOBS) and
-         blobs==APP101_STATIC_RESUME_BLOBS,"CONTROL_STATIC_RESUME_IDENTITY")
+    pr=meta.get("pr")
+    need(pr in (459,460),"CONTROL_STATIC_RESUME_IDENTITY")
+    identity,expected=(APP101_CHECKER_RESUME_IDENTITY,APP101_CHECKER_RESUME_BLOBS) if pr==460 else (APP101_STATIC_RESUME_IDENTITY,APP101_STATIC_RESUME_BLOBS)
+    need((meta.get("base"),meta.get("head"),meta.get("tree"))==identity and
+         set(meta.get("paths",()))==set(expected) and
+         blobs==expected,"CONTROL_STATIC_RESUME_IDENTITY")
 
 
-def app101_static_resume_surface(path, old, new):
-    need(path in APP101_STATIC_RESUME_SPANS and blob_id(old)==APP101_STATIC_RESUME_PRIOR[path] and
-         blob_id(new)==APP101_STATIC_RESUME_BLOBS[path],"CONTROL_FROZEN_BLOB")
+def app101_static_resume_surface(path, old, new, pr=459):
+    need(pr in (459,460),"CONTROL_STATIC_RESUME_IDENTITY")
+    prior_blobs,blobs,spans,delta=(APP101_CHECKER_RESUME_PRIOR,APP101_CHECKER_RESUME_BLOBS,APP101_CHECKER_RESUME_SPANS,(4,12)) if pr==460 else (APP101_STATIC_RESUME_PRIOR,APP101_STATIC_RESUME_BLOBS,APP101_STATIC_RESUME_SPANS,(19,7))
+    need(path in spans and blob_id(old)==prior_blobs[path] and
+         blob_id(new)==blobs[path],"CONTROL_FROZEN_BLOB")
     prior,current=old.splitlines(keepends=True),new.splitlines(keepends=True)
-    need(len(current)==len(prior)+(19 if path==APP101_FLOW else 7),"CONTROL_STATIC_RESUME_SCOPE")
-    for lo,hi,start,end in reversed(APP101_STATIC_RESUME_SPANS[path]):
+    need(len(current)==len(prior)+delta[0 if path==APP101_FLOW else 1],"CONTROL_STATIC_RESUME_SCOPE")
+    for lo,hi,start,end in reversed(spans[path]):
         current[start:end]=prior[lo:hi]
     need(b"".join(current)==old,"CONTROL_STATIC_RESUME_SCOPE")
 
@@ -931,12 +960,12 @@ def app101_static_resume_review(root, gov, env, meta, git_bytes):
     app101_static_resume_identity(meta,meta["reviewed_blobs"])
     before={}
     after={}
-    for path in APP101_STATIC_RESUME_BLOBS:
+    for path in meta["reviewed_blobs"]:
         before[path]=git_bytes(root,"show",meta["base"]+":"+path)
         after[path]=(root/path).read_bytes()
         need(git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
              "CONTROL_REGULAR_BLOB")
-        app101_static_resume_surface(path,before[path],after[path])
+        app101_static_resume_surface(path,before[path],after[path],meta["pr"])
     old,new=yaml.safe_load(before[APP101_FLOW]),yaml.safe_load(after[APP101_FLOW])
     need(set(old["jobs"])==set(new["jobs"]),"CONTROL_JOB_SCOPE")
     old_trees=syntax_blocks(old["jobs"]["native"],root,env)
@@ -993,7 +1022,7 @@ def app101_reviewed_blobs(api, meta):
         app101_embed_receipt_identity(meta,blobs)
     if meta["pr"]==458:
         app101_reconciled_identity(meta,blobs)
-    if meta["pr"]==459:
+    if meta["pr"] in (459,460):
         app101_static_resume_identity(meta,blobs)
     return blobs
 
@@ -1134,7 +1163,7 @@ def app101_review(root, gov, env, meta, git_bytes):
         return app101_embed_receipt_review(root,gov,env,meta,git_bytes)
     if meta["pr"]==458:
         return app101_reconciled_review(root,gov,env,meta,git_bytes)
-    if meta["pr"]==459:
+    if meta["pr"] in (459,460):
         return app101_static_resume_review(root,gov,env,meta,git_bytes)
     blobs = meta.get("reviewed_blobs")
     expected = app101_profile(meta["pr"])
