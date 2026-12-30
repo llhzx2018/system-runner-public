@@ -410,6 +410,7 @@ APP101_PROFILES = {
     429: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     457: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     458: {APP101_FLOW: "modified"},
+    459: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -884,6 +885,68 @@ def app101_reconciled_review(root, gov, env, meta, git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+
+# Exact #385 static-only successor; reuse the existing private review.
+APP101_STATIC_RESUME_IDENTITY = (
+    "49247161591a80c9ce7a218b5c0d938566422f6e",
+    "0f1f04cff2e6ab3211080117ce1507ce0a992da5",
+    "83caa7753f05cacac7681f020972cf54e8b7245e",
+)
+APP101_STATIC_RESUME_PRIOR = {
+    APP101_FLOW:"d0dbb0651b5b60587a8750ac2eebda7116a510cf",
+    APP101_MOBILE:"18c87ad3023e7aea8942d3ef3128bc39efd176c0",
+}
+APP101_STATIC_RESUME_BLOBS = {
+    APP101_FLOW:"8584404ff7a3291efe24c0597734b3f93927ca44",
+    APP101_MOBILE:"919932eb2bf7203ecf85ca7f03f317845f15c7c0",
+}
+APP101_STATIC_RESUME_SPANS = {
+    APP101_FLOW: ((157,158,157,158),(602,603,602,604),(644,645,645,648),
+        (648,649,651,652),(650,651,653,654),(653,654,656,671),(655,657,672,674),
+        (658,660,675,677),(682,683,699,700),(1082,1082,1099,1100),
+        (1146,1147,1164,1165),(1149,1149,1167,1168)),
+    APP101_MOBILE: ((300,301,300,302),(486,487,487,488),(524,525,525,528),(532,533,535,540)),
+}
+
+
+def app101_static_resume_identity(meta, blobs):
+    need(meta.get("pr")==459 and
+         (meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_STATIC_RESUME_IDENTITY and
+         set(meta.get("paths",()))==set(APP101_STATIC_RESUME_BLOBS) and
+         blobs==APP101_STATIC_RESUME_BLOBS,"CONTROL_STATIC_RESUME_IDENTITY")
+
+
+def app101_static_resume_surface(path, old, new):
+    need(path in APP101_STATIC_RESUME_SPANS and blob_id(old)==APP101_STATIC_RESUME_PRIOR[path] and
+         blob_id(new)==APP101_STATIC_RESUME_BLOBS[path],"CONTROL_FROZEN_BLOB")
+    prior,current=old.splitlines(keepends=True),new.splitlines(keepends=True)
+    need(len(current)==len(prior)+(19 if path==APP101_FLOW else 7),"CONTROL_STATIC_RESUME_SCOPE")
+    for lo,hi,start,end in reversed(APP101_STATIC_RESUME_SPANS[path]):
+        current[start:end]=prior[lo:hi]
+    need(b"".join(current)==old,"CONTROL_STATIC_RESUME_SCOPE")
+
+
+def app101_static_resume_review(root, gov, env, meta, git_bytes):
+    import yaml
+    app101_static_resume_identity(meta,meta["reviewed_blobs"])
+    before={}
+    after={}
+    for path in APP101_STATIC_RESUME_BLOBS:
+        before[path]=git_bytes(root,"show",meta["base"]+":"+path)
+        after[path]=(root/path).read_bytes()
+        need(git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
+             "CONTROL_REGULAR_BLOB")
+        app101_static_resume_surface(path,before[path],after[path])
+    old,new=yaml.safe_load(before[APP101_FLOW]),yaml.safe_load(after[APP101_FLOW])
+    need(set(old["jobs"])==set(new["jobs"]),"CONTROL_JOB_SCOPE")
+    old_trees=syntax_blocks(old["jobs"]["native"],root,env)
+    new_trees=syntax_blocks(new["jobs"]["native"],root,env)
+    need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
+    compile(after[APP101_MOBILE],"<static-resume-control>","exec")
+    print("APP101_STATIC_RESUME_CONTROL_SURFACE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_profile(pr):
     """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
     need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
@@ -930,6 +993,8 @@ def app101_reviewed_blobs(api, meta):
         app101_embed_receipt_identity(meta,blobs)
     if meta["pr"]==458:
         app101_reconciled_identity(meta,blobs)
+    if meta["pr"]==459:
+        app101_static_resume_identity(meta,blobs)
     return blobs
 
 
@@ -1069,6 +1134,8 @@ def app101_review(root, gov, env, meta, git_bytes):
         return app101_embed_receipt_review(root,gov,env,meta,git_bytes)
     if meta["pr"]==458:
         return app101_reconciled_review(root,gov,env,meta,git_bytes)
+    if meta["pr"]==459:
+        return app101_static_resume_review(root,gov,env,meta,git_bytes)
     blobs = meta.get("reviewed_blobs")
     expected = app101_profile(meta["pr"])
     successor = meta["pr"] not in APP101_PROFILES
