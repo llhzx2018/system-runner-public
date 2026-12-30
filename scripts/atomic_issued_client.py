@@ -51,6 +51,19 @@ POLICIES = {
 }
 
 
+# Reviewed APP07 v0.1.9 predecessor transport/policy delta.  Preserve the
+# original profiles for every other product and version.  These are fixed
+# reviewed source digests, never hashes learned from the downloaded archive.
+# inputs() independently verifies the issued tag/tree and these exact source
+# bytes; inspect() and remote() then require the same bytes from the FULL.
+APP07_V019_PINS = {
+    "app/Shared/S02/RepositoryIdentity.php": "2d809ee091d2b2274003086bab46f80fe67ce9216b473dd4fe87d0a252cb4843",
+    "app/Shared/S02/GitHubClient.php": "8a403fa17c37062ccc755d179418abd3da9ceac7c1269398fa57cf0d229cfa7e",
+    "app/Support/PermanentUpdateSource.php": "5ffde32800153ad4368fe5c5e579282333a65e745776a5dda31db8d68ca7d950",
+    "app/Support/UpdateReleaseCredentialVerifier.php": "41a73bd0fe39e885c7e942d0087e1fbc3571312f63b1bedb16a237299270cab3",
+}
+
+
 def request(req):
     q = req.get("review")
     hashes = {"source", "tree", "channel_base", "channel_source", "channel_tree"}
@@ -107,6 +120,7 @@ def inputs(api, req):
     evidence.issued_metadata(project, path, prev, p.get(api, repo), p.get(api, ch), old,
         p.get(api, repo, "/git/ref/tags/" + tag),
         p.commit_tree(api, repo, prev["release_product_commit"], prev["release_product_tree"]))
+    verify_reviewed_source(api, repo, project, prev)
     full, = [a for a in old["assets"] if a["name"].lower().endswith(".zip") and "full" in a["name"].lower()]
     p.need(max(full["size"], facts["bytes"]) <= p.MAX_FILE, "ATOMIC_CLIENT_SIZE")
     return dict(request=req, facts=facts, baseline=prev, offer=m,
@@ -122,9 +136,30 @@ def read(root, req):
     p.write_private(root/"client.json", joint.canonical(data))
 
 
-def pins(project):
+def pins(project, version=None):
     core = COMPAT if project == "APP01" else SYS02
-    return {**{LAYOUT[project][1]+name: pin for name,pin in core.items()}, **POLICIES.get(project, {})}
+    selected = {**{LAYOUT[project][1]+name: pin for name,pin in core.items()}, **POLICIES.get(project, {})}
+    if project == "APP07" and version == "0.1.9":
+        selected.update(APP07_V019_PINS)
+    return selected
+
+
+def verify_reviewed_source(api, repo, project, predecessor):
+    """Compare the reviewed profile to Git-blob-verified issued source bytes.
+
+    The predecessor identity comes from the independently validated channel,
+    published release, tag and commit/tree, not a caller-provided pin list.
+    No PHP from this read is executed or staged for execution.
+    """
+    version = predecessor["target_version"]
+    if project != "APP07" or version != "0.1.9":
+        return
+    tree = predecessor["release_product_tree"]
+    for path, digest in pins(project, version).items():
+        source, blob = p.text_at(api, repo, tree, path)
+        raw = source.encode("utf-8")
+        p.need(p.blob(raw) == blob and p.sha(raw) == digest,
+               "ATOMIC_CLIENT_SOURCE_PIN")
 
 
 def extract(raw, project, version):
@@ -140,8 +175,9 @@ def extract(raw, project, version):
                    and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG), "ATOMIC_CLIENT_FILE")
             return z.read(entry)
         p.need(member(stamp).strip() == version.encode("ascii"), "ATOMIC_CLIENT_VERSION")
-        files = {k: member(k) for k in pins(project)}
-        p.need(all(p.sha(files[k]) == v for k,v in pins(project).items()), "ATOMIC_CLIENT_PIN")
+        expected = pins(project, version)
+        files = {k: member(k) for k in expected}
+        p.need(all(p.sha(files[k]) == v for k,v in expected.items()), "ATOMIC_CLIENT_PIN")
         return files
 
 
@@ -158,6 +194,8 @@ def inspect(root, req):
         (dest/name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         p.write_private(dest/name, body)
     p.write_private(root/"checked-client.json", joint.canonical(data))
+    if q["project"] == "APP07" and data["baseline"]["target_version"] == "0.1.9":
+        print("ATOMIC_CLIENT_REVIEWED_FULL_MEMBERS=PASS;SOURCE_PINS=8;ARCHIVE_PINS=8;PHP_EXECUTED=NO", flush=True)
 
 
 POLICY = r'''
@@ -199,9 +237,10 @@ def remote(root, req, run_php):
     p.need(raw == p.local_file(root, "checked-client.json") == p.local_file(root, "client.json"),
            "ATOMIC_CLIENT_INPUT_DRIFT")
     dest = root/"issued-core"
+    expected = pins(project, data["baseline"]["target_version"])
     p.need(dest.is_dir() and not dest.is_symlink() and not any(x.is_symlink() for x in dest.rglob("*"))
-           and {x.relative_to(dest).as_posix() for x in dest.rglob("*") if not x.is_dir()} == set(pins(project))
-           and all(p.sha(p.local_file(dest,k)) == v for k,v in pins(project).items()), "ATOMIC_CLIENT_PIN")
+           and {x.relative_to(dest).as_posix() for x in dest.rglob("*") if not x.is_dir()} == set(expected)
+           and all(p.sha(p.local_file(dest,k)) == v for k,v in expected.items()), "ATOMIC_CLIENT_PIN")
     if project in POLICIES:
         run_php(root, POLICY, [dest, root/"client.json"], "ATOMIC_ISSUED_POLICY=PASS")
     code = Path(__file__).with_name("atomic_issued_client.php").read_text(encoding="utf8")
