@@ -3,6 +3,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
+import tempfile
+from types import SimpleNamespace
+
 
 import yaml
 
@@ -10,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from s01_native_static import S01, OWNER, OID, APP101_FLOW, identity, authorize
 from native_control_review import static_adoption, APP102_REPO
+import shared_test_lock as lock
 
 
 class NativeStaticTests(unittest.TestCase):
@@ -77,3 +82,57 @@ class NativeStaticTests(unittest.TestCase):
             del new[True]["pull_request"]
             with self.assertRaises(ValueError):
                 static_adoption(old, new, name, pin)
+
+
+class SharedCapacityTests(unittest.TestCase):
+    def test_finite_shared_slice_headroom_preserves_existing_admission(self):
+        gib = 1024**3
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            aggregate = root / "vftest.slice"
+            group = aggregate / "runner.service"
+            group.mkdir(parents=True)
+            meminfo = root / "meminfo"
+
+            def budget(scope, limit, used):
+                (scope / "memory.max").write_text(str(limit * gib))
+                (scope / "memory.current").write_text(str(used * gib))
+
+            # host, runner used, aggregate limit/used, cores, disk, expected
+            cases = [
+                (12, 1, 16, 6, 6, 12, True),
+                (12, 1, 12, 3, 6, 12, False),
+                (12, 3, 16, 4, 6, 12, False),
+                (9, 1, 16, 3, 6, 12, False),
+                (12, 1, 16, 3, 5, 12, False),
+                (12, 1, 16, 3, 6, 11, False),
+                (12, 1, 12, 2, 6, 12, True),
+            ]
+            for host, used, limit, total, cores, disk, allowed in cases:
+                with self.subTest(host=host, used=used, limit=limit, total=total,
+                                  cores=cores, disk=disk):
+                    meminfo.write_text(f"MemAvailable: {host * gib // 1024} kB\n")
+                    budget(group, 12, used)
+                    budget(aggregate, limit, total)
+                    with patch.object(lock, "Path", return_value=meminfo), \
+                         patch.object(lock.os, "sched_getaffinity", return_value=set(range(cores))), \
+                         patch.object(lock.shutil, "disk_usage", return_value=SimpleNamespace(free=disk*gib)), \
+                         patch.dict(lock.os.environ, {"GITHUB_WORKSPACE": temporary}):
+                        if allowed:
+                            lock._capacity(group)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "^RESOURCE_CAPACITY$"):
+                                lock._capacity(group)
+            with patch.object(lock, "Path", return_value=meminfo), \
+                 patch.object(lock.os, "sched_getaffinity", return_value=set(range(6))), \
+                 patch.object(lock.shutil, "disk_usage", return_value=SimpleNamespace(free=12*gib)), \
+                 patch.dict(lock.os.environ, {"GITHUB_WORKSPACE": temporary}):
+                (aggregate / "memory.max").write_text("max")
+                with self.assertRaises(ValueError):
+                    lock._capacity(group)
+                (aggregate / "memory.max").unlink()
+                with self.assertRaises(FileNotFoundError):
+                    lock._capacity(group)
+                wrong = root / "runner.service"
+                with self.assertRaisesRegex(ValueError, "^CGROUP$"):
+                    lock._capacity(wrong)
