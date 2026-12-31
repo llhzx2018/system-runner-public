@@ -816,6 +816,8 @@ def run_p08_stack_contract():
 
 
 def _failure_reason(exc, phase):
+    if phase == "review" and type(exc) is ValueError and str(exc) == "CONTROL_WORKFLOW_SURFACE":
+        return "CONTROL_WORKFLOW_SURFACE"
     if isinstance(exc, CheckFailure):
         return exc.reason
     if isinstance(exc, SyntaxError):
