@@ -1,6 +1,7 @@
 """Read-only exact APP03 owning control PR review, not a product test or writer."""
 import ast
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import io
@@ -99,14 +100,54 @@ def review_file():
     return Path(os.environ["RUNNER_TEMP"])/"vf-p04-control-review.json"
 
 
+def _hosted_opt_in(old, new):
+    """Allow one narrowing of hosted events only. Derive the whole target from trusted main."""
+    expected = copy.deepcopy(old)
+    events = expected.get(True, expected.get("on"))
+    if not isinstance(events, dict) or set(events) != {"push", "pull_request", "issue_comment"}:
+        return False
+    if events["pull_request"] is not None or events["issue_comment"] != {"types": ["created"]}:
+        return False
+    push = events.pop("push")
+    if not isinstance(push, dict) or set(push) != {"branches"} or not isinstance(push["branches"], list):
+        return False
+    branches = push["branches"]
+    if not branches or any(b not in ("main", "develop") for b in branches):
+        return False
+    events.update(pull_request={"types": ["labeled"]}, workflow_dispatch=None)
+    refs = " || ".join(f"github.ref == 'refs/heads/{b}'" for b in ("main", "develop") if b in branches)
+    owner_gate = " && ".join(("github.event.repository.private", f"github.actor == '{OWNER}'",
+                              f"github.triggering_actor == '{OWNER}'", "github.run_attempt == 1"))
+    pr = " && ".join(("github.event_name == 'pull_request'", "github.event.label.name == 'vf-hosted-ci'",
+                      "github.event.pull_request.head.repo.full_name == github.repository"))
+    guard = f"{owner_gate} && (({pr}) || (github.event_name == 'workflow_dispatch' && ({refs})))"
+    changed = 0
+    for job in expected["jobs"].values():
+        if job.get("runs-on") != "ubuntu-24.04":
+            continue
+        prior = job.get("if", "")
+        if prior == "github.event_name != 'issue_comment'":
+            job["if"] = guard
+        elif re.fullmatch(r"github\.event_name == 'pull_request' && contains\(github\.head_ref, '[a-zA-Z0-9._-]+'\)", prior):
+            job["if"] = guard + " && " + prior
+        else:
+            return False
+        changed += 1
+    # Compare types as well as values (e.g. YAML false and integer zero).
+    return (changed > 0 and expected.keys() == new.keys() and
+            all(json.dumps(expected[k], sort_keys=True) == json.dumps(new[k], sort_keys=True)
+                for k in expected))
+
+
 def check_workflow(old_text, new_text, env, root):
     import yaml
     try:
         old, new = yaml.safe_load(old_text), yaml.safe_load(new_text)
     except Exception:
         raise ValueError("CONTROL_YAML_PARSE") from None
-    need(set(old["jobs"]) == set(new["jobs"]) and old.get(True,old.get("on")) == new.get(True,new.get("on")),
-         "CONTROL_WORKFLOW_SURFACE")
+    need(set(old["jobs"]) == set(new["jobs"]), "CONTROL_WORKFLOW_SURFACE")
+    if old.get(True, old.get("on")) != new.get(True, new.get("on")):
+        need(_hosted_opt_in(old, new), "CONTROL_WORKFLOW_SURFACE")
     j = new["jobs"]
     pre, native, write = (j[x] for x in ("p04-retain-preflight","native-p04-update-contract","p04-retain-write"))
     need(all(x["runs-on"] == ["vf-p04"] for x in (pre,native,write)), "CONTROL_WORKFLOW_RUNNER")
