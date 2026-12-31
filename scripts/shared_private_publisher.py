@@ -3770,6 +3770,43 @@ def dev03_history_log(run, job):
 DRAFT_WRITER_CONTRACT = b"SHARED_PUBLISHER_DRAFT_ROLE=WRITER_V1"
 
 
+def dev03_history_marker_shape(body):
+    """Finite structural diagnostic, never print the original log content.
+
+    Distinguish display wrappers around the fixed cleanup echo from an
+    unexpected machine marker. This does not change acceptance or authorize
+    any further request. Unknown bytes are never projected to the log.
+    """
+    cleanup = b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"
+    echo = b"echo " + cleanup
+    if body.count(echo) == 1:
+        before, after = body.split(echo)
+        # Fixed known presentations, not general unescaping or stripping.
+        def wrapper(value, suffix):
+            if not value:
+                return "NONE"
+            code = b"0m" if suffix else b"36;1m"
+            forms = ((b"\x1b[", "ANSI"), (b"^[[", "CARET"),
+                     (b"\\x1b[", "HEX_ESCAPE"), (b"\\u001b[", "UNICODE_ESCAPE"),
+                     (b"\\033[", "OCTAL_ESCAPE"), (b"\\e[", "E_ESCAPE"),
+                     ("\u241b[".encode("utf-8"), "CONTROL_PICTURE"),
+                     (b"[", "BARE_CSI"))
+            for start, label in forms:
+                if value == start + code:
+                    return label
+            return "OTHER"
+        return ("CLEANUP_ECHO;PREFIX=" + wrapper(before, False) +
+                ";SUFFIX=" + wrapper(after, True))
+    for marker, label in ((cleanup,"CLEANUP"),
+                          (b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;","PHASE"),
+                          (b"SHARED_PUBLISHER_STOP=","STOP"),
+                          (b"VF_PHASE_RECEIPT=","RECEIPT"),
+                          (b"SHARED_PUBLISHER_DRAFT_ROLE=","DRAFT_ROLE")):
+        if marker in body:
+            return label + ";POSITION=" + ("START" if body.startswith(marker) else "EMBEDDED")
+    return "OTHER"
+
+
 def dev03_history_lines(raw, run, control):
     # Bind actual timestamped output to the exact selected job and its
     # machine receipts. CLI presentation labels can be wrong (see the
@@ -3841,7 +3878,9 @@ def dev03_history_lines(raw, run, control):
                              "run":str(run)}, "DEV03_HISTORY_RECEIPT")
             receipts.append(phase)
         else:
-            need(body in expected, "DEV03_HISTORY_MARKER_BODY")
+            if body not in expected:
+                print("SHARED_PUBLISHER_HISTORY_MARKER_SHAPE=" + dev03_history_marker_shape(body), flush=True)
+                raise ValueError("DEV03_HISTORY_MARKER_BODY")
             need(body not in rows, "DEV03_HISTORY_MARKER_DUPLICATE")
             need(len(rows)<len(expected) and body==expected[len(rows)], "DEV03_HISTORY_MARKER_SEQUENCE")
             need(len(rows)==len(receipts), "DEV03_HISTORY_MARKER_RECEIPT_ORDER")
