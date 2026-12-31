@@ -5740,3 +5740,97 @@ class App102PublisherRecoveryTests(unittest.TestCase):
             routes["/git/commits/"+q["integrated_source"]]["parents"]=[{"sha":q["source"]},{"sha":r["merge"]}]
             with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_PRODUCT_MERGE"):
                 p.app102_recovery_identity(None,repo,q,original,integrated,[flow])
+
+
+class FrozenDevelopmentHistoryTests(unittest.TestCase):
+    def fixture(self):
+        q=req("DEV03","0.1.2")
+        q.update(action="verify",integrated_source="2"*40,integrated_tree="3"*40,
+                 resume_release_id=99,resume_issue=dict(run=20,job=21,head="4"*40),
+                 frozen_history=dict(live_source="5"*40,live_tree="6"*40,old_gov="7"*40,
+                                     origin_pr=9,merges=[17,16,18,19],resume_comment=42))
+        q["proofs"]=[dict(repo="OWNING",run=10,job=11,head="8"*40,attempt=1,step=p.DEV03_PRODUCT_STEP),
+                     dict(repo="OWNING",run=12,job=13,head="9"*40,attempt=1,step=p.DEV03_RETAIN_STEP),
+                     dict(repo="SYS03",run=18,job=19,head="4"*40,attempt=1,step=p.PUBLISHER_VERIFY_STEP)]
+        return q
+
+    def test_only_frozen_existing_draft_private_profile(self):
+        q=self.fixture()
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_PRIVATE"):
+            p.validate(p.PREFIX+json.dumps(q))
+        for key,value in (("version","0.1.3"),("project","APP08"),("action","issue")):
+            with self.assertRaises(ValueError):p.validate(p.PREFIX+json.dumps(dict(q,**{key:value})),private=True)
+        for key,value in (("origin_pr",10),("merges",[16,17,18,19]),("live_source",q["integrated_source"]),
+                          ("live_tree",q["integrated_tree"]),("resume_comment",0)):
+            bad=copy.deepcopy(q);bad["frozen_history"][key]=value
+            with self.assertRaises(ValueError):p.validate(p.PREFIX+json.dumps(bad),private=True)
+        ordinary={k:v for k,v in q.items() if k!="frozen_history"}
+        self.assertFalse(p.frozen_dev_history(ordinary))
+        with patch.object(p,"main_is",side_effect=ValueError("MAIN_DRIFT")):
+            with self.assertRaisesRegex(ValueError,"MAIN_DRIFT"):p.main_identity(None,p.profile("DEV03")[0],ordinary)
+
+    def test_exact_first_parent_history_and_disjoint_divergent_merge(self):
+        q=self.fixture();h=q["frozen_history"];repo,rid,_,_=p.profile("DEV03")
+        owner={"id":p.OID,"login":p.OWNER};same=dict(id=rid,full_name=repo,private=True)
+        def ident(i):return ("%040x"%i)
+        paths=[".github/workflows/asset-checks.yml","tooling/package.py","tooling/select_module.py","tooling/materialize.py"]
+        def ent(i):return ("blob","100644",ident(i),20)
+        old={path:ent(i+100) for i,path in enumerate(paths)}
+        routes={};trees={q["integrated_tree"]:old};cursor=q["integrated_source"];before=old
+        def commit(sha,tree,parents=()):
+            return dict(sha=sha,tree={"sha":tree},parents=[{"sha":v} for v in parents])
+        routes[(repo,"/git/commits/"+cursor)]=commit(cursor,q["integrated_tree"])
+        for i,(number,path) in enumerate(zip(h["merges"],paths)):
+            head=ident(200+i);merge=h["live_source"] if i==3 else ident(300+i)
+            mt=h["live_tree"] if i==3 else ident(400+i);ht=ident(500+i)
+            # #16's candidate forked before #17; only the disjoint path changed.
+            common=q["integrated_source"] if i==1 else cursor
+            ancestor=old if i==1 else before
+            proposed=dict(ancestor,**{path:ent(600+i)});after=dict(before,**{path:ent(600+i)})
+            trees[ht]=proposed;trees[mt]=after
+            routes[(repo,"/pulls/"+str(number))]=dict(number=number,state="closed",merged=True,
+                merge_commit_sha=merge,user=owner,merged_by=owner,base=dict(ref="main",repo=same),
+                head=dict(sha=head,repo=same),changed_files=1)
+            routes[(repo,"/git/commits/"+merge)]=commit(merge,mt,(cursor,head))
+            routes[(repo,"/git/commits/"+head)]=commit(head,ht,(common,))
+            routes[(repo,"/compare/"+cursor+"..."+head)]=dict(status="diverged" if i==1 else "ahead",
+                ahead_by=1,behind_by=2 if i==1 else 0,merge_base_commit={"sha":common})
+            routes[(repo,"/pulls/"+str(number)+"/files?per_page=100")]=[dict(filename=path,status="modified",sha=after[path][2])]
+            cursor,before=merge,after
+        routes[(p.GOV,"/compare/"+h["old_gov"]+"..."+q["gov"])]=dict(status="ahead",behind_by=0,merge_base_commit={"sha":h["old_gov"]})
+        def get(api,rr,path="",**kw):return routes[(rr,path)]
+        def text_at(api,rr,tree,path):return (q["version"],"x") if path=="VERSION" else ("authority",q["owning"])
+        with patch.object(p,"get",side_effect=get),patch.object(p,"tree_inventory",side_effect=lambda api,rr,tree:trees[tree]),patch.object(p,"main_is") as main,patch.object(p,"text_at",side_effect=text_at):
+            p.frozen_dev_main_history(None,repo,q)
+            main.assert_any_call(None,repo,h["live_source"])
+            row=routes[(repo,"/pulls/16/files?per_page=100")][0];sha=row["sha"];row["sha"]="0"*40
+            with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):p.frozen_dev_main_history(None,repo,q)
+            row["sha"]=sha
+            trees[h["live_tree"]]["VERSION"]=ent(999)
+            with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):p.frozen_dev_main_history(None,repo,q)
+            del trees[h["live_tree"]]["VERSION"]
+            with patch.object(p,"text_at",return_value=("wrong","wrong")):
+                with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_AUTHORITY"):p.frozen_dev_main_history(None,repo,q)
+
+    def test_original_resume_record_preserves_existing_draft_id_and_bytes(self):
+        q=self.fixture();h=q["frozen_history"];repo=p.profile("DEV03")[0]
+        previous={k:v for k,v in q.items() if k!="frozen_history"}
+        previous.update(action="resume",gov=h["old_gov"],control="8"*40)
+        owner={"id":p.OID,"login":p.OWNER}
+        c=dict(id=h["resume_comment"],user=owner,author_association="OWNER",
+               issue_url="https://api.github.com/repos/"+repo+"/issues/9",
+               created_at="2026-01-02T00:00:00Z",updated_at="2026-01-02T00:00:00Z")
+        def body(x):return "VF-S03-PRIVATE-V1 "+"9"*32+"\n"+p.PREFIX+json.dumps(x)
+        c["body"]=body(previous)
+        def get(api,rr,path="",**kw):
+            if rr==repo:return c
+            return dict(status="ahead",behind_by=0,merge_base_commit={"sha":previous["control"]})
+        issue={"created_at":"2026-01-01T00:00:00Z"}
+        with patch.object(p,"get",side_effect=get):
+            p.frozen_dev_old_resume(None,q,issue)
+            for k,v in (("resume_release_id",98),("hold","0"*40),("integrated_tree","0"*40)):
+                c["body"]=body(dict(previous,**{k:v}))
+                with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DRAFT"):p.frozen_dev_old_resume(None,q,issue)
+            c["body"]=body(previous);c["updated_at"]="2026-01-03T00:00:00Z"
+            with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DRAFT"):p.frozen_dev_old_resume(None,q,issue)

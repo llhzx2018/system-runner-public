@@ -546,6 +546,134 @@ def dev03_proofs(q):
                  for step in (DEV03_PRODUCT_STEP, DEV03_RETAIN_STEP))
 
 
+
+# Exactly the two frozen, previously approved development asset releases.
+# The current owning main is a separate identity, never a replacement for
+# the original tested source, integrated tree, assets or Draft notes.
+FROZEN_DEV_HISTORY = {
+    "DEV01": ("0.8.5",107,(108,109),frozenset({
+        ".github/workflows/ci.yml","scripts/installRegistry.mjs","scripts/installRegistryBundle.mjs",
+        "tests/consumer.test.mjs","tests/pages_bundle_test.py"})),
+    "DEV03": ("0.1.2",9,(17,16,18,19),frozenset({
+        ".github/workflows/asset-checks.yml","docs/assets/ASSET_CATALOG.json",
+        "tests/test_module_selection.py","tests/test_package.py","tooling/materialize.py",
+        "tooling/package.py","tooling/select_module.py"})),
+}
+
+
+def frozen_dev_history(q):
+    profile_row = FROZEN_DEV_HISTORY.get(q.get("project"))
+    return (profile_row is not None and q.get("version") == profile_row[0] and
+            "frozen_history" in q and q.get("action") in ("verify","resume") and
+            private_draft_recovery(q))
+
+
+def frozen_dev_history_request(q):
+    h = q.get("frozen_history")
+    need(frozen_dev_history(q) and isinstance(h,dict) and
+         set(h) == {"live_source","live_tree","old_gov","origin_pr","merges","resume_comment"} and
+         all(match(HEX,h[k]) for k in ("live_source","live_tree","old_gov")) and
+         pos(h["origin_pr"]) and pos(h["resume_comment"]) and isinstance(h["merges"],list) and
+         all(pos(n) for n in h["merges"]) and h["live_source"] != q.get("integrated_source"),
+         "FROZEN_DEV_HISTORY_REQUEST")
+    _,number,merges,_ = FROZEN_DEV_HISTORY[q["project"]]
+    need(h["origin_pr"] == number and h["merges"] == list(merges) and
+         h["live_tree"] != q.get("integrated_tree") and pos(q.get("resume_release_id")),
+         "FROZEN_DEV_HISTORY_REQUEST")
+    if q["project"] == "DEV01":
+        need(q["reviewed_control"]["pr"] == number and q["reviewed_control"]["merge"] == q["integrated_source"],
+             "FROZEN_DEV_HISTORY_REQUEST")
+    return h
+
+
+def frozen_dev_main_history(api,repo,q):
+    h = frozen_dev_history_request(q)
+    need(repo == profile(q["project"])[0], "FROZEN_DEV_HISTORY_SCOPE")
+    main_is(api,repo,h["live_source"])
+    _,_,numbers,allowed = FROZEN_DEV_HISTORY[q["project"]]
+    old = q["integrated_source"]
+    old_tree = q["integrated_tree"]
+    commit_tree(api,repo,old,old_tree)
+    before = tree_inventory(api,repo,old_tree)
+    history = {old:before}
+    cursor = old
+    for number in numbers:
+        pr = get(api,repo,"/pulls/"+str(number))
+        rid = profile(q["project"])[1]
+        need(pr.get("number") == number and pr.get("state") == "closed" and pr.get("merged") is True and
+             owner(pr.get("user",{})) and owner(pr.get("merged_by",{})) and pr.get("base",{}).get("ref") == "main" and
+             all(pr.get(side,{}).get("repo",{}).get("id") == rid and pr[side]["repo"].get("full_name") == repo and
+                 pr[side]["repo"].get("private") is True for side in ("head","base")), "FROZEN_DEV_HISTORY_PR")
+        merge,head = pr.get("merge_commit_sha"),pr.get("head",{}).get("sha")
+        need(match(HEX,merge) and match(HEX,head) and len({cursor,head,merge}) == 3 and merge not in history,
+             "FROZEN_DEV_HISTORY_MERGE")
+        row = get(api,repo,"/git/commits/"+merge)
+        tree = row.get("tree",{}).get("sha")
+        need(row.get("sha") == merge and match(HEX,tree) and
+             [v.get("sha") for v in row.get("parents",[])] == [cursor,head],"FROZEN_DEV_HISTORY_MERGE")
+        candidate = get(api,repo,"/git/commits/"+head)
+        ht = candidate.get("tree",{}).get("sha")
+        need(candidate.get("sha") == head and match(HEX,ht),"FROZEN_DEV_HISTORY_MERGE")
+        relation = get(api,repo,"/compare/"+cursor+"..."+head)
+        common = relation.get("merge_base_commit",{}).get("sha")
+        need(relation.get("too_large") is not True and relation.get("status") in ("ahead","diverged") and
+             pos(relation.get("ahead_by")) and common in history and
+             ((common == cursor and relation.get("status") == "ahead" and relation.get("behind_by") == 0) or
+              (common != cursor and relation.get("status") == "diverged" and pos(relation.get("behind_by")))),
+             "FROZEN_DEV_HISTORY_ANCESTRY")
+        after, proposed = tree_inventory(api,repo,tree),tree_inventory(api,repo,ht)
+        ancestor = history[common]
+        delta = {k for k in set(before)|set(after) if before.get(k) != after.get(k)}
+        candidate_delta = {k for k in set(ancestor)|set(proposed) if ancestor.get(k) != proposed.get(k)}
+        need(bool(delta) and delta == candidate_delta and delta <= allowed and
+             all(before.get(k) == ancestor.get(k) and after.get(k) == proposed.get(k) and
+                 all(isinstance(v,tuple) and v[:2] == ("blob","100644") and 0 < v[3] <= 2*1024*1024
+                     for v in (before.get(k),after.get(k))) for k in delta),"FROZEN_DEV_HISTORY_DIFF")
+        files = get(api,repo,"/pulls/"+str(number)+"/files?per_page=100")
+        need(isinstance(files,list) and len(files) == pr.get("changed_files") == len(delta) and
+             {v.get("filename") for v in files} == delta and
+             all(v.get("status") == "modified" and v.get("sha") == after[v["filename"]][2] for v in files),
+             "FROZEN_DEV_HISTORY_DIFF")
+        cursor,before = merge,after
+        history[cursor] = before
+    need(cursor == h["live_source"] and tree == h["live_tree"],"FROZEN_DEV_HISTORY_TIP")
+    need(text_at(api,repo,h["live_tree"],"VERSION")[0].strip() == q["version"] and
+         text_at(api,repo,h["live_tree"],"docs/authority/CURRENT.md")[1] == q["owning"],
+         "FROZEN_DEV_HISTORY_AUTHORITY")
+    # Current GOV remains live. The original issue's old GOV identity is
+    # compared separately and later matched to the authenticated old request.
+    relation = get(api,GOV,"/compare/"+h["old_gov"]+"..."+q["gov"])
+    need(relation.get("too_large") is not True and relation.get("status") in ("ahead","identical") and
+         relation.get("behind_by") == 0 and relation.get("merge_base_commit",{}).get("sha") == h["old_gov"],
+         "FROZEN_DEV_HISTORY_AUTHORITY")
+    main_is(api,GOV,q["gov"])
+    main_is(api,repo,h["live_source"])
+
+
+def frozen_dev_old_resume(api,q,issue_comment):
+    """Bind the already recorded Draft ID to an original unedited private
+    resume record. This is a GET-only historical check, never a replay."""
+    h = frozen_dev_history_request(q)
+    repo = profile(q["project"])[0]
+    c = get(api,repo,"/issues/comments/"+str(h["resume_comment"]))
+    need(c.get("id") == h["resume_comment"] and owner(c.get("user",{})) and
+         c.get("author_association") == "OWNER" and c.get("issue_url") ==
+         "https://api.github.com/repos/"+repo+"/issues/"+str(h["origin_pr"]) and
+         isinstance(c.get("created_at"),str) and c["created_at"] == c.get("updated_at") and
+         c["created_at"] >= issue_comment["created_at"],"FROZEN_DEV_HISTORY_DRAFT")
+    body = c.get("body")
+    found = re.fullmatch(r"VF-S03-PRIVATE-V1 [a-f0-9]{32}\n("+re.escape(PREFIX)+r"[^\n]+)",body or "")
+    need(found is not None,"FROZEN_DEV_HISTORY_DRAFT")
+    previous = validate(found[1],private=True)
+    expected = {k:v for k,v in q.items() if k != "frozen_history"}
+    expected.update(action="resume",gov=h["old_gov"],control=previous["control"])
+    need(previous == expected,"FROZEN_DEV_HISTORY_DRAFT")
+    relation = get(api,REPO,"/compare/"+previous["control"]+"..."+q["control"])
+    need(relation.get("too_large") is not True and relation.get("status") in ("ahead","identical") and
+         relation.get("behind_by") == 0 and relation.get("merge_base_commit",{}).get("sha") == previous["control"],
+         "FROZEN_DEV_HISTORY_DRAFT")
+
+
 def validate(body, *, private=False):
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
     q = load(body[len(PREFIX):])
@@ -590,6 +718,9 @@ def validate(body, *, private=False):
     module_fields = fields | {"consumer_source", "consumer_tree"}
     history_fields = (module_fields if sys02_module(q) else
                       reviewed_fields if dev01_split_recovery(q) else dual_fields)
+    if "frozen_history" in q:
+        need(private and frozen_dev_history(q), "FROZEN_DEV_HISTORY_PRIVATE")
+        history_fields = history_fields | {"frozen_history"}
     history_resume = (private and private_draft_profile(q)
                       and set(q) == history_fields | {"resume_release_id", "resume_issue"}
                       and q.get("action") in ("verify", "resume")
@@ -700,6 +831,9 @@ def validate(body, *, private=False):
                  for v in q["proofs"] if v["repo"] == "OWNING"), "APP02_ACCEPTANCE_HEAD")
         need(q["action"] == "verify" or any(v["step"] != PUBLISHER_VERIFY_STEP
              for v in q["proofs"]), "APP02_ACCEPTANCE_REQUIRED")
+    if "frozen_history" in q:
+        need(history_resume, "FROZEN_DEV_HISTORY_REQUEST")
+        frozen_dev_history_request(q)
     if app03_adjacent_merge(q):
         need(private, "APP03_PRIVATE_REQUIRED")
         app03_owning_parent(q)
@@ -2035,7 +2169,7 @@ def dev01_control_identity(api, repo, q, original, integrated, changed):
                              r["pr"], original, integrated, latest_head=r["source"])
     if dev01_split_recovery(q):
         dev01_recovered_control(api,repo,q,r,history)
-        main_is(api,repo,q["integrated_source"])
+        main_is(api,repo,q["frozen_history"]["live_source"] if frozen_dev_history(q) else q["integrated_source"])
         return
 
     # Existing owning entry provides independent preflight, package and retain
@@ -2134,7 +2268,10 @@ def app07_exact_main_identity(api, repo, q, merged):
 def main_identity(api, repo, q):
     integrated_source = q.get("integrated_source", q["source"])
     integrated_tree = q.get("integrated_tree", q["tree"])
-    main_is(api, repo, integrated_source)
+    if frozen_dev_history(q):
+        frozen_dev_main_history(api,repo,q)
+    else:
+        main_is(api, repo, integrated_source)
     source_commit = commit_tree(api, repo, q["source"], q["tree"])
     integrated_commit = (source_commit if integrated_source == q["source"] and integrated_tree == q["tree"]
                          else commit_tree(api, repo, integrated_source, integrated_tree))
@@ -3012,7 +3149,7 @@ class App03MergeEvidence:
               r"/commits/[0-9a-f]{40}/pulls\?per_page=100")
 
     def __init__(self, api, records=None, *, project="APP03"):
-        need(project in ("APP03","DEV01","APP07","APP08","APP102"),"PRIVATE_REVIEW_SCOPE")
+        need(project in ("APP03","DEV01","APP07","APP08","APP102","DEV03"),"PRIVATE_REVIEW_SCOPE")
         self.prefix = "repos/" + profile(project)[0]
         self.api = api
         self.collect = records is None
@@ -3101,17 +3238,24 @@ def public_input(body):
     return ticket
 
 
-def private_request(api, ticket, event, *, historical=False):
+def private_request(api, ticket, event, *, historical=False, frozen=None):
     """Resolve only an unedited owner request on the private main merge PR."""
     repo = scope(api, ticket["project"])
     main = get(api, repo, "/git/ref/heads/main")["object"]["sha"]
     need(match(HEX, main), "PRIVATE_MAIN")
+    if frozen is not None:
+        h = frozen_dev_history_request(frozen)
+        need(historical and ticket["project"] == frozen["project"] and ticket["action"] in ("verify","issue") and
+             main == h["live_source"], "FROZEN_DEV_HISTORY_PRIVATE")
+        main = frozen["integrated_source"]
     prs = get(api, repo, "/commits/" + main + "/pulls?per_page=100")
     need(isinstance(prs, list) and len(prs) < 100, "PRIVATE_PRS")
     matches = [r for r in prs if r.get("merge_commit_sha") == main and r.get("state") == "closed"
                and r.get("base", {}).get("ref") == "main" and owner(r.get("user", {}))]
     need(len(matches) == 1 and pos(matches[0]["number"]), "PRIVATE_MERGE")
     number = str(matches[0]["number"])
+    if frozen is not None:
+        need(number == str(h["origin_pr"]), "FROZEN_DEV_HISTORY_PRIVATE")
     pr = get(api, repo, "/pulls/" + number)
     need(pr.get("merged") is True and pr["merge_commit_sha"] == main and
          owner(pr["merged_by"]) and owner(pr["user"]) and pr["base"]["ref"] == "main" and
@@ -3137,6 +3281,11 @@ def private_request(api, ticket, event, *, historical=False):
          row["issue_url"] == "https://api.github.com/repos/" + repo + anchor and
          row["created_at"] <= event["created_at"], "PRIVATE_OWNER")
     q = validate(row["body"][len(prefix):], private=True)
+    if frozen_dev_history(q):
+        h = frozen_dev_history_request(q)
+        need(not historical and frozen is None and h["live_source"] == main and number == str(h["merges"][-1]) and
+             all(q[k] == ticket[k] for k in ("project","control","action")), "FROZEN_DEV_HISTORY_PRIVATE")
+        return {"comment":row["id"],"created":row["created_at"],"request":q}
     binding = (q["source"] == main if ticket["project"]=="SYS02" else
                q["source"]==pr["head"]["sha"] and ((number=="448" and app101_release_transition(q)) or
                (theme_patch(q) and pr["head"]["ref"]=="release/"+q["version"]+"-candidate"))
@@ -3498,7 +3647,7 @@ def resume_publish(api, q, root):
     print("SHARED_PUBLISHER_RELEASE=" + str(rid), flush=True)
 
 
-def dev01_prior_verify(api,q, *, project="DEV01"):
+def dev01_prior_verify(api,q, *, project="DEV01", frozen=None):
     need(project in ("DEV01", "DEV03", "APP07", "APP08", "SYS02", "APP101", "APP102") and q["project"] == project, "PRIVATE_VERIFY_PROJECT")
     refs=[p for p in q["proofs"] if p["repo"]=="SYS03" and p["attempt"]==1 and
           p["step"]=="Read-only verify approved Private originals and owning identity"]
@@ -3520,7 +3669,7 @@ def dev01_prior_verify(api,q, *, project="DEV01"):
     ticket=public_input(comment.get("body"))
     need("private_ticket" in ticket and ticket["action"]=="verify" and ticket["project"]==project
          and ticket["control"]==q["control"],"DEV01_RECOVERY_VERIFY_RUN")
-    prior=private_request(api,ticket,comment,historical=True)["request"]
+    prior=private_request(api,ticket,comment,historical=True,**({"frozen":frozen} if frozen is not None else {}))["request"]
     need(prior=={**q,"action":"verify","proofs":[p for p in q["proofs"] if p!=proof]},
          "DEV01_RECOVERY_VERIFY_IDENTITY")
 
@@ -3722,10 +3871,15 @@ def private_resume_prior_issue(api, q):
     ticket = public_input(comment.get("body"))
     need(ticket.get("project") == q["project"] and ticket.get("action") == "issue"
          and ticket.get("control") == r["head"] and "private_ticket" in ticket, "DEV03_RESUME_OWNER")
-    previous = private_request(api, ticket, comment, historical=True)["request"]
-    expected = {k:v for k,v in q.items() if k not in ("resume_issue", "resume_release_id")}
+    frozen = q if frozen_dev_history(q) else None
+    previous = private_request(api, ticket, comment, historical=True,**({"frozen":frozen} if frozen is not None else {}))["request"]
+    expected = {k:v for k,v in q.items() if k not in ("resume_issue", "resume_release_id", "frozen_history")}
     expected.update(action="issue", control=r["head"])
+    if frozen is not None:
+        expected["gov"] = frozen_dev_history_request(q)["old_gov"]
     need(previous == expected, "DEV03_RESUME_IDENTITY")
+    if frozen is not None:
+        frozen_dev_old_resume(api,q,comment)
     same_control = r["head"] == q["control"]
     if not same_control:
         relation = get(api, REPO, "/compare/" + r["head"] + "..." + q["control"])
@@ -3761,7 +3915,8 @@ def private_resume_prior_issue(api, q):
     # machine-proved visibility-pending outcome may omit it. This does not
     # certify the Draft or bypass the fresh live writer inventory gate.
     need(not same_control or (pending and writer_contract), "DEV03_RESUME_CONTROL")
-    dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project=q["project"])
+    dev03_resume_read("PRIOR_VERIFY", dev01_prior_verify, api, previous, project=q["project"],
+                      **({"frozen":frozen} if frozen is not None else {}))
     return writer_contract
 
 
@@ -5043,7 +5198,7 @@ def execute_phase(phase, q, c, number):
                 raise ValueError("APP07_HOLD_PHASE")
             print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
             return
-        split_review = "private" in mark and (q["project"] == "APP03" and "reviewed_control" in q or dev01_split_recovery(q) or app07_controlled(q) or app08_recovery(q) or app102_recovery(q))
+        split_review = "private" in mark and (q["project"] == "APP03" and "reviewed_control" in q or dev01_split_recovery(q) or app07_controlled(q) or app08_recovery(q) or app102_recovery(q) or frozen_dev_history(q))
         if split_review and phase in ("recheck", "issue", "resume"):
             raw = local_file(root, "merged-control.json")
             mark["merge_evidence"] = sha(raw)
