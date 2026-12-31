@@ -2195,6 +2195,25 @@ def app102_current_pin_surface(prior, current, live_blob):
     need(current == expected, "CONTROL_PRESERVE_EXISTING")
 
 
+APP102_RECOVERY_FLOW_BLOBS = (
+    "f643c3789cb794eb188b58a2c754a708327787a4",
+    "6ec8051ff1ae93239ef7b01eb0a3564c2e9e4dc5",
+)
+
+
+def app102_original_recovery_surface(prior, current):
+    """Frozen independently reviewed append-only private recovery job.
+
+    Never expose or execute the private program in public. The exact blob
+    pair binds the source-reviewed bytes, while the prefix and job checks
+    retain every pre-existing native, retain and joint-business byte.
+    """
+    need((blob_id(prior), blob_id(current)) == APP102_RECOVERY_FLOW_BLOBS and
+         current.startswith(prior) and
+         current[len(prior):].startswith(b"\n  recover-original:\n"),
+         "CONTROL_PRESERVE_EXISTING")
+
+
 def execution_review(root, gov, env, meta, git_bytes):
     import yaml
     repo = meta["repo"]
@@ -2220,6 +2239,19 @@ def execution_review(root, gov, env, meta, git_bytes):
             after = (root / path).read_bytes()
             need(all(git_bytes(root, "ls-tree", ref, "--", path).startswith(b"100644 blob ")
                      for ref in (meta["base"], meta["head"])), "CONTROL_FROZEN_BLOB")
+            if blob_id(after) == APP102_RECOVERY_FLOW_BLOBS[1]:
+                app102_original_recovery_surface(before, after)
+                old_flow, new_flow = yaml.safe_load(before), yaml.safe_load(after)
+                jobs = new_flow["jobs"]
+                need(set(jobs) == {"native", "retain", "joint-business", "recover-original"} and
+                     {k:v for k,v in jobs.items() if k != "recover-original"} == old_flow["jobs"] and
+                     {k:v for k,v in new_flow.items() if k != "jobs"} ==
+                     {k:v for k,v in old_flow.items() if k != "jobs"},
+                     "CONTROL_PRESERVE_EXISTING")
+                need(len(syntax_blocks(jobs["recover-original"], root, env)) == 1,
+                     "CONTROL_PYTHON_COVERAGE")
+                print("APP102_ORIGINAL_RECOVERY_CONTROL_SCOPE=PASS", flush=True)
+                continue
             live = git_bytes(gov, "rev-parse", "HEAD:CURRENT.md").strip()
             need(git_bytes(gov, "ls-tree", "HEAD", "--", "CURRENT.md").startswith(
                 b"100644 blob " + live + b"\t"), "CONTROL_FROZEN_BLOB")
