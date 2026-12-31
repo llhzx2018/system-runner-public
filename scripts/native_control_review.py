@@ -175,7 +175,25 @@ APP102_JOINT_CACHE_BLOBS = {
 APP102_JOINT_CACHE_DIFF = dict.fromkeys(APP102_JOINT_CACHE_BLOBS,"modified")
 
 
+APP102_JOINT_HANDOFF_IDENTITY = (
+    "0f5c6eb06fde4911c197ab05f4e29a587e4e890c",
+    "6800c490700d483efca10aa937d2f586df984452",
+    "f5bab8b7f9418f0d48e839bf9ed3c09658b144a6",
+)
+APP102_JOINT_HANDOFF_INPUT = "tests/s01-joint-issued-inputs.py"
+APP102_JOINT_HANDOFF_BLOBS = {
+    APP102_FLOW:"3658ff08a457d2c641642c9a60e36f03c23f175a",
+    APP102_JOINT_NATIVE:"c58e2ed35dd746e355d01f27486cd3d2ec32ccc9",
+    APP102_JOINT_HANDOFF_INPUT:"b1032ee0763f21acf2d883d308f36a334775d854",
+}
+APP102_JOINT_HANDOFF_DIFF = dict.fromkeys(APP102_JOINT_HANDOFF_BLOBS,"modified")
+
+
 def app102_joint_identity(meta, blobs):
+    if (meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_HANDOFF_IDENTITY:
+        need(meta.get("pr")==484 and set(meta.get("paths",()))==set(APP102_JOINT_HANDOFF_DIFF)
+             and blobs==APP102_JOINT_HANDOFF_BLOBS,"CONTROL_FROZEN_IDENTITY")
+        return APP102_JOINT_HANDOFF_DIFF
     if (meta.get("base"),meta.get("head"),meta.get("tree")) == APP102_JOINT_CACHE_IDENTITY:
         need(meta.get("pr")==483 and set(meta.get("paths",()))==set(APP102_JOINT_CACHE_DIFF)
              and blobs==APP102_JOINT_CACHE_BLOBS,"CONTROL_FROZEN_IDENTITY")
@@ -296,8 +314,11 @@ def app102_joint_successor_surface(old,new):
 
 def app102_joint_ffmpeg_surface(old,new,pr=475):
     import yaml
-    need(pr in (475,476,477,478,479,480,481,482,483),"CONTROL_FROZEN_IDENTITY")
+    need(pr in (475,476,477,478,479,480,481,482,483,484),"CONTROL_FROZEN_IDENTITY")
     prior,current,prev_branch,next_branch = (
+        (APP102_JOINT_CACHE_BLOBS,APP102_JOINT_HANDOFF_BLOBS,
+         b'"fix/s01-joint-cache-only-wheels"',b'"fix/s01-joint-verified-wheel-handoff"')
+        if pr==484 else
         (APP102_JOINT_INSTALL_BLOBS,APP102_JOINT_CACHE_BLOBS,
          b'"fix/s01-joint-native-m3u8-exact-install"',b'"fix/s01-joint-cache-only-wheels"')
         if pr==483 else
@@ -335,6 +356,11 @@ def app102_joint_ffmpeg_surface(old,new,pr=475):
                       (prior[APP102_JOINT_NATIVE].encode(),current[APP102_JOINT_NATIVE].encode(),1)):
         need(body.count(a)==count,"CONTROL_FROZEN_BLOB")
         body=body.replace(a,b)
+    if pr==484:
+        a=APP102_JOINT_BLOBS[APP102_JOINT_HANDOFF_INPUT].encode()
+        b=APP102_JOINT_HANDOFF_BLOBS[APP102_JOINT_HANDOFF_INPUT].encode()
+        need(body.count(a)==1,"CONTROL_FROZEN_BLOB")
+        body=body.replace(a,b)
     need(new==old[:start]+body,"CONTROL_PRESERVE_EXISTING")
     before,after=yaml.safe_load(old),yaml.safe_load(new)
     before["jobs"].pop("joint-business")
@@ -345,7 +371,7 @@ def app102_joint_ffmpeg_surface(old,new,pr=475):
 
 def app102_joint_review(root, gov, env, meta, git_bytes):
     delta=app102_joint_identity(meta,meta["reviewed_blobs"])
-    successor=meta["pr"] in (474,475,476,477,478,479,480,481,482,483)
+    successor=meta["pr"] in (474,475,476,477,478,479,480,481,482,483,484)
     for path,digest in meta["reviewed_blobs"].items():
         raw=(root/path).read_bytes()
         need(blob_id(raw)==digest and git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
@@ -359,7 +385,8 @@ def app102_joint_review(root, gov, env, meta, git_bytes):
         for path,digest in APP102_JOINT_BLOBS.items():
             if path not in delta:
                 need(blob_id((root/path).read_bytes())==digest,"CONTROL_FROZEN_BLOB")
-        prior=(APP102_JOINT_INSTALL_BLOBS if meta["pr"]==483 else
+        prior=(APP102_JOINT_CACHE_BLOBS if meta["pr"]==484 else
+               APP102_JOINT_INSTALL_BLOBS if meta["pr"]==483 else
                APP102_JOINT_ISSUED_BLOBS if meta["pr"]==482 else
                APP102_JOINT_LICENSED_BLOBS if meta["pr"]==481 else
                APP102_JOINT_RUNTIME_BLOBS if meta["pr"]==480 else
@@ -370,7 +397,10 @@ def app102_joint_review(root, gov, env, meta, git_bytes):
                APP102_JOINT_SUCCESSOR_BLOBS if meta["pr"]==475 else APP102_JOINT_BLOBS)
         need(blob_id(git_bytes(root,"show",meta["base"]+":"+APP102_JOINT_NATIVE))==
              prior[APP102_JOINT_NATIVE],"CONTROL_FROZEN_BLOB")
-        joint=app102_joint_ffmpeg_surface(before,after,meta["pr"]) if meta["pr"] in (475,476,477,478,479,480,481,482,483) else app102_joint_successor_surface(before,after)
+        if meta["pr"]==484:
+            need(blob_id(git_bytes(root,"show",meta["base"]+":"+APP102_JOINT_HANDOFF_INPUT))==
+                 APP102_JOINT_BLOBS[APP102_JOINT_HANDOFF_INPUT],"CONTROL_FROZEN_BLOB")
+        joint=app102_joint_ffmpeg_surface(before,after,meta["pr"]) if meta["pr"] in (475,476,477,478,479,480,481,482,483,484) else app102_joint_successor_surface(before,after)
     else:
         joint=app102_joint_surface(before,after)
         result=subprocess.run(["php","-l","tests/s01-joint-issued-fixture.php"],cwd=root,env=env,
@@ -2185,8 +2215,9 @@ def _review_metadata(api, repo, source, tree):
                                     profile=("llhzx2018/"+repo, rid, set(APP101_PROOF_DIFF)))
             blobs = app101_proof_reviewed(api, meta)
             return dict(meta, repo=repo, reviewed_blobs=blobs, product_proof=True)
-        if repo == APP102_REPO and (source,tree) in (APP102_JOINT_IDENTITY[1:],APP102_JOINT_SUCCESSOR_IDENTITY[1:],APP102_JOINT_FFMPEG_IDENTITY[1:],APP102_JOINT_EXACT_DOWNLOAD_IDENTITY[1:],APP102_JOINT_BROWSER_IDENTITY[1:],APP102_JOINT_FIXTURE_RECEIPT_IDENTITY[1:],APP102_JOINT_RUNTIME_IDENTITY[1:],APP102_JOINT_LICENSED_IDENTITY[1:],APP102_JOINT_ISSUED_IDENTITY[1:],APP102_JOINT_INSTALL_IDENTITY[1:],APP102_JOINT_CACHE_IDENTITY[1:]):
-            delta=(APP102_JOINT_CACHE_DIFF if (source,tree)==APP102_JOINT_CACHE_IDENTITY[1:] else
+        if repo == APP102_REPO and (source,tree) in (APP102_JOINT_IDENTITY[1:],APP102_JOINT_SUCCESSOR_IDENTITY[1:],APP102_JOINT_FFMPEG_IDENTITY[1:],APP102_JOINT_EXACT_DOWNLOAD_IDENTITY[1:],APP102_JOINT_BROWSER_IDENTITY[1:],APP102_JOINT_FIXTURE_RECEIPT_IDENTITY[1:],APP102_JOINT_RUNTIME_IDENTITY[1:],APP102_JOINT_LICENSED_IDENTITY[1:],APP102_JOINT_ISSUED_IDENTITY[1:],APP102_JOINT_INSTALL_IDENTITY[1:],APP102_JOINT_CACHE_IDENTITY[1:],APP102_JOINT_HANDOFF_IDENTITY[1:]):
+            delta=(APP102_JOINT_HANDOFF_DIFF if (source,tree)==APP102_JOINT_HANDOFF_IDENTITY[1:] else
+                   APP102_JOINT_CACHE_DIFF if (source,tree)==APP102_JOINT_CACHE_IDENTITY[1:] else
                    APP102_JOINT_INSTALL_DIFF if (source,tree)==APP102_JOINT_INSTALL_IDENTITY[1:] else
                    APP102_JOINT_ISSUED_DIFF if (source,tree)==APP102_JOINT_ISSUED_IDENTITY[1:] else
                    APP102_JOINT_LICENSED_DIFF if (source,tree)==APP102_JOINT_LICENSED_IDENTITY[1:] else
