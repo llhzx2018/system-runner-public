@@ -139,6 +139,15 @@ def _hosted_opt_in(old, new):
                 for k in expected))
 
 
+def _workflow_text(root, revision, env):
+    # A final newline can belong to a YAML block scalar. Read both revisions
+    # from Git, without the trimming used for command output and object IDs.
+    return subprocess.check_output(
+        ["git", "-C", str(root), "cat-file", "blob", revision + ":" + FLOW],
+        env=env, stderr=subprocess.DEVNULL, timeout=30,
+    ).decode("utf-8")
+
+
 def check_workflow(old_text, new_text, env, root):
     import yaml
     try:
@@ -401,7 +410,8 @@ def review():
              git(gov,"rev-parse","HEAD")==meta["gov_main"] and git(gov,"remote","get-url","origin") in {"https://github.com/"+GOV,"https://github.com/"+GOV+".git"}
              and clean(root) and clean(gov),"CONTROL_EXACT_CHECKOUT")
         need(sorted(git(root,"diff","--name-only",meta["base"],meta["head"]).splitlines())==meta["paths"],"CONTROL_EXACT_DIFF")
-        check_workflow(git(root,"show",meta["base"]+":"+FLOW),(root/FLOW).read_text(),env,root)
+        check_workflow(_workflow_text(root, meta["base"], env),
+                       _workflow_text(root, meta["head"], env), env, root)
         print("P04_CONTROL_WORKFLOW_AND_INLINE_SYNTAX=PASS",flush=True)
         cmds=[
             ("P04_CONTROL_ARCHITECTURE_ACTUAL_DIFF",["python3","-B",".github/checks/architecture_gate.py","--manifest",str(root/".github/checks/code_architecture.json"),"--gov-root",str(gov),"--git-root",str(root),"--base-sha",meta["base"],"--head-sha",meta["head"]],["PROJECT_ARCHITECTURE=STRUCTURAL_PASS;"]),

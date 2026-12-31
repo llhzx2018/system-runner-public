@@ -843,6 +843,27 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaisesRegex(InvalidTask, "P04_PRODUCT_DIFF_SCOPE"):
                 validate_p04_product_diff(raw)
 
+    def test_workflow_reads_preserve_block_scalar_bytes_from_both_trees(self):
+        from p04_control_review import FLOW, _workflow_text
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / FLOW
+            path.parent.mkdir(parents=True)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tmp, *args], stderr=subprocess.PIPE)
+            git("init", "-q")
+            git("config", "core.autocrlf", "false")
+            def snapshot(raw):
+                path.write_bytes(raw)
+                git("add", "--", FLOW)
+                return git("write-tree").decode().strip()
+            block = b"run: |\n  echo ok"
+            first = snapshot(block + b"\n")
+            second = snapshot(block)
+            path.write_bytes(b"uncommitted")
+            self.assertEqual(_workflow_text(root, first, os.environ), block.decode() + "\n")
+            self.assertEqual(_workflow_text(root, second, os.environ), block.decode())
+
     def test_hosted_event_narrowing_is_not_general_workflow_authority(self):
         from p04_control_review import _hosted_opt_in
         old = {True: {"push": {"branches": ["main"]}, "pull_request": None,
@@ -1835,6 +1856,14 @@ class TestReviewReceipts(unittest.TestCase):
         self.assertEqual((row["lane"], row["run"], row["control"], row["identity"], row["outcome"]),
                          ("shared-test", "71", "b" * 40, {}, "FAIL"))
         return row
+
+    def test_control_surface_receipt_is_exact_and_does_not_echo_details(self):
+        with patch("p04_control_review.review", side_effect=ValueError("CONTROL_WORKFLOW_SURFACE")):
+            row = self.receipt("--run-p04-control")
+            self.assertEqual((row["reason"], row["next_action"]),
+                             ("CONTROL_WORKFLOW_SURFACE", "COMPARE_WORKFLOW_REVISIONS_PRIVATELY"))
+        with patch("p04_control_review.review", side_effect=ValueError("CONTROL_WORKFLOW_SURFACE: PRIVATE_SENTINEL")):
+            self.assertEqual(self.receipt("--run-p04-control")["reason"], "REVIEW_UNCLASSIFIED")
 
     def test_admission_is_not_a_review(self):
         row = self.receipt(GITHUB_EVENT_NAME="push")
