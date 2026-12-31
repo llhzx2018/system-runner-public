@@ -2197,7 +2197,7 @@ def app102_current_pin_surface(prior, current, live_blob):
 
 APP102_RECOVERY_FLOW_BLOBS = (
     "f643c3789cb794eb188b58a2c754a708327787a4",
-    "84d15059df8be3e0122cae1b07800433cceaf707",
+    "ec13650bf093f6a2444ec6e3131602ee211f6fbe",
 )
 
 
