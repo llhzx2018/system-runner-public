@@ -918,7 +918,8 @@ APP102_RECOVERY_REVIEW_STEP = "Verify exact SHA and run public-safe check"
 
 
 def app102_recovery(q):
-    return q.get("project") == "APP102" and "reviewed_control" in q
+    return (q.get("project") == "APP102" and q.get("version") == APP102_ORIGINAL_RECOVERY_VERSION
+            and "reviewed_control" in q)
 
 
 def app102_recovery_request(q):
@@ -2237,7 +2238,8 @@ def main_identity(api, repo, q):
                  "DEV03_CONTROL_ANCESTRY")
     app07_regular = app07_controlled(q) and repo == profile("APP07")[0]
     need(bool(allowed) or app06_regular_same_tree or app03_regular or dev02_regular_same_tree or dev03_regular or app07_regular or wordpress_same_tree or
-         (reviewed and q["project"] in ("APP03", "DEV01", "APP08", "APP102") and repo == profile(q["project"])[0]),
+         (reviewed and (q["project"] in ("APP03", "DEV01", "APP08") or app102_recovery(q))
+          and repo == profile(q["project"])[0]),
          "INTEGRATION_MODE_NOT_ADOPTED")
     comparison = get(api, repo, "/compare/" + q["source"] + "..." + integrated_source)
     need(comparison.get("too_large") is not True, "INTEGRATION_DIFF_TRUNCATED")
@@ -4838,6 +4840,11 @@ def cli(phase):
                 "PRIVATE_JOINT_OWNER_ORDER","PRIVATE_JOINT_EVIDENCE_ORDER","PRIVATE_JOINT_DRIFT","PRIVATE_JOINT_PHASE",
                 "PRIVATE_MAIN", "PRIVATE_PRS", "PRIVATE_MERGE", "PRIVATE_COMMENTS",
                 "PRIVATE_UNIQUE", "PRIVATE_OWNER", "PRIVATE_BINDING", "PRIVATE_DRIFT",
+                "APP102_RECOVERY_REQUEST", "APP102_RECOVERY_PROOFS", "APP102_RECOVERY_ASSETS",
+                "APP102_RECOVERY_PRIVATE_REQUIRED", "APP102_RECOVERY_CONTROL_DIFF", "APP102_RECOVERY_PR",
+                "APP102_RECOVERY_CONTROL_MERGE", "APP102_RECOVERY_PRODUCT_MERGE", "APP102_RECOVERY_REVIEW",
+                "APP102_RECOVERY_ORIGIN", "APP102_RECOVERY_RETAIN", "APP102_RECOVERY_REMOTE_ORIGINALS",
+                "APP102_RECOVERY_PROVENANCE", "APP102_RECOVERY_SUMS", "APP102_RECOVERY_HOLD",
                 "APP08_RECOVERY_REQUEST", "APP08_RECOVERY_PROOFS", "APP08_RECOVERY_VERIFY",
                 "APP08_RECOVERY_CONTROL_DIFF", "APP08_RECOVERY_CONTROL_HISTORY", "APP08_RECOVERY_ORIGINAL_PR",
                 "APP08_RECOVERY_JOBS", "APP08_RECOVERY_STEPS", "APP08_RECOVERY_RUN", "APP08_RECOVERY_LOG",

@@ -5700,3 +5700,43 @@ class App102PublisherRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"MAIN_DRIFT"):p.main_identity(None,p.profile("APP102")[0],q)
         with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_CONTROL_DIFF"):
             p.app102_recovery_identity(None,p.profile("APP102")[0],q,{}, {},["VERSION"])
+
+
+    def test_exact_normal_product_and_control_merge_identity(self):
+        q=self.fixture()
+        r,product,_,_=p.app102_recovery_request(q)
+        repo,rid,_,_=p.profile("APP102");owner={"id":p.OID,"login":p.OWNER}
+        flow=p.APP102_ORIGINAL_RECOVERY_FLOW;old=("blob","100644","0"*40,20);new=("blob","100644","9"*40,30)
+        base_tree="b"*39+"1";product_file="plugin.php"
+        original={flow:old,product_file:("blob","100644","1"*40,12)}
+        integrated=dict(original,**{flow:new})
+        before={flow:old,product_file:("blob","100644","2"*40,13)}
+        after=dict(before,**{flow:new})
+        same=dict(id=rid,full_name=repo,private=True)
+        def pr(number,merge,head):
+            return dict(number=number,state="closed",merged=True,merge_commit_sha=merge,user=owner,
+                        merged_by=owner,base=dict(ref="main",repo=same),head=dict(sha=head,repo=same),changed_files=1)
+        def commit(sha,tree,parents=()):
+            return dict(sha=sha,tree={"sha":tree},parents=[{"sha":v} for v in parents])
+        routes={"/pulls/4":pr(4,r["merge"],r["source"]),
+                "/pulls/3":pr(3,q["integrated_source"],q["source"]),
+                "/git/commits/"+r["source"]:commit(r["source"],r["tree"]),
+                "/git/commits/"+r["merge"]:commit(r["merge"],r["tree"],(product["head"],r["source"])),
+                "/git/commits/"+product["head"]:commit(product["head"],base_tree),
+                "/git/commits/"+q["integrated_source"]:commit(q["integrated_source"],q["integrated_tree"],(r["merge"],q["source"])),
+                "/pulls/4/files?per_page=100":[dict(filename=flow,status="modified",sha=new[2])]}
+        for h in (r["source"],q["source"]):
+            routes["/compare/"+product["head"]+"..."+h]=dict(status="ahead",behind_by=0,merge_base_commit={"sha":product["head"]})
+        trees={base_tree:before,r["tree"]:after}
+        def get(api,rr,path="",**kw):
+            self.assertEqual(rr,repo);self.assertFalse(kw);return routes[path]
+        with patch.object(p,"get",side_effect=get),patch.object(p,"tree_inventory",side_effect=lambda api,rr,tree:trees[tree]),patch.object(p,"main_is") as main:
+            p.app102_recovery_identity(None,repo,q,original,integrated,[flow])
+            main.assert_called_once_with(None,repo,q["integrated_source"])
+            routes["/pulls/4/files?per_page=100"][0]["sha"]="8"*40
+            with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_CONTROL_DIFF"):
+                p.app102_recovery_identity(None,repo,q,original,integrated,[flow])
+            routes["/pulls/4/files?per_page=100"][0]["sha"]=new[2]
+            routes["/git/commits/"+q["integrated_source"]]["parents"]=[{"sha":q["source"]},{"sha":r["merge"]}]
+            with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_PRODUCT_MERGE"):
+                p.app102_recovery_identity(None,repo,q,original,integrated,[flow])
