@@ -903,8 +903,8 @@ def app102_original_recovery_origin(api, *, source, tree, version, base, run_id,
          all(sum(j.get("id") == jid and j.get("run_id") == run_id
                  for j in jobs["jobs"]) == 1 for jid in (native_id, failed_id)),
          "APP102_ORIGINAL_RECOVERY_JOBS")
-    native_raw = get(api, repo, "/actions/jobs/" + str(native_id) + "/logs", binary=True)
-    failed_raw = get(api, repo, "/actions/jobs/" + str(failed_id) + "/logs", binary=True)
+    native_raw = exact_history_log(repo, run_id, native_id)
+    failed_raw = exact_history_log(repo, run_id, failed_id)
     return app102_original_recovery_witness(source=source, tree=tree, version=version,
         base=base, run_id=run_id, native_id=native_id, failed_id=failed_id, digest=digest,
         run=run, jobs=jobs, native_raw=native_raw, failed_raw=failed_raw)
@@ -1034,7 +1034,7 @@ def app102_recovery_review(api, repo, q, r, proof):
          found[0].get("status") == "completed" and found[0].get("conclusion") == "success" and
          steps <= {s.get("name") for s in found[0].get("steps",[]) if s.get("conclusion") == "success"},
          "APP102_RECOVERY_REVIEW")
-    raw = get(api,REPO,"/actions/jobs/"+str(proof["job"])+"/logs",binary=True)
+    raw = exact_history_log(REPO, proof["run"], proof["job"])
     need(app08_log_lines(raw,"public-safe").count("APP102_ORIGINAL_RECOVERY_CONTROL_SCOPE=PASS") == 1,
          "APP102_RECOVERY_REVIEW")
 
@@ -1092,7 +1092,7 @@ def app102_recovery_proofs(api,q,repo):
          jobs.get("total_count") == len(jobs.get("jobs",[])) == 4 and
          sum(j.get("id") == retain["job"] and j.get("run_id") == retain["run"] and
              j.get("name") == APP102_RECOVERY_RETAIN_JOB for j in jobs["jobs"]) == 1,"APP102_RECOVERY_RETAIN")
-    raw = get(api,repo,"/actions/jobs/"+str(retain["job"])+"/logs",binary=True)
+    raw = exact_history_log(repo, retain["run"], retain["job"])
     app102_recovered_hold_witness(q,origin,run,jobs,raw)
 
 
@@ -3584,9 +3584,10 @@ DEV03_RESUME_REASONS = {
 def exact_history_log(repo, run, job):
     # Reuse the reviewed exact-attempt job-log reader. No direct REST log
     # fallback, no credential switch, no second request on any error.
-    need(repo in (REPO, profile("DEV01")[0], profile("APP08")[0], profile("APP07")[0])
+    need(repo in (REPO, profile("DEV01")[0], profile("APP08")[0], profile("APP07")[0], profile("APP102")[0])
          and pos(run) and pos(job), "DEV01_HISTORY_SCOPE")
-    prefix = ("APP07" if repo == profile("APP07")[0] else
+    prefix = ("APP102" if repo == profile("APP102")[0] else
+              "APP07" if repo == profile("APP07")[0] else
               "SYS02" if repo == profile("APP08")[0] else ("DEV03" if repo == REPO else "DEV01"))
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "GH_TOKEN") if k in os.environ}
     env.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", NO_COLOR="1")
@@ -4891,6 +4892,8 @@ def cli(phase):
                 "APP07_RECOVERY_LOG", "APP07_RECOVERY_BYTES", "APP07_RECOVERY_ROUTING",
                 "APP07_MISSING_REF_JOBS", "APP07_MISSING_REF_STEPS", "APP07_MISSING_REF_PRODUCT_LOG",
                 "APP07_MISSING_REF_LEDGER", "APP07_MISSING_REF_FAILURE_LOG", "APP07_MISSING_REF_RETAIN_LOG",
+                "APP102_HISTORY_LOG_SIZE", "APP102_HISTORY_LOG_TRANSPORT",
+                "APP102_HISTORY_LOG_CLI_ARGUMENT", "APP102_HISTORY_LOG_UNCLASSIFIED",
                 "APP07_HISTORY_LOG_SIZE", "APP07_HISTORY_LOG_TRANSPORT",
                 "APP07_HISTORY_LOG_CLI_ARGUMENT", "APP07_HISTORY_LOG_UNCLASSIFIED",
                 "DEV03_PRIVATE_REQUIRED", "DEV03_VERSION", "DEV03_OWNING_PROOFS",
