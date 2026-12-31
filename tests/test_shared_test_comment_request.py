@@ -2350,5 +2350,23 @@ class App102CurrentPinMaintenanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app102_current_pin_surface(before, expected, b"not-an-oid")
 
+class App102OriginalRecoveryControlTests(unittest.TestCase):
+    def test_exact_append_only_and_no_other_changes(self):
+        import native_control_review as review
+        from unittest.mock import patch
+        prior = b"jobs:\n  native: {}\n  retain: {}\n  joint-business: {}\n"
+        candidate = prior + b"\n  recover-original:\n    steps: []\n"
+        with patch.object(review, "APP102_RECOVERY_FLOW_BLOBS",
+                          (review.blob_id(prior), review.blob_id(candidate))):
+            review.app102_original_recovery_surface(prior, candidate)
+            for bad in (prior, candidate+b"extra\n",
+                        candidate.replace(b"native: {}", b"native: {changed: true}"),
+                        candidate.replace(b"recover-original:", b"other:")):
+                with self.assertRaises(ValueError):
+                    review.app102_original_recovery_surface(prior, bad)
+            with self.assertRaises(ValueError):
+                review.app102_original_recovery_surface(prior+b"extra\n", candidate)
+
+
 if __name__ == "__main__":
     unittest.main()

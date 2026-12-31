@@ -602,3 +602,5 @@ fall back to scope-only on failure. The staged comment protocol hashes
 the unmodified Publisher comment, while the shared protocol hashes resolved
 canonical JSON. The same routines check these inputs after issuance. A
 preparation result is never a receipt or permission to issue or activate.
+
+APP102 original-only recovery control: existing independent native-control-review admits the exact reviewed workflow blob pair for one append-only `recover-original` job. Require complete private PR diff, authenticated exact Owner source review, unchanged preceding three jobs and top-level workflow, regular blob modes, exact full bytes and parsed shell/Python. No candidate program execution, private source publication, new workflow, writer, release permission or replacement of the original native proof; actual new owning recovery and Publisher proof remain independent.
