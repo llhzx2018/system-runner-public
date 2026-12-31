@@ -2,6 +2,7 @@ import copy
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
+import subprocess
 import unittest
 from unittest.mock import patch
 import tempfile
@@ -107,6 +108,8 @@ class SharedCapacityTests(unittest.TestCase):
                 (12, 1, 16, 3, 5, 12, False),
                 (12, 1, 16, 3, 6, 11, False),
                 (12, 1, 12, 2, 6, 12, True),
+                (13, 1, 14, 4, 6, 12, True),
+                (13, 1, 14, 5, 6, 12, False),
             ]
             for host, used, limit, total, cores, disk, allowed in cases:
                 with self.subTest(host=host, used=used, limit=limit, total=total,
@@ -136,3 +139,31 @@ class SharedCapacityTests(unittest.TestCase):
                 wrong = root / "runner.service"
                 with self.assertRaisesRegex(ValueError, "^CGROUP$"):
                     lock._capacity(wrong)
+
+class AggregateGuardProfileTests(unittest.TestCase):
+    def test_reviewed_profiles_and_physical_floor(self):
+        script = ROOT / "scripts" / "vf_hyperv_resource_guard.sh"
+        subprocess.run(["bash", "-n", str(script)], check=True)
+        source = script.read_text()
+        # Execute the actual pure Bash predicate, never root/host operations.
+        predicate = source.split("aggregate_profile_matches() {", 1)[1].split(
+            "\naggregate_readback() {", 1)[0]
+        cases = [
+            (19922944, 15032385536, 17179869184, True),
+            (16374276, 15032385536, 17179869184, False),
+            (16374276, 13958643712, 15032385536, True),
+            (16252928, 13958643712, 15032385536, True),
+            (16252927, 13958643712, 15032385536, False),
+            (16374276, 13958643712, 17179869184, False),
+            (16374276, 15032385536, 15032385536, False),
+            (16374276, 13958643712, "max", False),
+            ("unknown", 13958643712, 15032385536, False),
+        ]
+        for total, high, maximum, allowed in cases:
+            with self.subTest(total=total, high=high, maximum=maximum):
+                result = subprocess.run(
+                    ["bash", "-c", "aggregate_profile_matches() {" + predicate +
+                     '\naggregate_profile_matches "$@"', "profile",
+                     str(total), str(high), str(maximum)], capture_output=True)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+        self.assertIn('aggregate_profile_matches "$total_kib" "$high" "$max"', source)
