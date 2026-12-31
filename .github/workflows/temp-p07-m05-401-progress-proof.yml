@@ -1,0 +1,112 @@
+name: TEMP P07-M05 exact progress diagnostic
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/temp-p07-m05-401-progress-proof.yml']
+permissions:
+  contents: read
+jobs:
+  m05-proof:
+    if: >-
+      github.repository_id == '1334918847' &&
+      github.actor == 'llhzx2018' &&
+      github.triggering_actor == 'llhzx2018' &&
+      github.event.pull_request.user.login == 'llhzx2018' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.head_ref == 'temp/p07-m05-401-progress-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NO_COLOR: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      TARGET_SHA: '10ba5d7e74ed34a1d6043c3d71a76c3e7cfddca7'
+      TARGET_TREE: 'cbda9f9a3f04d0cf935866e6f9fb0cab416a2f43'
+      TARGET_BASE: '87cd7341c0d09c41f12d6fefc8f0c0f7061afcfa'
+      GOV_SHA: 'c5f3d62c07bf2d2e9cbb0b385169b931a66d1cc7'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify product repository ID
+        env:
+          GH_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          test "$(gh api repos/llhzx2018/app-server-ops --jq .id)" = 1358100899
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/app-server-ops
+          ref: 10ba5d7e74ed34a1d6043c3d71a76c3e7cfddca7
+          path: private-src
+          fetch-depth: 0
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: llhzx2018/gov-doc
+          ref: c5f3d62c07bf2d2e9cbb0b385169b931a66d1cc7
+          path: transient-gov
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+      - name: Exact source and existing architecture and UX gates
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN
+          mkdir -m 700 "$RUNNER_TEMP/p07-401-proof"
+          root="$RUNNER_TEMP/p07-401-proof"
+          test "$(git -C private-src rev-parse HEAD)" = "$TARGET_SHA"
+          test "$(git -C private-src rev-parse 'HEAD^{tree}')" = "$TARGET_TREE"
+          git -C private-src merge-base --is-ancestor "$TARGET_BASE" "$TARGET_SHA"
+          test "$(git -C transient-gov rev-parse HEAD)" = "$GOV_SHA"
+          cd private-src
+          test -z "$(git status --porcelain)"
+          python3 -B - <<'PY'
+          import subprocess,os
+          actual=set(subprocess.check_output(["git","diff","--name-only",os.environ["TARGET_BASE"],"HEAD"],text=True).splitlines())
+          assert actual=={"bin/vfops-init-ui","docs/ux-reviews/p07-m05-observed-install-progress.json","lib/m05_cloudpanel_bootstrap.py","lib/m05_install_progress.py","lib/server_migration_pull.py","tests/test_p07_m05_isolated_module.py","tests/test_p07_m05_install_progress.py","tests/smoke.sh"}
+          print("P07_M05_EXACT_DIFF=PASS")
+          PY
+          bash -n bin/vfops-init-ui
+          python3 -B .github/checks/check_gov_doc_ci.py --project-root . --gov-root ../transient-gov --project-id P07 --profile cli --workflow .github/workflows/ci.yml --require-git >"$root/shared.log" 2>&1 || { echo P07_M05_SHARED_CONTRACT=FAIL; exit 13; }
+          python3 -B .github/checks/architecture_gate.py --manifest .github/checks/code_architecture.json --gov-root ../transient-gov --git-root . --base-sha "$TARGET_BASE" --head-sha "$TARGET_SHA" >"$root/arch.log" 2>&1 || { echo P07_M05_ARCHITECTURE=FAIL; exit 13; }
+          echo P07_M05_SHARED_ARCHITECTURE=PASS
+          (python3 -B scripts/check_p07_terminal_ux.py && python3 -B scripts/check_p07_modules.py && python3 -B scripts/check_p07_terminal_ux.py --base-ref "$TARGET_BASE") >"$root/ux.log" 2>&1 || { echo P07_M05_UX_SCOPE=FAIL; exit 13; }
+          echo P07_M05_UX_SCOPE=PASS
+      - name: Diagnose exact failed native smoke and affected M05 tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN
+          root="$RUNNER_TEMP/p07-401-proof"
+          cd private-src
+          mkdir -m 700 "$root/home"
+          if env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$root/home" TMPDIR="$root/home" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 bash tests/smoke.sh >"$root/smoke.log" 2>&1; then
+            echo P07_M05_NATIVE_SCOPE_INDEPENDENT=PASS
+          else
+            echo P07_M05_NATIVE_SCOPE_INDEPENDENT=FAIL
+            grep -E '^(FAIL|ERROR): test_[A-Za-z0-9_]+' "$root/smoke.log" | head -10 || true
+            grep -E '^Ran [0-9]+ tests?' "$root/smoke.log" || true
+            exit 13
+          fi
+          for test in test_p07_m05_install_progress.py test_p07_m05_isolated_module.py test_p07_m05_cloudpanel_official_choices.py; do
+            if ! python3 -B -m unittest discover -s tests -p "$test" -q >"$root/$test.log" 2>&1; then
+              echo "P07_M05_AFFECTED_TEST=FAIL:$test"
+              grep -E '^(FAIL|ERROR): test_[A-Za-z0-9_]+' "$root/$test.log" | head -10 || true
+              exit 13
+            fi
+            grep -E '^Ran [0-9]+ tests?' "$root/$test.log"
+            echo "P07_M05_AFFECTED_TEST=PASS:$test"
+          done
+          echo P07_M05_REAL_CLOUDPANEL_BOOTSTRAP=NOT_RUN
+      - name: Always remove private source and temporary bytes
+        if: always()
+        shell: bash
+        run: |
+          set +x
+          rm -rf -- "$GITHUB_WORKSPACE/private-src" "$GITHUB_WORKSPACE/transient-gov" "$RUNNER_TEMP/p07-401-proof"
+          test ! -e "$GITHUB_WORKSPACE/private-src" && test ! -e "$GITHUB_WORKSPACE/transient-gov" && test ! -e "$RUNNER_TEMP/p07-401-proof"
+          echo P07_M05_TRANSIENT_CLEANUP=PASS
