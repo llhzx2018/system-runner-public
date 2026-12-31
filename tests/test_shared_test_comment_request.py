@@ -843,6 +843,42 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaisesRegex(InvalidTask, "P04_PRODUCT_DIFF_SCOPE"):
                 validate_p04_product_diff(raw)
 
+    def test_hosted_event_narrowing_is_not_general_workflow_authority(self):
+        from p04_control_review import _hosted_opt_in
+        old = {True: {"push": {"branches": ["main"]}, "pull_request": None,
+                      "issue_comment": {"types": ["created"]}},
+               "jobs": {"lint": {"runs-on": "ubuntu-24.04", "steps": [{"run": "true"}],
+                                 "if": "github.event_name != 'issue_comment'"},
+                        "native": {"runs-on": ["private"], "steps": []}}}
+        new = copy.deepcopy(old)
+        new[True] = {"pull_request": {"types": ["labeled"]}, "workflow_dispatch": None,
+                     "issue_comment": {"types": ["created"]}}
+        guard = ("github.event.repository.private && github.actor == 'llhzx2018' && "
+                 "github.triggering_actor == 'llhzx2018' && github.run_attempt == 1 && "
+                 "((github.event_name == 'pull_request' && github.event.label.name == 'vf-hosted-ci' && "
+                 "github.event.pull_request.head.repo.full_name == github.repository) || "
+                 "(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main')))")
+        new["jobs"]["lint"]["if"] = guard
+        self.assertTrue(_hosted_opt_in(old, new))
+        for edit in (
+            lambda w: w[True].update(push={}),
+            lambda w: w[True]["issue_comment"].update(types=["edited"]),
+            lambda w: w[True]["pull_request"].update(types=["opened"]),
+            lambda w: w.update(permissions={"contents": "write"}),
+            lambda w: w["jobs"]["native"].update(steps=[{"run": "true"}]),
+            lambda w: w["jobs"]["lint"].update(steps=[]),
+            lambda w: w["jobs"]["lint"].update({"if": guard + " || true"}),
+            lambda w: w["jobs"]["lint"].update({"runs-on": ["private"]}),
+        ):
+            bad = copy.deepcopy(new)
+            edit(bad)
+            self.assertFalse(_hosted_opt_in(old, bad))
+        version = "github.event_name == 'pull_request' && contains(github.head_ref, 'demo')"
+        old["jobs"]["lint"]["if"] = version
+        self.assertFalse(_hosted_opt_in(old, new))
+        new["jobs"]["lint"]["if"] += " && " + version
+        self.assertTrue(_hosted_opt_in(old, new))
+
     def test_p04_frozen_structure_only(self):
         from shared_test_comment_request import P04_SOURCE, P04_TREE, P04_REPO
         j = request()
