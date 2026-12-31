@@ -49,12 +49,28 @@ OOMPolicy=kill
 Restart=no
 UNIT
 }
+# Match only the two reviewed aggregate profiles, not arbitrary weaker limits.
+# The historical four-service apply/rollback below remains unchanged.
+aggregate_profile_matches() {
+ local total_kib="$1" high="$2" max="$3"
+ [[ "$total_kib" =~ ^[1-9][0-9]*$ ]] || return 1
+ case "$high:$max" in
+   15032385536:17179869184) (( total_kib >= 19922944 ));;
+   # 16 GiB VM candidate: at least 15.5 GiB visible, >=1.5 GiB nominal
+   # physical headroom outside the 14 GiB shared memory ceiling.
+   13958643712:15032385536) (( total_kib >= 16252928 ));;
+   *) return 1;;
+ esac
+}
 aggregate_readback() {
- local cg=/sys/fs/cgroup/vftest.slice
+ local cg=/sys/fs/cgroup/vftest.slice total_kib high max
+ total_kib=$(awk '/^MemTotal:/{print $2}' /proc/meminfo) || return 1
+ high=$(cat "$cg/memory.high") || return 1
+ max=$(cat "$cg/memory.max") || return 1
  [[ -f /sys/fs/cgroup/cgroup.controllers ]] &&
  systemctl is-active --quiet vftest.slice &&
- [[ "$(cat "$cg/memory.max")" == 17179869184 &&
-    "$(cat "$cg/memory.high")" == 15032385536 &&
+ aggregate_profile_matches "$total_kib" "$high" "$max" &&
+ [[
     "$(cat "$cg/memory.swap.max")" == 2147483648 &&
     "$(cat "$cg/pids.max")" == 2048 &&
     "$(cat "$cg/cpu.max")" == "900000 100000" ]]
