@@ -5596,21 +5596,26 @@ class App102OriginalRecoveryWitnessTests(unittest.TestCase):
         repo,rid,_,_=p.profile("APP102")
         routes={"":dict(id=rid,full_name=repo,private=True,default_branch="main"),
                 "/git/commits/"+f["source"]:dict(sha=f["source"],tree={"sha":f["tree"]}),
-                "/actions/runs/10":f["run"],"/actions/runs/10/attempts/1/jobs?per_page=100":f["jobs"],
-                "/actions/jobs/11/logs":f["native_raw"],"/actions/jobs/12/logs":f["failed_raw"]}
+                "/actions/runs/10":f["run"],"/actions/runs/10/attempts/1/jobs?per_page=100":f["jobs"]}
         calls=[]
         class Reader:
             def call(self,path,**kw):
                 assert path.startswith("repos/"+repo)
                 tail=path[len("repos/"+repo):];calls.append((tail,kw))
-                assert kw==({"binary":True} if tail.endswith("/logs") else {})
+                assert not kw
                 return routes[tail]
         args={k:v for k,v in f.items() if k not in ("run","jobs","native_raw","failed_raw")}
-        self.assertEqual(p.app102_original_recovery_origin(Reader(),**args)["run"],10)
+        with patch.object(p,"exact_history_log",side_effect=[f["native_raw"],f["failed_raw"]]) as reader:
+            self.assertEqual(p.app102_original_recovery_origin(Reader(),**args)["run"],10)
+            self.assertEqual([v.args for v in reader.call_args_list],[(repo,10,11),(repo,10,12)])
         self.assertEqual([x[0] for x in calls],list(routes))
+        with patch.object(p,"exact_history_log",side_effect=ValueError("API_HTTP_403")) as reader:
+            with self.assertRaisesRegex(ValueError,"API_HTTP_403"): p.app102_original_recovery_origin(Reader(),**args)
+            reader.assert_called_once_with(repo,10,11)
         calls.clear();routes["/actions/runs/10/attempts/1/jobs?per_page=100"]["jobs"][0]["id"]=99
-        with self.assertRaises(ValueError): p.app102_original_recovery_origin(Reader(),**args)
-        self.assertFalse(any(x[0].endswith("/logs") for x in calls))
+        with patch.object(p,"exact_history_log") as reader:
+            with self.assertRaises(ValueError): p.app102_original_recovery_origin(Reader(),**args)
+            reader.assert_not_called()
 
 
 class App102PublisherRecoveryTests(unittest.TestCase):
@@ -5740,6 +5745,47 @@ class App102PublisherRecoveryTests(unittest.TestCase):
             routes["/git/commits/"+q["integrated_source"]]["parents"]=[{"sha":q["source"]},{"sha":r["merge"]}]
             with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_PRODUCT_MERGE"):
                 p.app102_recovery_identity(None,repo,q,original,integrated,[flow])
+
+
+class App102ExactAttemptReaderTests(unittest.TestCase):
+    def test_existing_exact_reader_and_fail_closed(self):
+        import subprocess
+        repo=p.profile("APP102")[0]
+        expected=["gh","run","view","10","--repo",repo,"--attempt","1","--job","11","--log"]
+        with patch.dict(p.os.environ,{"GH_TOKEN":"synthetic-test-token"},clear=True), patch.object(p.subprocess,"run") as run:
+            run.return_value=subprocess.CompletedProcess(expected,0,b"synthetic log",b"")
+            self.assertEqual(p.exact_history_log(repo,10,11),b"synthetic log")
+            self.assertEqual(run.call_args.args[0],expected)
+            self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"],"synthetic-test-token")
+            for code,reason in (("200","API_CLI_HTTP_2XX_NONZERO"),("403","API_HTTP_403"),("404","API_HTTP_404")):
+                run.reset_mock()
+                run.return_value=subprocess.CompletedProcess(expected,1,b"partial",b"error")
+                with patch.object(p.pages,"command_failure",return_value=(code,"UNCLASSIFIED")), patch.object(p,"api_denial_receipt"):
+                    with self.assertRaisesRegex(ValueError,reason):p.exact_history_log(repo,10,11)
+                run.assert_called_once()
+            run.reset_mock()
+            with self.assertRaisesRegex(ValueError,"HISTORY_SCOPE"):p.exact_history_log("unregistered/repo",10,11)
+            run.assert_not_called()
+
+    def test_recovery_retention_uses_bound_run_and_no_rest_log_fallback(self):
+        q=App102PublisherRecoveryTests().fixture()
+        r,product,retain,review=p.app102_recovery_request(q)
+        repo,rid,_,_=p.profile("APP102")
+        run=dict(id=retain["run"],repository={"id":rid},head_sha=retain["head"],run_attempt=1)
+        rows=[dict(id=retain["job"],run_id=retain["run"],name=p.APP102_RECOVERY_RETAIN_JOB),
+              dict(id=1),dict(id=2),dict(id=3)]
+        def read(api,rr,path="",**kw):
+            self.assertEqual(rr,repo);self.assertFalse(kw)
+            if path=="/actions/runs/"+str(retain["run"]):return run
+            if path=="/actions/runs/"+str(retain["run"])+"/attempts/1/jobs?per_page=100":return {"total_count":4,"jobs":rows}
+            raise AssertionError(path)
+        with patch.object(p,"app102_original_recovery_origin",return_value={"origin":True}),patch.object(p,"app102_recovery_review"),patch.object(p,"get",side_effect=read),patch.object(p,"exact_history_log",return_value=b"raw") as reader,patch.object(p,"app102_recovered_hold_witness") as witness:
+            p.app102_recovery_proofs(None,q,repo)
+            reader.assert_called_once_with(repo,retain["run"],retain["job"])
+            witness.assert_called_once()
+            reader.reset_mock();rows[0]["id"]=999
+            with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_RETAIN"):p.app102_recovery_proofs(None,q,repo)
+            reader.assert_not_called()
 
 
 class FrozenDevelopmentHistoryTests(unittest.TestCase):
