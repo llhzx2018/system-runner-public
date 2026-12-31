@@ -1713,6 +1713,7 @@ def execution_scope(repo, paths):
         return paths == set(MANIFEST_PROGRAMS)
     _, component, flow, _ = S01[repo]
     return paths in ({APP101_FLOW}, {APP101_FLOW, flow}) or (
+        repo == APP102_REPO and paths == {APP102_FLOW}) or (
         repo != APP101_REPO and paths == {channel_path(component)})
 
 
@@ -2183,6 +2184,17 @@ def app101_lock_update(prior, pin, blob):
     return (prior[:start] + checkout + prior[start:]).replace(old, guard)
 
 
+def app102_current_pin_surface(prior, current, live_blob):
+    """Only the two exact Current.md guards may follow verified live GOV main."""
+    pattern = rb'need\(rev\(gov,"HEAD:CURRENT\.md"\)=="([0-9a-f]{40})","GOV_CURRENT"\)'
+    matches = re.findall(pattern, prior)
+    need(re.fullmatch(rb"[0-9a-f]{40}", live_blob) is not None and
+         len(matches) == 2 and matches[0] == matches[1] and
+         matches[0] != live_blob, "CONTROL_FROZEN_BLOB")
+    expected = re.sub(pattern, lambda m: m[0].replace(m[1], live_blob), prior)
+    need(current == expected, "CONTROL_PRESERVE_EXISTING")
+
+
 def execution_review(root, gov, env, meta, git_bytes):
     import yaml
     repo = meta["repo"]
@@ -2202,6 +2214,20 @@ def execution_review(root, gov, env, meta, git_bytes):
         if path == channel_path(component):
             channel_surface(prior, current)
             print("CHANNEL_CONSUMER_SCOPE=PASS", flush=True)
+            continue
+        if repo == APP102_REPO and set(meta["paths"]) == {APP102_FLOW}:
+            before = git_bytes(root, "show", meta["base"] + ":" + path)
+            after = (root / path).read_bytes()
+            need(all(git_bytes(root, "ls-tree", ref, "--", path).startswith(b"100644 blob ")
+                     for ref in (meta["base"], meta["head"])), "CONTROL_FROZEN_BLOB")
+            live = git_bytes(gov, "rev-parse", "HEAD:CURRENT.md").strip()
+            need(git_bytes(gov, "ls-tree", "HEAD", "--", "CURRENT.md").startswith(
+                b"100644 blob " + live + b"\t"), "CONTROL_FROZEN_BLOB")
+            app102_current_pin_surface(before, after, live)
+            jobs = yaml.safe_load(after)["jobs"]
+            need(set(jobs) == {"native", "retain", "joint-business"}, "CONTROL_PRESERVE_EXISTING")
+            need(len(syntax_blocks(jobs["native"], root, env)) >= 3, "CONTROL_PYTHON_COVERAGE")
+            print("APP102_GOV_CURRENT_PIN_SCOPE=PASS", flush=True)
             continue
         old, new = yaml.safe_load(prior), yaml.safe_load(current)
         if (repo == APP101_REPO and meta["paths"] == [APP101_FLOW]
