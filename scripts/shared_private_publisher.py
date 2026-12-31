@@ -1154,7 +1154,7 @@ def app102_recovery_review(api, repo, q, r, proof):
     body = c.get("body")
     need(isinstance(body,str) and body.startswith(prefix) and len(body.encode()) <= 3000,"APP102_RECOVERY_REVIEW")
     request = load(body[len(prefix):])
-    need(isinstance(request,dict) and request.get("project") == "S01-C02" and
+    need(isinstance(request,dict) and request.get("project") == "APP102" and
          request.get("test_id") == "native-control-review" and request.get("kind") == "lint" and
          request.get("privacy") == "PUBLIC_SAFE" and request.get("profile") == "light" and
          request.get("allow_public_ephemeral") is False and

@@ -5669,6 +5669,52 @@ class App102PublisherRecoveryTests(unittest.TestCase):
         from scripts import private_joint_release
         with self.assertRaisesRegex(ValueError,"PRIVATE_JOINT_PROFILE"):private_joint_release.proof_route(q,private=True)
 
+    def test_recovery_review_uses_formal_management_id_and_exact_proof(self):
+        q=self.fixture();r,_,_,proof=p.app102_recovery_request(q)
+        repo=p.profile("APP102")[0];owner={"id":p.OID,"login":p.OWNER}
+        request=dict(project="APP102",test_id="native-control-review",kind="lint",
+                     privacy="PUBLIC_SAFE",profile="light",allow_public_ephemeral=False,
+                     source=dict(repo=repo,sha=r["source"],tree_sha=r["tree"]))
+        stamp="2026-01-01T00:00:00Z"
+        run=dict(id=proof["run"],repository={"id":p.RID},head_sha=proof["head"],
+                 head_branch="main",path=".github/workflows/shared-test-on-demand.yml",
+                 event="issue_comment",run_attempt=1,status="completed",conclusion="success",
+                 actor=owner,triggering_actor=owner,display_title="VF Shared comment-23  ",
+                 created_at=stamp)
+        comment=dict(id=23,user=owner,author_association="OWNER",created_at=stamp,
+                     updated_at=stamp,issue_url="https://api.github.com/repos/"+p.REPO+"/issues/4475")
+        steps=("Admit exact Owner comment (no command or secret in request)",
+               "Verify exact native control PR before checkout","Exact private source transient checkout",
+               p.APP102_RECOVERY_REVIEW_STEP,"Remove temporary private checkout")
+        job=dict(id=proof["job"],run_id=proof["run"],name="public-safe",status="completed",
+                 conclusion="success",steps=[dict(name=n,conclusion="success") for n in steps])
+        routes={"/actions/runs/"+str(proof["run"]):run,
+                "/compare/"+proof["head"]+"..."+q["control"]:
+                    dict(status="ahead",behind_by=0,merge_base_commit={"sha":proof["head"]}),
+                "/issues/comments/23":comment,
+                "/actions/runs/"+str(proof["run"])+"/attempts/1/jobs?per_page=100":
+                    dict(total_count=1,jobs=[job])}
+        def read(api,rr,path="",**kw):
+            self.assertEqual(rr,p.REPO);self.assertFalse(kw);return routes[path]
+        def bind(row):
+            comment["body"]="VFTEST_REQUEST_V1\n"+json.dumps(row)
+        raw=b"2026-01-01T00:00:00Z APP102_ORIGINAL_RECOVERY_CONTROL_SCOPE=PASS\n"
+        with patch.object(p,"get",side_effect=read),patch.object(p,"exact_history_log",return_value=raw) as logs:
+            bind(request)
+            p.app102_recovery_review(None,repo,q,r,proof)
+            logs.assert_called_once_with(p.REPO,proof["run"],proof["job"])
+            for invalid in (dict(request,project="S01-C02"),dict(request,project="APP103"),
+                            dict(request,source=dict(request["source"],tree_sha="0"*40)),
+                            dict(request,allow_public_ephemeral=True)):
+                logs.reset_mock();bind(invalid)
+                with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_REVIEW"):
+                    p.app102_recovery_review(None,repo,q,r,proof)
+                logs.assert_not_called()
+            bind(request);job["steps"][-1]["conclusion"]="failure"
+            with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_REVIEW"):
+                p.app102_recovery_review(None,repo,q,r,proof)
+            logs.assert_not_called()
+
     def test_proof_dispatch_does_not_relabel_failed_run(self):
         q=self.fixture()
         with patch.object(p,"app102_recovery_proofs") as proof,patch.object(p,"get") as get:
