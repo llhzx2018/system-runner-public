@@ -147,6 +147,8 @@ For S01-C01/C02/C03 the same Owner-only review also covers changes to the three 
 
 Once APP102 maintenance is present, preserve the full job including admission and retention. The existing paired workflow/test review can verify direct reuse of the unchanged archive functions in place of runtime workflow text execution. Changed workflow and fixture code is parsed only. No product build or deployment rights are granted by this review.
 
+The existing APP102 native-control-review also supports single-file maintenance of the two exact GOV Current.md blob guards in the existing native acceptance workflow. The authenticated private Owner source-review COMMENT, exact live base/source/tree and complete regular-file diff are still mandatory. The independent reader obtains the Current.md blob from the verified canonical GOV main checkout, requires both previous guards to use one identical old 40-hex blob, and accepts only replacing those two literal values with that exact live blob. Every other byte, all three jobs, credentials, admission, package/upgrade and cleanup guards remain identical; parse the existing native shell/Python and run existing owning static checks. No candidate workflow execution, retention, release, channel or Production permission is granted. No new workflow, token, runner or execution platform.
+
 ## Shared retained-original Private software Publisher
 
 The existing read-only evidence helper `scripts/issued_channel_evidence.py`

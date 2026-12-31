@@ -2328,5 +2328,27 @@ class App102JointExactInstallTests(unittest.TestCase):
                 checked(bad)
 
 
+
+class App102CurrentPinMaintenanceTests(unittest.TestCase):
+    def test_current_pin_only_and_fail_closed(self):
+        from native_control_review import app102_current_pin_surface, execution_scope, APP102_REPO, APP102_FLOW
+        old, live, wrong = b"a"*40, b"b"*40, b"c"*40
+        guard = b'need(rev(gov,"HEAD:CURRENT.md")=="' + old + b'","GOV_CURRENT")'
+        before = b"  " + guard + b"\n  immutable-check\n    " + guard + b"\n"
+        expected = before.replace(old, live)
+        self.assertTrue(execution_scope(APP102_REPO, {APP102_FLOW}))
+        self.assertFalse(execution_scope(APP102_REPO, {APP102_FLOW, "VERSION"}))
+        app102_current_pin_surface(before, expected, live)
+        for invalid in (before, before.replace(old, live, 1),
+                        before.replace(old, wrong), expected.replace(b"immutable-check", b"pass"),
+                        expected.replace(b"==", b"!="), expected + b"extra\n"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                app102_current_pin_surface(before, invalid, live)
+        for invalid_base in (before.replace(old, wrong, 1), before + guard, guard):
+            with self.subTest(invalid_base=invalid_base), self.assertRaises(ValueError):
+                app102_current_pin_surface(invalid_base, invalid_base.replace(old, live), live)
+        with self.assertRaises(ValueError):
+            app102_current_pin_surface(before, expected, b"not-an-oid")
+
 if __name__ == "__main__":
     unittest.main()
