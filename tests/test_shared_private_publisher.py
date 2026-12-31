@@ -1088,6 +1088,31 @@ class Dev03PrivateIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
                 p.dev03_history_lines(bad,70,control)
 
+    def test_history_marker_shape_is_finite_and_never_weakens_gate(self):
+        import contextlib
+        import io
+        control = "a"*40
+        raw = self.history_fixture(70,control)
+        old = b"\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m"
+        fixed = b"echo SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"
+        for wrapper, suffix, label in (
+            (b"\\x1b[36;1m",b"\\x1b[0m","HEX_ESCAPE"),
+            (b"\\u001b[36;1m",b"\\u001b[0m","UNICODE_ESCAPE"),
+            (b"\\033[36;1m",b"\\033[0m","OCTAL_ESCAPE"),
+            ("\u241b[36;1m".encode(),"\u241b[0m".encode(),"CONTROL_PICTURE"),
+            (b"private-untrusted-input",b"secret-untrusted-tail","OTHER")):
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaisesRegex(ValueError,"^DEV03_HISTORY_MARKER_BODY$"):
+                p.dev03_history_lines(raw.replace(old,wrapper+fixed+suffix),70,control)
+            self.assertEqual(out.getvalue().strip(),
+                "SHARED_PUBLISHER_HISTORY_MARKER_SHAPE=CLEANUP_ECHO;PREFIX="+label+";SUFFIX="+label)
+        self.assertEqual(p.dev03_history_marker_shape(b"private-value SHARED_PUBLISHER_STOP=unknown"),
+                         "STOP;POSITION=EMBEDDED")
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(len(p.dev03_history_lines(raw,70,control)),6)
+        self.assertEqual(out.getvalue(),"")
+
     def test_resume_readonly_preflight_and_safe_diagnostics(self):
         old=self.request("issue")
         q=dict(old,action="verify",control="0"*40,resume_release_id=51,
