@@ -786,6 +786,128 @@ def app08_log_lines(raw, job):
     return lines
 
 
+
+# APP102 v1.21.1123: shared read-only evidence for the original-only
+# retention continuation. This proves the old native outcome and the exact
+# pre-write failure, not current admission, spool availability or a release.
+# Both the owning retention job and Publisher may consume the same witness.
+APP102_ORIGINAL_RECOVERY_VERSION = "1.21.1123"
+APP102_ORIGINAL_RECOVERY_FLOW = ".github/workflows/app102-native-acceptance.yml"
+
+
+def app102_original_recovery_witness(*, source, tree, version, base, run_id,
+                                    native_id, failed_id, digest, run, jobs,
+                                    native_raw, failed_raw):
+    reason = "APP102_ORIGINAL_RECOVERY"
+    need(version == APP102_ORIGINAL_RECOVERY_VERSION and
+         all(match(HEX, v) for v in (source, tree, base)) and
+         match(DIGEST, digest) and all(pos(v) for v in (run_id, native_id, failed_id)) and
+         native_id != failed_id, reason + "_IDENTITY")
+    repo, rid, _, _ = profile("APP102")
+    need(run.get("id") == run_id and run.get("repository", {}).get("id") == rid and
+         run.get("head_sha") == base and run.get("head_branch") == "main" and
+         run.get("path", "").split("@")[0] == APP102_ORIGINAL_RECOVERY_FLOW and
+         run.get("event") == "issue_comment" and run.get("run_attempt") == 1 and
+         run.get("status") == "completed" and run.get("conclusion") == "failure" and
+         owner(run.get("actor", {})) and owner(run.get("triggering_actor", {})),
+         reason + "_RUN")
+    rows = jobs.get("jobs", [])
+    need(jobs.get("total_count") == len(rows) == 3 and
+         {j.get("name") for j in rows} == {"native", "retain", "joint-business"} and
+         all(j.get("run_id") == run_id and j.get("status") == "completed" for j in rows),
+         reason + "_JOBS")
+    def job(name, jid, outcome, required, failure=None):
+        found = [j for j in rows if j.get("name") == name and j.get("id") == jid]
+        need(len(found) == 1 and found[0].get("conclusion") == outcome and
+             found[0].get("runner_name") == "VF-S01-C02-HyperV", reason + "_JOBS")
+        steps = found[0].get("steps", [])
+        # Checkout names can repeat; required named stages must not.
+        need(all(sum(s.get("name") == n and s.get("conclusion") == "success"
+                     for s in steps) == 1 for n in required) and
+             [s.get("name") for s in steps if s.get("conclusion") not in
+              ("success", "skipped")] == ([] if failure is None else [failure]) and
+             (failure is None or sum(s.get("name") == failure and
+              s.get("conclusion") == "failure" for s in steps) == 1),
+             reason + "_STEPS")
+    job("native", native_id, "success", ("Admit exact same-repository Owner request",
+        "Verify exact issued predecessor original",
+        "Build exact version and run native WordPress upgrade",
+        "Always clean this admitted checkout"))
+    job("retain", failed_id, "failure", ("Reserve run-owned Hold workspace",
+        "Read pinned shared Hold transport", "Prepare existing or verified public GitHub CLI",
+        "Clean only retention control workspace"),
+        "Retain qualified originals and verify remote bytes")
+    skipped = next(j for j in rows if j.get("name") == "joint-business")
+    need(skipped.get("conclusion") == "skipped" and not skipped.get("runner_name")
+         and not skipped.get("runner_id") and not skipped.get("steps"), reason + "_JOBS")
+    native = app08_log_lines(native_raw, "native")
+    marker = ("APP102_VERSION_UPGRADE=PASS;SOURCE="+source+";TREE="+tree+
+              ";VERSION="+version+";PACKAGE_SHA256="+digest+
+              ";PROVIDER=SYNTHETIC_UNISSUED_TARGET")
+    need([x for x in native if x.startswith("APP102_VERSION_UPGRADE=")] == [marker] and
+         all(native.count(x) == 1 for x in ("APP102_TESTED_ORIGINALS_LOCAL=RETAINED",
+             "APP102_ORIGINAL_SPOOL=READY", "APP102_NATIVE_CLEANUP=PASS")) and
+         native.index("APP102_TESTED_ORIGINALS_LOCAL=RETAINED") < native.index(marker) <
+         native.index("APP102_ORIGINAL_SPOOL=READY") < native.index("APP102_NATIVE_CLEANUP=PASS"),
+         reason + "_NATIVE")
+    failed = app08_log_lines(failed_raw, "retain")
+    # Actual historical transport emitted a framed 404 and the original
+    # hold call stack; do not infer a missing ref from an arbitrary 404.
+    denials = [x for x in failed if x.startswith("SHARED_PUBLISHER_API_DENIAL=")]
+    prefix = ("SHARED_PUBLISHER_API_DENIAL=METHOD=GET;ENDPOINT=repos/"+repo+
+              "/:redacted;HTTP=404;HTTP_SOURCE=RESPONSE_FRAME;REASON=UNCLASSIFIED;")
+    need(len(denials) == 1 and denials[0].startswith(prefix), reason + "_PREWRITE")
+    frames = [(i, re.search(r'/scripts/shared_private_hold[.]py", line ([0-9]+), in (retain|check_reserved|checked_ref)$', x))
+              for i, x in enumerate(failed)]
+    # Pin the exact previously used Hold transport frames. A push failure,
+    # authorization denial or changed helper is not this historical witness.
+    seq = [(i, m.group(1), m.group(2)) for i, m in frames if m]
+    terminal = [i for i, x in enumerate(failed) if x == "ValueError: API_HTTP_404"]
+    need(any(failed.index(denials[0]) < a < b < c < d
+             for a, la, x in seq for b, lb, y in seq for c, lc, z in seq for d in terminal
+             if (la, x, lb, y, lc, z) == ("305","retain","198","check_reserved","190","checked_ref"))
+         and any(x.strip() == 'row = p.get(api, repo, "/git/ref/" + ref.removeprefix("refs/"))' for x in failed)
+         and failed.count("APP102_HOLD_WORKSPACE_CLEANUP=PASS") == 1
+         and terminal and max(terminal) < failed.index("APP102_HOLD_WORKSPACE_CLEANUP=PASS")
+         and not any(x.startswith(("APP102_REMOTE_ORIGINALS=", "APP102_ORIGINAL_HOLD=",
+                                     "ValueError: HOLD_GIT_", "ValueError: API_HTTP_403"))
+                     for x in failed), reason + "_PREWRITE")
+    return {"source": source, "tree": tree, "version": version, "main": base,
+            "run": run_id, "native_job": native_id, "failed_hold_job": failed_id,
+            "package_sha256": digest}
+
+
+def app102_original_recovery_origin(api, *, source, tree, version, base, run_id,
+                                   native_id, failed_id, digest):
+    """Read old exact-attempt proof once, without fallback or any write.
+
+    Caller still MUST verify the current Owner event, reviewed control and
+    live product PR/ref, separately validate the original spool byte ledger,
+    and admit the existing Hold writer exactly once. This helper neither
+    opens a release path nor changes ordinary Publisher MAIN_DRIFT.
+    """
+    need(version == APP102_ORIGINAL_RECOVERY_VERSION and
+         all(match(HEX, v) for v in (source, tree, base)) and
+         match(DIGEST, digest) and all(pos(v) for v in (run_id, native_id, failed_id))
+         and native_id != failed_id, "APP102_ORIGINAL_RECOVERY_IDENTITY")
+    repo = scope(api, "APP102")
+    commit_tree(api, repo, source, tree)
+    run = get(api, repo, "/actions/runs/" + str(run_id))
+    jobs = get(api, repo, "/actions/runs/" + str(run_id) + "/attempts/1/jobs?per_page=100")
+    # Never select logs outside the exact returned job inventory.
+    need(run.get("id") == run_id and run.get("repository", {}).get("id") == profile("APP102")[1]
+         and run.get("head_sha") == base and run.get("run_attempt") == 1 and
+         jobs.get("total_count") == len(jobs.get("jobs", [])) == 3 and
+         all(sum(j.get("id") == jid and j.get("run_id") == run_id
+                 for j in jobs["jobs"]) == 1 for jid in (native_id, failed_id)),
+         "APP102_ORIGINAL_RECOVERY_JOBS")
+    native_raw = get(api, repo, "/actions/jobs/" + str(native_id) + "/logs", binary=True)
+    failed_raw = get(api, repo, "/actions/jobs/" + str(failed_id) + "/logs", binary=True)
+    return app102_original_recovery_witness(source=source, tree=tree, version=version,
+        base=base, run_id=run_id, native_id=native_id, failed_id=failed_id, digest=digest,
+        run=run, jobs=jobs, native_raw=native_raw, failed_raw=failed_raw)
+
+
 def app08_recovery_witness(q, old_jobs, control_jobs, new_jobs, product_raw, failed_raw, control_raw, retain_raw):
     r, product, control, retain = app08_recovery_request(q)
     def exact_job(rows, name, jid, conclusion, required):

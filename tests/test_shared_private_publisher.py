@@ -5509,3 +5509,105 @@ class SoftwareJointScopeTests(unittest.TestCase):
         self.assertEqual(self.invoke(f),"SCOPE_ONLY")
         rows[path]=log(lines)
         with self.assertRaisesRegex(ValueError,"PRIVATE_JOINT_PUBLISHER_EVIDENCE"):self.invoke(f)
+
+
+class App102OriginalRecoveryWitnessTests(unittest.TestCase):
+    def fixture(self):
+        owner = {"id":p.OID,"login":p.OWNER}
+        repo,rid,_,_ = p.profile("APP102")
+        source,tree,base,digest = "a"*40,"b"*40,"c"*40,"d"*64
+        run = dict(id=10,repository={"id":rid},head_sha=base,head_branch="main",
+                   path=p.APP102_ORIGINAL_RECOVERY_FLOW,event="issue_comment",
+                   run_attempt=1,status="completed",conclusion="failure",
+                   actor=owner,triggering_actor=owner)
+        def job(name,jid,outcome,success,failure=None):
+            steps=[dict(name=n,conclusion="success") for n in success]
+            if failure: steps.append(dict(name=failure,conclusion="failure"))
+            return dict(name=name,id=jid,run_id=10,status="completed",conclusion=outcome,
+                        runner_name="VF-S01-C02-HyperV",steps=steps)
+        jobs={"total_count":3,"jobs":[
+            job("native",11,"success",("Admit exact same-repository Owner request",
+                 "Verify exact issued predecessor original","Build exact version and run native WordPress upgrade",
+                 "Always clean this admitted checkout")),
+            job("retain",12,"failure",("Reserve run-owned Hold workspace","Read pinned shared Hold transport",
+                 "Prepare existing or verified public GitHub CLI","Clean only retention control workspace"),
+                 "Retain qualified originals and verify remote bytes"),
+            dict(name="joint-business",id=13,run_id=10,status="completed",conclusion="skipped",steps=[])]}
+        def log(lines): return "".join("2026-01-01T00:00:00Z "+x+"\n" for x in lines).encode()
+        native=log(["APP102_TESTED_ORIGINALS_LOCAL=RETAINED",
+            "APP102_VERSION_UPGRADE=PASS;SOURCE="+source+";TREE="+tree+
+            ";VERSION=1.21.1123;PACKAGE_SHA256="+digest+";PROVIDER=SYNTHETIC_UNISSUED_TARGET",
+            "APP102_ORIGINAL_SPOOL=READY","APP102_NATIVE_CLEANUP=PASS"])
+        failed=log(["SHARED_PUBLISHER_API_DENIAL=METHOD=GET;ENDPOINT=repos/"+repo+
+            "/:redacted;HTTP=404;HTTP_SOURCE=RESPONSE_FRAME;REASON=UNCLASSIFIED;REQUEST_ID=fixture",
+            '  File "/fixture/scripts/shared_private_hold.py", line 305, in retain',
+            '  File "/fixture/scripts/shared_private_hold.py", line 198, in check_reserved',
+            '  File "/fixture/scripts/shared_private_hold.py", line 190, in checked_ref',
+            '    row = p.get(api, repo, "/git/ref/" + ref.removeprefix("refs/"))',
+            "ValueError: API_HTTP_404","APP102_HOLD_WORKSPACE_CLEANUP=PASS"])
+        return dict(source=source,tree=tree,version="1.21.1123",base=base,run_id=10,
+                    native_id=11,failed_id=12,digest=digest,run=run,jobs=jobs,
+                    native_raw=native,failed_raw=failed)
+
+    def test_original_only_accepts_exact_old_native_and_prewrite_failure(self):
+        f=self.fixture()
+        r=p.app102_original_recovery_witness(**f)
+        self.assertEqual(r["package_sha256"],f["digest"])
+        self.assertEqual(r["failed_hold_job"],12)
+        self.assertNotIn("permission",r)
+
+    def test_rejects_wrong_version_identity_and_attempt(self):
+        for key,value in (("version","1.21.1124"),("source","e"*40),("tree","f"*40),
+                          ("base","1"*40),("digest","2"*64),("native_id",12)):
+            f=self.fixture(); f[key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                p.app102_original_recovery_witness(**f)
+        for key,value in (("run_attempt",2),("conclusion","success"),("event","push"),
+                          ("head_branch","other"),("actor",{})):
+            f=self.fixture();f["run"][key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                p.app102_original_recovery_witness(**f)
+
+    def test_rejects_unrelated_or_failed_native_and_missing_cleanup(self):
+        for index,key,value in ((0,"conclusion","failure"),(0,"runner_name","wrong"),
+                                (1,"conclusion","success"),(2,"conclusion","success")):
+            f=self.fixture(); f["jobs"]["jobs"][index][key]=value
+            with self.subTest(index=index,key=key),self.assertRaises(ValueError):
+                p.app102_original_recovery_witness(**f)
+        for old,new in ((b"APP102_ORIGINAL_SPOOL=READY",b"APP102_ORIGINAL_SPOOL=UNKNOWN"),
+                        (b"APP102_NATIVE_CLEANUP=PASS",b"APP102_NATIVE_CLEANUP=FAIL")):
+            f=self.fixture();f["native_raw"]=f["native_raw"].replace(old,new)
+            with self.assertRaises(ValueError): p.app102_original_recovery_witness(**f)
+
+    def test_rejects_generic_404_denial_push_wrong_frame_and_success_marker(self):
+        for old,new in ((b"HTTP=404",b"HTTP=403"),(b"HTTP_SOURCE=RESPONSE_FRAME",b"HTTP_SOURCE=CLI_REPORTED"),
+                        (b"line 190, in checked_ref",b"line 190, in push"),
+                        (b'row = p.get(api, repo, "/git/ref/"',b'row = p.get(api, repo, "/releases/"'),
+                        (b"APP102_HOLD_WORKSPACE_CLEANUP=PASS",b"APP102_HOLD_WORKSPACE_CLEANUP=FAIL"),
+                        (b"ValueError: API_HTTP_404",b"ValueError: HOLD_GIT_PUSH")):
+            f=self.fixture(); f["failed_raw"]=f["failed_raw"].replace(old,new)
+            with self.subTest(old=old),self.assertRaises(ValueError):
+                p.app102_original_recovery_witness(**f)
+        f=self.fixture();f["failed_raw"]+=b"2026-01-01T00:00:00Z APP102_ORIGINAL_HOLD=PASS\n"
+        with self.assertRaises(ValueError): p.app102_original_recovery_witness(**f)
+
+    def test_origin_reads_only_exact_old_jobs_and_does_not_fallback(self):
+        f=self.fixture()
+        repo,rid,_,_=p.profile("APP102")
+        routes={"":dict(id=rid,full_name=repo,private=True,default_branch="main"),
+                "/git/commits/"+f["source"]:dict(sha=f["source"],tree={"sha":f["tree"]}),
+                "/actions/runs/10":f["run"],"/actions/runs/10/attempts/1/jobs?per_page=100":f["jobs"],
+                "/actions/jobs/11/logs":f["native_raw"],"/actions/jobs/12/logs":f["failed_raw"]}
+        calls=[]
+        class Reader:
+            def call(self,path,**kw):
+                assert path.startswith("repos/"+repo)
+                tail=path[len("repos/"+repo):];calls.append((tail,kw))
+                assert kw==({"binary":True} if tail.endswith("/logs") else {})
+                return routes[tail]
+        args={k:v for k,v in f.items() if k not in ("run","jobs","native_raw","failed_raw")}
+        self.assertEqual(p.app102_original_recovery_origin(Reader(),**args)["run"],10)
+        self.assertEqual([x[0] for x in calls],list(routes))
+        calls.clear();routes["/actions/runs/10/attempts/1/jobs?per_page=100"]["jobs"][0]["id"]=99
+        with self.assertRaises(ValueError): p.app102_original_recovery_origin(Reader(),**args)
+        self.assertFalse(any(x[0].endswith("/logs") for x in calls))
