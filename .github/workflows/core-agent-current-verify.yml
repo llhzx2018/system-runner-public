@@ -13,10 +13,10 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    env:
-      PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
     steps:
       - name: Verify registered private read capability
+        env:
+          PRIVATE_READ_TOKEN: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
         shell: bash
         run: |
           if [ -z "$PRIVATE_READ_TOKEN" ]; then
@@ -49,7 +49,7 @@ jobs:
         with:
           repository: ${{ steps.agent.outputs.repository }}
           ref: main
-          token: ${{ env.PRIVATE_READ_TOKEN }}
+          token: ${{ secrets.VF_PRIVATE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
           path: source
@@ -69,56 +69,65 @@ jobs:
           python-version: '3.11'
 
       - name: Run machine verification
-        working-directory: source
-        env:
-          VF_SOURCE_SHA: ${{ env.CORE_AGENT_SOURCE_SHA }}
-        run: python scripts/verify.py
-
-      - name: Build public-safe evidence
-        if: always()
+        id: machine
         working-directory: source
         env:
           VF_SOURCE_SHA: ${{ env.CORE_AGENT_SOURCE_SHA }}
         shell: bash
         run: |
-          python - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
-          source = Path('.evidence/verification.json')
-          out = Path('.evidence/current-public-evidence.json')
-          payload = {
-              'schema': 'core-agent-public-evidence/current-v2',
-              'source_sha': os.environ.get('VF_SOURCE_SHA', ''),
-              'private_source_persisted': False,
-          }
-          if source.exists():
-              raw = source.read_bytes()
-              detail = json.loads(raw.decode('utf-8'))
-              payload.update({
-                  'status': detail.get('status'),
-                  'private_evidence_sha256': hashlib.sha256(raw).hexdigest(),
-                  'check_exit_codes': [item.get('exit_code') for item in detail.get('checks', [])],
-                  'runner': detail.get('runner'),
-              })
-          else:
-              payload['status'] = 'BLOCKED_BEFORE_VERIFICATION'
-          canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode('utf-8')
-          payload['sha256'] = hashlib.sha256(canonical).hexdigest()
-          out.parent.mkdir(parents=True, exist_ok=True)
-          out.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
-          print(f"PUBLIC_EVIDENCE_STATUS={payload['status']}")
-          print(f"PUBLIC_EVIDENCE_SOURCE_SHA={payload['source_sha']}")
-          print(f"PUBLIC_EVIDENCE_SHA256={payload['sha256']}")
-          PY
+          set -Eeuo pipefail
+          # Neither raw private test output nor Actions command files cross this boundary.
+          tree=$(git rev-parse 'HEAD^{tree}')
+          env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            VF_SOURCE_SHA="$VF_SOURCE_SHA" VF_TREE_SHA="$tree" RUNNER_NAME="$RUNNER_NAME" \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_SHA="$GITHUB_SHA" \
+            python scripts/verify.py >/dev/null 2>&1
 
-      - name: Upload public-safe evidence only
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 Node24
-        with:
-          name: core-agent-current-public-evidence-${{ env.CORE_AGENT_SOURCE_SHA }}
-          path: source/.evidence/current-public-evidence.json
-          if-no-files-found: error
-          retention-days: 14
+      - name: Build public-safe evidence
+        if: always() && steps.machine.outcome != 'skipped'
+        working-directory: controls
+        env:
+          VF_SOURCE_SHA: ${{ env.CORE_AGENT_SOURCE_SHA }}
+          MACHINE_OUTCOME: ${{ steps.machine.outcome }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          from scripts.shared_test_result import emit_phase_receipt
+          source = Path('../source/.evidence/verification.json')
+          sha = os.environ['VF_SOURCE_SHA']
+          if not re.fullmatch('[a-f0-9]{40}', sha):
+              raise SystemExit('AGENT_IDENTITY_INVALID')
+          try:
+              if source.is_symlink() or source.parent.is_symlink():
+                  raise ValueError()
+              raw = source.read_bytes()
+              detail = json.loads(raw)
+              digest = detail.pop('sha256')
+              canonical = json.dumps(detail, ensure_ascii=False, sort_keys=True).encode()
+              codes = [item['exit_code'] for item in detail['checks']]
+              counts = re.findall(r'(?m)^CORE_AGENT_TEST_COMPLETED=(\d{1,9});TESTS_RUN=(\d{1,9})\r?$',
+                                  detail['checks'][-1]['stdout'])
+              if (detail['schema'] != 'core-agent-evidence/v1' or detail['git_sha'] != sha
+                      or digest != hashlib.sha256(canonical).hexdigest()
+                      or len(codes) != 2 or any(type(n) is not int for n in codes)):
+                  raise ValueError()
+          except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError):
+              emit_phase_receipt('shared-test', 'agent-verification', 'FAIL', 'INVALID_EVIDENCE', {'source':sha})
+              raise SystemExit('AGENT_EVIDENCE_INVALID')
+          completed, total = map(int, counts[0]) if len(counts) == 1 else (0, 0)
+          ok = (os.environ['MACHINE_OUTCOME'] == 'success' and detail.get('status') == 'PASS'
+                and codes == [0, 0] and 0 < completed <= total)
+          print(f'CORE_AGENT_TEST_COMPLETED={completed};TESTS_RUN={total}')
+          print('PRIVATE_EVIDENCE_FILE_SHA256=' + hashlib.sha256(raw).hexdigest())
+          print('PUBLIC_EVIDENCE_SOURCE_SHA=' + sha)
+          print('PUBLIC_EVIDENCE_STATUS=' + ('PASS' if ok else 'FAIL'))
+          emit_phase_receipt('shared-test', 'agent-verification', 'PASS' if ok else 'FAIL',
+                             'COMPLETED' if ok else 'VERIFICATION_FAILED', {'source':sha})
+          if not ok:
+              raise SystemExit(1)
+          PY
 
       - name: Cleanup transient private source and controls
         if: always()
