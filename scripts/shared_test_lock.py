@@ -46,7 +46,13 @@ def _resources(component):
 def _capacity(group):
     memory = next(int(x.split()[1]) * 1024 for x in Path("/proc/meminfo").read_text().splitlines()
                   if x.startswith("MemAvailable:"))
-    remaining = int((group / "memory.max").read_text()) - int((group / "memory.current").read_text())
+    # The finite aggregate slice also constrains this job, including other
+    # listeners and Docker workloads sharing its budget.
+    aggregate = group.parent
+    _require(aggregate.name == "vftest.slice", "CGROUP")
+    remaining = min(int((scope / "memory.max").read_text()) -
+                    int((scope / "memory.current").read_text())
+                    for scope in (group, aggregate))
     _require(len(os.sched_getaffinity(0)) >= 6 and min(memory, remaining) >= 10 * 1024**3
              and shutil.disk_usage(os.environ["GITHUB_WORKSPACE"]).free >= 12 * 1024**3,
              "RESOURCE_CAPACITY")
