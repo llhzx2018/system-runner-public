@@ -133,9 +133,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          mkdir -p evidence/runner
           PROVENANCE="${MAIN_PUSH_PROVENANCE:-NOT_APPLICABLE}"
-          cat > evidence/runner/PUBLIC_RUNNER_CURRENT.txt <<EOF
+          cat <<EOF
           PUBLIC_RUNNER_ALLOCATION=PASS
           MAIN_PUSH_PROVENANCE=$PROVENANCE
           MAIN_PUSH_PROVENANCE_TESTS=PASS
@@ -150,10 +149,11 @@ jobs:
           USER_MANUAL_EXECUTION_REQUIRED=NO
           EOF
 
-      - name: Upload public-safe receipt
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 Node24
-        with:
-          name: public-runner-current-selftest-${{ github.run_id }}
-          path: evidence/runner/PUBLIC_RUNNER_CURRENT.txt
-          if-no-files-found: error
-          retention-days: 14
+          python3 -B - <<'PY'
+          import subprocess
+          from scripts.shared_test_result import emit_phase_receipt
+          def rev(ref):
+              return subprocess.check_output(["git", "rev-parse", ref], text=True).strip()
+          emit_phase_receipt("shared-test", "runner-selftest", "PASS", "COMPLETED",
+                             {"source": rev("HEAD"), "tree": rev("HEAD^{tree}")})
+          PY
