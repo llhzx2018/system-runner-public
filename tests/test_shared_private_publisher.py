@@ -5611,3 +5611,92 @@ class App102OriginalRecoveryWitnessTests(unittest.TestCase):
         calls.clear();routes["/actions/runs/10/attempts/1/jobs?per_page=100"]["jobs"][0]["id"]=99
         with self.assertRaises(ValueError): p.app102_original_recovery_origin(Reader(),**args)
         self.assertFalse(any(x[0].endswith("/logs") for x in calls))
+
+
+class App102PublisherRecoveryTests(unittest.TestCase):
+    def fixture(self):
+        q=req("APP102","1.21.1123")
+        q.update(action="verify",integrated_source="2"*40,integrated_tree="3"*40,
+                 reviewed_control=dict(pr=4,source="4"*40,tree="5"*40,merge="6"*40,
+                                       run=20,job=21,original_pr=3,failed_hold=12))
+        q["assets"]=[dict(a,path="release-inputs/v"+q["version"]+"/"+p.file_name(a)) for a in q["assets"]]
+        q["proofs"]=[dict(repo="OWNING",run=10,job=11,head="7"*40,attempt=1,step=p.APP102_PRODUCT_STEP),
+                     dict(repo="OWNING",run=30,job=31,head="6"*40,attempt=1,step=p.APP102_RETAIN_STEP),
+                     dict(repo="SYS03",run=20,job=21,head="8"*40,attempt=1,step=p.APP102_RECOVERY_REVIEW_STEP)]
+        return q
+
+    def test_separate_private_profile_and_prior_verify_required(self):
+        q=self.fixture()
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        self.assertFalse(p.wordpress_regular(q))
+        with self.assertRaisesRegex(ValueError,"PRIVATE_REQUIRED"):p.validate(p.PREFIX+json.dumps(q))
+        for field,value in (("version","1.21.1124"),("action","resume"),("project","APP103")):
+            with self.assertRaises(ValueError):p.validate(p.PREFIX+json.dumps(dict(q,**{field:value})),private=True)
+        q["action"]="issue"
+        with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_PROOFS"):p.validate(p.PREFIX+json.dumps(q),private=True)
+        q["proofs"].append(dict(repo="SYS03",run=40,job=41,head=q["control"],attempt=1,step=p.PUBLISHER_VERIFY_STEP))
+        self.assertEqual(p.validate(p.PREFIX+json.dumps(q),private=True),q)
+        from scripts import private_joint_release
+        with self.assertRaisesRegex(ValueError,"PRIVATE_JOINT_PROFILE"):private_joint_release.proof_route(q,private=True)
+
+    def test_proof_dispatch_does_not_relabel_failed_run(self):
+        q=self.fixture()
+        with patch.object(p,"app102_recovery_proofs") as proof,patch.object(p,"get") as get:
+            p.proof_refs(None,q,p.profile("APP102")[0])
+            proof.assert_called_once_with(None,q,p.profile("APP102")[0])
+            get.assert_not_called()
+
+    def test_recovered_hold_binds_origin_new_run_and_all_remote_bytes(self):
+        q=self.fixture();r,product,retain,_=p.app102_recovery_request(q)
+        repo,rid,_,_=p.profile("APP102");owner={"id":p.OID,"login":p.OWNER}
+        origin=dict(source=q["source"],tree=q["tree"],version=q["version"],main=product["head"],
+                    run=product["run"],native_job=product["job"],failed_hold_job=r["failed_hold"],
+                    package_sha256=p.assets(q)["vf-tools-ops_V"+q["version"]+".zip"]["sha256"])
+        run=dict(id=retain["run"],repository={"id":rid},head_sha=r["merge"],head_branch="main",
+                 path=p.APP102_ORIGINAL_RECOVERY_FLOW,event="issue_comment",run_attempt=1,
+                 status="completed",conclusion="success",actor=owner,triggering_actor=owner)
+        jobs={"total_count":4,"jobs":[dict(name=n,id=100+i,run_id=retain["run"],status="completed",
+              conclusion="skipped",steps=[]) for i,n in enumerate(("native","retain","joint-business"))]}
+        jobs["jobs"].append(dict(name=p.APP102_RECOVERY_RETAIN_JOB,id=retain["job"],run_id=retain["run"],
+             status="completed",conclusion="success",runner_name="VF-S01-C02-HyperV",
+             steps=[dict(name=n,conclusion="success") for n in ("Reserve run-owned Hold workspace",
+                   "Read pinned shared Hold transport","Prepare existing or verified public GitHub CLI",
+                   p.APP102_RETAIN_STEP,"Clean only retention control workspace")]))
+        remote=dict(repository=repo,repository_id=rid,ref="refs/heads/private-hold/app102-v"+q["version"],
+                    source=q["source"],tree=q["tree"],hold=q["hold"],hold_tree=q["hold_tree"],
+                    assets=sorted(q["assets"],key=lambda a:a["path"]))
+        def log(rows):return "".join("2026-01-01T00:00:00Z "+s+"\n" for s in rows).encode()
+        lines=["APP102_ORIGINAL_RECOVERY_ORIGIN=PASS;RUN=10;JOB=11;FAILED_HOLD=12",
+               "APP102_ORIGINAL_RECOVERY_SPOOL=PASS;ORIGIN=10;ASSETS=3",
+               "APP102_REMOTE_ORIGINALS="+json.dumps(remote),"APP102_ORIGINAL_HOLD=PASS",
+               "APP102_HOLD_WORKSPACE_CLEANUP=PASS"]
+        p.app102_recovered_hold_witness(q,origin,run,jobs,log(lines))
+        for idx in range(len(lines)):
+            with self.assertRaises(ValueError):p.app102_recovered_hold_witness(q,origin,run,jobs,log(lines[:idx]+lines[idx+1:]))
+        for key,value in (("run_attempt",2),("head_sha","9"*40),("conclusion","failure")):
+            with self.assertRaises(ValueError):p.app102_recovered_hold_witness(q,origin,dict(run,**{key:value}),jobs,log(lines))
+        with self.assertRaises(ValueError):p.app102_recovered_hold_witness(q,dict(origin,failed_hold_job=13),run,jobs,log(lines))
+        bad=copy.deepcopy(jobs);bad["jobs"][0]["conclusion"]="success"
+        with self.assertRaises(ValueError):p.app102_recovered_hold_witness(q,origin,run,bad,log(lines))
+        bad=copy.deepcopy(remote);bad["assets"][0]["bytes"]+=1
+        bad_lines=list(lines);bad_lines[2]="APP102_REMOTE_ORIGINALS="+json.dumps(bad)
+        with self.assertRaises(ValueError):p.app102_recovered_hold_witness(q,origin,run,jobs,log(bad_lines))
+
+    def test_provenance_binds_old_run(self):
+        q=self.fixture();name="vf-tools-ops_V"+q["version"]+".zip";spec=p.assets(q)[name]
+        receipt=dict(version=q["version"],source=q["source"],tree=q["tree"],native_acceptance_run=10,
+                     issued=False,provider_mode="SYNTHETIC_UNISSUED_TARGET",asset_name=name,
+                     asset_bytes=spec["bytes"],asset_sha256=spec["sha256"],root_contract="PASS_SINGLE_VF_OPS_ROOT",
+                     predecessor=dict(version="1.21.1122",release_id=1,asset_id=2,bytes=3,source="9"*40,sha256="a"*64))
+        sums=(spec["sha256"]+"  "+name+"\n").encode()
+        p.app102_recovery_originals(q,receipt,sums)
+        for key,value in (("native_acceptance_run",30),("issued",True),("asset_bytes",99),("source","0"*40)):
+            with self.assertRaises(ValueError):p.app102_recovery_originals(q,dict(receipt,**{key:value}),sums)
+        with self.assertRaises(ValueError):p.app102_recovery_originals(q,receipt,b"bad")
+
+    def test_no_main_drift_or_unrelated_control_diff(self):
+        q=self.fixture()
+        with patch.object(p,"main_is",side_effect=ValueError("MAIN_DRIFT")):
+            with self.assertRaisesRegex(ValueError,"MAIN_DRIFT"):p.main_identity(None,p.profile("APP102")[0],q)
+        with self.assertRaisesRegex(ValueError,"APP102_RECOVERY_CONTROL_DIFF"):
+            p.app102_recovery_identity(None,p.profile("APP102")[0],q,{}, {},["VERSION"])
