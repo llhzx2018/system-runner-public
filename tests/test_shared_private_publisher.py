@@ -5930,6 +5930,41 @@ class FrozenDevelopmentHistoryTests(unittest.TestCase):
             with patch.object(p,"text_at",return_value=("wrong","wrong")):
                 with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_AUTHORITY"):p.frozen_dev_main_history(None,repo,q)
 
+    def test_dev01_exact_development_suffix_keeps_original_history_and_rejects_drift(self):
+        q, _, _, _ = Dev01ReviewedControlTests().separate_retention_fixture()
+        q.update(action="verify", resume_release_id=99,
+                 resume_issue=dict(run=20,job=21,head="4"*40),
+                 frozen_history=dict(live_source="5"*40,live_tree="6"*40,old_gov="7"*40,
+                                     origin_pr=107,merges=[108,109],resume_comment=42))
+        q["reviewed_control"]["pr"]=107
+        q["reviewed_control"]["merge"]=q["integrated_source"]
+        for numbers in ([108,109],[108,109,111],[108,109,111,110]):
+            q["frozen_history"]["merges"]=numbers
+            self.assertEqual(p.frozen_dev_history_request(q)["merges"],numbers)
+        for numbers in ([108,109,110],[108,109,110,111],[108,109,112],
+                        [108,109,111,110,83],[108,109,111,111]):
+            q["frozen_history"]["merges"]=numbers
+            with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_REQUEST"):
+                p.frozen_dev_history_request(q)
+        with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_REQUEST"):
+            p.frozen_dev_history_sequence("DEV03",[17,16,18,19,111])
+        allowed=p.FROZEN_DEV_HISTORY["DEV01"][3]
+        for number,pin in p.DEV01_FROZEN_DEVELOPMENT_SUFFIX.items():
+            head,tree,path,old_blob,new_blob=pin
+            base=p.DEV01_FROZEN_DEVELOPMENT_BASE
+            before={path:("blob","100644",old_blob,20)}
+            after={path:("blob","100644",new_blob,30)}
+            args=["DEV01",number,head,tree,base,{path},before,after,allowed]
+            p.frozen_dev_history_step(*args)
+            for index,value in ((2,"0"*40),(3,"0"*40),(4,"0"*40),
+                                (5,{path,"VERSION"}),(6,{path:("blob","100644","0"*40,20)}),
+                                (7,{path:("blob","100644","0"*40,30)})):
+                bad=args.copy();bad[index]=value
+                with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):
+                    p.frozen_dev_history_step(*bad)
+            with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):
+                p.frozen_dev_history_step("DEV01",109,head,tree,base,{path},before,after,allowed)
+
     def test_original_resume_record_preserves_existing_draft_id_and_bytes(self):
         q=self.fixture();h=q["frozen_history"];repo=p.profile("DEV03")[0]
         previous={k:v for k,v in q.items() if k!="frozen_history"}

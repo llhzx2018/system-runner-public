@@ -560,6 +560,45 @@ FROZEN_DEV_HISTORY = {
         "tooling/package.py","tooling/select_module.py"})),
 }
 
+# Exact, independently reviewed development deltas for the already frozen
+# DEV01 release. These pins are qualification of later history only: never
+# substitute them for the original source, integrated tree, hold or Draft.
+DEV01_FROZEN_DEVELOPMENT_BASE = "6e3080b9c3fc049c2cc3add987ea52d10f2435ce"
+DEV01_FROZEN_DEVELOPMENT_SUFFIX = {
+    111: ("63310bc42cef5d9cda5747f09863336c8c853a54",
+          "ceda896859cf5975370306dc07690030aebcb221",
+          "scripts/nativeReleaseAdmission.py",
+          "97725494cf09262ca04f4abb376c38b52d9f8eb3",
+          "50321fd989d5abaa765976b93bea88a0059a1b6d"),
+    110: ("8f70418560af7beaa6a62d23aeeae9a838c2e0f4",
+          "e5639ac02eba011af9545b27ee910f8d86427e52",
+          "tests/browser/ecosystem.spec.ts",
+          "36135ec8433623e6bd16f4c2cad5668daf7f5610",
+          "007a176141c025674404753d39a1fc7017b49a4d"),
+}
+
+
+def frozen_dev_history_sequence(project, numbers):
+    _, _, original, _ = FROZEN_DEV_HISTORY[project]
+    permitted = [original]
+    if project == "DEV01":
+        permitted += [original + (111,), original + (111, 110)]
+    need(isinstance(numbers, list) and tuple(numbers) in permitted,
+         "FROZEN_DEV_HISTORY_REQUEST")
+    return tuple(numbers)
+
+
+def frozen_dev_history_step(project, number, head, tree, common, delta, before, after, allowed):
+    if project == "DEV01" and number in DEV01_FROZEN_DEVELOPMENT_SUFFIX:
+        expected_head, expected_tree, path, old_blob, new_blob = DEV01_FROZEN_DEVELOPMENT_SUFFIX[number]
+        need((head, tree, common) == (expected_head, expected_tree, DEV01_FROZEN_DEVELOPMENT_BASE)
+             and delta == {path}
+             and before.get(path, (None, None, None))[2] == old_blob
+             and after.get(path, (None, None, None))[2] == new_blob,
+             "FROZEN_DEV_HISTORY_DIFF")
+    else:
+        need(bool(delta) and delta <= allowed, "FROZEN_DEV_HISTORY_DIFF")
+
 
 def frozen_dev_history(q):
     profile_row = FROZEN_DEV_HISTORY.get(q.get("project"))
@@ -576,8 +615,9 @@ def frozen_dev_history_request(q):
          pos(h["origin_pr"]) and pos(h["resume_comment"]) and isinstance(h["merges"],list) and
          all(pos(n) for n in h["merges"]) and h["live_source"] != q.get("integrated_source"),
          "FROZEN_DEV_HISTORY_REQUEST")
-    _,number,merges,_ = FROZEN_DEV_HISTORY[q["project"]]
-    need(h["origin_pr"] == number and h["merges"] == list(merges) and
+    _,number,_,_ = FROZEN_DEV_HISTORY[q["project"]]
+    frozen_dev_history_sequence(q["project"], h["merges"])
+    need(h["origin_pr"] == number and
          h["live_tree"] != q.get("integrated_tree") and pos(q.get("resume_release_id")),
          "FROZEN_DEV_HISTORY_REQUEST")
     if q["project"] == "DEV01":
@@ -590,7 +630,8 @@ def frozen_dev_main_history(api,repo,q):
     h = frozen_dev_history_request(q)
     need(repo == profile(q["project"])[0], "FROZEN_DEV_HISTORY_SCOPE")
     main_is(api,repo,h["live_source"])
-    _,_,numbers,allowed = FROZEN_DEV_HISTORY[q["project"]]
+    _,_,_,allowed = FROZEN_DEV_HISTORY[q["project"]]
+    numbers = frozen_dev_history_sequence(q["project"], h["merges"])
     old = q["integrated_source"]
     old_tree = q["integrated_tree"]
     commit_tree(api,repo,old,old_tree)
@@ -625,7 +666,8 @@ def frozen_dev_main_history(api,repo,q):
         ancestor = history[common]
         delta = {k for k in set(before)|set(after) if before.get(k) != after.get(k)}
         candidate_delta = {k for k in set(ancestor)|set(proposed) if ancestor.get(k) != proposed.get(k)}
-        need(bool(delta) and delta == candidate_delta and delta <= allowed and
+        frozen_dev_history_step(q["project"], number, head, ht, common, delta, before, after, allowed)
+        need(bool(delta) and delta == candidate_delta and
              all(before.get(k) == ancestor.get(k) and after.get(k) == proposed.get(k) and
                  all(isinstance(v,tuple) and v[:2] == ("blob","100644") and 0 < v[3] <= 2*1024*1024
                      for v in (before.get(k),after.get(k))) for k in delta),"FROZEN_DEV_HISTORY_DIFF")
