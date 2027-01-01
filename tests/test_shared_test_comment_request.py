@@ -385,7 +385,7 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
             with self.assertRaises(InvalidTask): admit(bad)
         for pr, paths in APP101_PROFILES.items():
-            if pr in (457,458,459,460):
+            if pr in (457,458,459,460,464):
                 continue  # exact frozen cases tested separately below
             blobs={p:format(i+10,"040x") for i,p in enumerate(sorted(paths))}
             meta=dict(base=base,head=source,tree=tree,paths=sorted(paths),pr=pr)
@@ -408,6 +408,47 @@ class TestOwnerCommentGateway(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
                     metadata(Mock(),APP101_REPO,source,tree)
 
+
+    def test_app101_measurement_exact_admission_and_reverse_spans(self):
+        from native_control_review import (APP101_REPO, APP101_FLOW, APP101_MEASURE_IDENTITY,
+            APP101_MEASURE_BLOBS, APP101_MEASURE_SPANS, APP101_PROFILES,
+            app101_measure_identity, app101_measure_surface, app101_review_marker, metadata, blob_id, OID)
+        base,head,tree=APP101_MEASURE_IDENTITY
+        blobs=APP101_MEASURE_BLOBS
+        meta=dict(pr=464,base=base,head=head,tree=tree,paths=sorted(blobs))
+        files=[dict(filename=p,status=APP101_PROFILES[464][p],sha=b) for p,b in blobs.items()]
+        review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,blobs))
+        def run(m, rows=files, reviews=None):
+            with patch("native_control_review.control_metadata",return_value=dict(m,verified_files=rows)):
+                return metadata(lambda method,path: [review] if reviews is None else reviews,APP101_REPO,head,tree)
+        self.assertEqual(run(meta)["reviewed_blobs"],blobs)
+        for key in ("base","head","tree","pr"):
+            with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
+                app101_measure_identity(dict(meta,**{key:0 if key=="pr" else "0"*40}),blobs)
+        with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
+            app101_measure_identity(meta,dict(blobs,**{APP101_FLOW:"0"*40}))
+        with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+            run(meta,reviews=[dict(review,state="APPROVED")])
+        with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+            run(meta,rows=files[:1])
+        # Synthetic independent lines; no private workflow source in public test.
+        prior=[("old-%d\n"%i).encode() for i in range(1536)]
+        current=prior[:]
+        for lo,hi,start,end in reversed(APP101_MEASURE_SPANS):
+            current[lo:hi]=[("new-%d-%d\n"%(lo,j)).encode() for j in range(end-start)]
+        old,new=b"".join(prior),b"".join(current)
+        self.assertEqual(len(current),1571)
+        with patch("native_control_review.APP101_MEASURE_PRIOR",blob_id(old)), \
+             patch("native_control_review.APP101_MEASURE_BLOBS",dict(blobs,**{APP101_FLOW:blob_id(new)})):
+            app101_measure_surface(old,new)
+            with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_BLOB"):
+                app101_measure_surface(old,new+b"extra\n")
+        bad=new.replace(b"old-0\n",b"tampered\n",1)
+        with patch("native_control_review.APP101_MEASURE_PRIOR",blob_id(old)), \
+             patch("native_control_review.APP101_MEASURE_BLOBS",dict(blobs,**{APP101_FLOW:blob_id(bad)})):
+            with self.assertRaisesRegex(ValueError,"CONTROL_PRESERVE_EXISTING"):
+                app101_measure_surface(old,bad)
 
     def test_app101_embed_receipt_exact_admission(self):
         from native_control_review import (APP101_REPO, APP101_EMBED_RECEIPT_IDENTITY,
