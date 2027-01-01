@@ -630,6 +630,7 @@ APP101_PROFILES = {
     458: {APP101_FLOW: "modified"},
     459: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     460: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
+    464: {APP101_FLOW: "modified", "tests/app101-static-measurement-native.py": "added"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -1194,6 +1195,75 @@ def app101_static_resume_review(root, gov, env, meta, git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+APP101_MEASURE_IDENTITY = ("f9e2313a2232b92b567a6461ee162c0583923f29",
+                           "49c0f946596e4d553502f0b5354054cb3451ff07",
+                           "555a3a80c6c90e0583c6739d0511ef134fb8e4f6")
+APP101_MEASURE_HELPER = "tests/app101-static-measurement-native.py"
+APP101_MEASURE_BLOBS = {
+    APP101_FLOW: "cde251510ee8cbfb514be743c327c1ff6a9b28d4",
+    APP101_MEASURE_HELPER: "406e1a79439fa5ef23afe8e431ac06907827020e",
+}
+APP101_MEASURE_PRIOR = "d38876724a6d57645cdd434ad539508303ded22d"
+APP101_MEASURE_SPANS = ((100,101,100,101),(132,133,132,133),(171,172,171,175),
+    (336,336,339,352),(578,579,594,596),(606,607,623,624),(637,637,654,665),
+    (704,705,732,733),(738,739,766,767),(1091,1091,1119,1120),(1146,1146,1175,1181))
+
+
+def app101_measure_identity(meta, blobs):
+    need(meta.get("pr")==464 and (meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_MEASURE_IDENTITY
+         and set(meta.get("paths",()))==set(APP101_MEASURE_BLOBS) and blobs==APP101_MEASURE_BLOBS,
+         "CONTROL_FROZEN_IDENTITY")
+
+
+def app101_measure_surface(old, new):
+    need(blob_id(old)==APP101_MEASURE_PRIOR and blob_id(new)==APP101_MEASURE_BLOBS[APP101_FLOW],
+         "CONTROL_FROZEN_BLOB")
+    prior,current=old.splitlines(keepends=True),new.splitlines(keepends=True)
+    need(len(prior)==1536 and len(current)==1571,"CONTROL_PRESERVE_EXISTING")
+    for lo,hi,start,end in reversed(APP101_MEASURE_SPANS):
+        current[start:end]=prior[lo:hi]
+    need(b"".join(current)==old,"CONTROL_PRESERVE_EXISTING")
+
+
+def app101_measure_review(root, gov, env, meta, git_bytes):
+    import yaml
+    app101_measure_identity(meta,meta["reviewed_blobs"])
+    old=git_bytes(root,"show",meta["base"]+":"+APP101_FLOW)
+    new=(root/APP101_FLOW).read_bytes()
+    helper=(root/APP101_MEASURE_HELPER).read_bytes()
+    for path in APP101_MEASURE_BLOBS:
+        need(git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
+             "CONTROL_REGULAR_BLOB")
+    app101_measure_surface(old,new)
+    need(blob_id(helper)==APP101_MEASURE_BLOBS[APP101_MEASURE_HELPER],"CONTROL_FROZEN_BLOB")
+    before,after=yaml.safe_load(old),yaml.safe_load(new)
+    need({k:v for k,v in before.items() if k!="jobs"}=={k:v for k,v in after.items() if k!="jobs"} and
+         {k:v for k,v in before["jobs"].items() if k!="native"}=={k:v for k,v in after["jobs"].items() if k!="native"},
+         "CONTROL_JOB_SCOPE")
+    a,b=before["jobs"]["native"],after["jobs"]["native"]
+    need({k:v for k,v in a.items() if k not in ("steps","if")}==
+         {k:v for k,v in b.items() if k not in ("steps","if")},"CONTROL_PRESERVE_EXISTING")
+    step_name="Read exact issued APP102 and APP103 inputs for measurement"
+    added=[step for step in b["steps"] if step.get("name")==step_name]
+    need(len(added)==1 and added[0].get("if")=="steps.admit.outputs.profile == 'app101-static-measurement'" and
+         added[0].get("env")=={"GH_TOKEN":"${{ secrets.VF_PRIVATE_READ_TOKEN }}"},
+         "CONTROL_RUNTIME_INPUTS")
+    remaining=[step for step in b["steps"] if step.get("name")!=step_name]
+    need(len(remaining)==len(a["steps"]),"CONTROL_PHASES")
+    for prior,current in zip(a["steps"],remaining):
+        if prior.get("id") in ("admit","native_proof"):
+            need({k:v for k,v in prior.items() if k!="run"}=={k:v for k,v in current.items() if k!="run"},
+                 "CONTROL_PRESERVE_EXISTING")
+        else:
+            need(prior==current,"CONTROL_PRESERVE_EXISTING")
+    old_trees=syntax_blocks(a,root,env)
+    new_trees=syntax_blocks(b,root,env)
+    need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
+    compile(helper,"<app101-measurement-control>","exec")
+    print("APP101_MEASUREMENT_CONTROL_SURFACE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C01")
+
+
 def app101_profile(pr):
     """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
     need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
@@ -1242,6 +1312,8 @@ def app101_reviewed_blobs(api, meta):
         app101_reconciled_identity(meta,blobs)
     if meta["pr"] in (459,460):
         app101_static_resume_identity(meta,blobs)
+    if meta["pr"]==464:
+        app101_measure_identity(meta,blobs)
     return blobs
 
 
@@ -1383,6 +1455,8 @@ def app101_review(root, gov, env, meta, git_bytes):
         return app101_reconciled_review(root,gov,env,meta,git_bytes)
     if meta["pr"] in (459,460):
         return app101_static_resume_review(root,gov,env,meta,git_bytes)
+    if meta["pr"]==464:
+        return app101_measure_review(root,gov,env,meta,git_bytes)
     blobs = meta.get("reviewed_blobs")
     expected = app101_profile(meta["pr"])
     successor = meta["pr"] not in APP101_PROFILES
