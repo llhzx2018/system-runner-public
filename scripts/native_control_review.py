@@ -2256,8 +2256,15 @@ def execution_review(root, gov, env, meta, git_bytes):
             need(git_bytes(gov, "ls-tree", "HEAD", "--", "CURRENT.md").startswith(
                 b"100644 blob " + live + b"\t"), "CONTROL_FROZEN_BLOB")
             app102_current_pin_surface(before, after, live)
-            jobs = yaml.safe_load(after)["jobs"]
-            need(set(jobs) == {"native", "retain", "joint-business"}, "CONTROL_PRESERVE_EXISTING")
+            # A pin rotation cannot add, remove or edit a recovery job. Only
+            # the separately reviewed append-only path above may introduce it.
+            previous, candidate = yaml.safe_load(before), yaml.safe_load(after)
+            jobs = candidate["jobs"]
+            required = {"native", "retain", "joint-business"}
+            need(set(jobs) in (required, required | {"retain-recovered-originals"}),
+                 "CONTROL_PRESERVE_EXISTING")
+            previous["jobs"]["native"] = jobs["native"]
+            need(previous == candidate, "CONTROL_PRESERVE_EXISTING")
             need(len(syntax_blocks(jobs["native"], root, env)) >= 3, "CONTROL_PYTHON_COVERAGE")
             print("APP102_GOV_CURRENT_PIN_SCOPE=PASS", flush=True)
             continue
