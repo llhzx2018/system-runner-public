@@ -1377,34 +1377,54 @@ APP103_VOD_PRIOR = {APP101_FLOW: "95b2db1351918ddbf4f6cfc3b14a7765161aff8e", APP
 APP103_VOD_SPANS = {APP101_FLOW: ((103,103,103,104),(145,146,146,147),(148,148,149,151),(420,421,423,425),(441,441,445,447),(460,460,466,471),(479,480,490,494),(494,494,508,533)), APP103_VOD_HELPER: ((125,125,125,259),(126,126,260,263))}
 APP103_VOD_LINES = {APP101_FLOW: (846,885), APP103_VOD_HELPER: (139,276)}
 
+# APP103 #221: exact browser-only successor; historical #220 remains unchanged.
+APP103_VOD_BROWSER_IDENTITY = ("eeb65e2474382ad990b8249f5d8fed94bef1def2", "91a75a2cf575ab6dec40cc11fd9e06ff04c5234b", "e9e7256a301a1e332e6bf7c1fc875160d9afe920")
+APP103_VOD_BROWSER_BLOBS = {APP101_FLOW: "d5c8039041267cdf2d76eec177933d9c1caa14c4"}
+APP103_VOD_BROWSER_PRIOR = {APP101_FLOW: "865e0df5e788708197bdd0040007cef878ff1a8e"}
+APP103_VOD_BROWSER_SPANS = {APP101_FLOW: ((505,505,505,533),(512,515,540,543),(524,524,552,553))}
+APP103_VOD_BROWSER_LINES = {APP101_FLOW: (885,914)}
+
+
+def app103_vod_scope(source, tree):
+    if (source,tree)==APP103_VOD_IDENTITY[1:]:
+        return (220,APP103_VOD_IDENTITY,APP103_VOD_BLOBS,APP103_VOD_PRIOR,APP103_VOD_SPANS,APP103_VOD_LINES)
+    if (source,tree)==APP103_VOD_BROWSER_IDENTITY[1:]:
+        return (221,APP103_VOD_BROWSER_IDENTITY,APP103_VOD_BROWSER_BLOBS,APP103_VOD_BROWSER_PRIOR,APP103_VOD_BROWSER_SPANS,APP103_VOD_BROWSER_LINES)
+    need(False,"CONTROL_FROZEN_IDENTITY")
+
 
 def app103_vod_identity(meta, blobs):
-    need(meta.get("pr")==220 and (meta.get("base"),meta.get("head"),meta.get("tree"))==APP103_VOD_IDENTITY
-         and set(meta.get("paths",()))==set(APP103_VOD_BLOBS) and blobs==APP103_VOD_BLOBS,
+    scope=app103_vod_scope(meta.get("head"),meta.get("tree"))
+    pr,identity,expected,_,_,_=scope
+    need(meta.get("pr")==pr and (meta.get("base"),meta.get("head"),meta.get("tree"))==identity
+         and set(meta.get("paths",()))==set(expected) and blobs==expected,
          "CONTROL_FROZEN_IDENTITY")
+    return scope
 
 
-def app103_vod_surface(path, old, new):
-    need(path in APP103_VOD_BLOBS and blob_id(old)==APP103_VOD_PRIOR[path]
-         and blob_id(new)==APP103_VOD_BLOBS[path],"CONTROL_FROZEN_BLOB")
+def app103_vod_surface(path, old, new, scope=None):
+    _,_,blobs,prior_blobs,spans,lines=scope if scope is not None else app103_vod_scope(*APP103_VOD_IDENTITY[1:])
+    need(path in blobs and blob_id(old)==prior_blobs[path]
+         and blob_id(new)==blobs[path],"CONTROL_FROZEN_BLOB")
     prior,current=old.splitlines(keepends=True),new.splitlines(keepends=True)
-    need((len(prior),len(current))==APP103_VOD_LINES[path],"CONTROL_PRESERVE_EXISTING")
-    for lo,hi,start,end in reversed(APP103_VOD_SPANS[path]):
+    need((len(prior),len(current))==lines[path],"CONTROL_PRESERVE_EXISTING")
+    for lo,hi,start,end in reversed(spans[path]):
         current[start:end]=prior[lo:hi]
     need(b"".join(current)==old,"CONTROL_PRESERVE_EXISTING")
 
 
 def app103_vod_review(root, gov, env, meta, git_bytes):
     import yaml
-    app103_vod_identity(meta,meta["reviewed_blobs"])
+    scope=app103_vod_identity(meta,meta["reviewed_blobs"])
+    browser_only=scope[0]==221
     data={}
-    for path in APP103_VOD_BLOBS:
+    for path in scope[2]:
         for ref in (meta["base"],meta["head"]):
             need(git_bytes(root,"ls-tree",ref,"--",path).startswith(b"100644 blob "),
                  "CONTROL_REGULAR_BLOB")
         old=git_bytes(root,"show",meta["base"]+":"+path)
         new=(root/path).read_bytes()
-        app103_vod_surface(path,old,new)
+        app103_vod_surface(path,old,new,scope)
         data[path]=(old,new)
     old,new=map(yaml.safe_load,data[APP101_FLOW])
     need({k:v for k,v in old.items() if k!="jobs"}=={k:v for k,v in new.items() if k!="jobs"}
@@ -1415,9 +1435,11 @@ def app103_vod_review(root, gov, env, meta, git_bytes):
          and a["runs-on"]==b["runs-on"]==["vf-s01-c03"]
          and {k:v for k,v in a.items() if k not in ("steps","if")}==
              {k:v for k,v in b.items() if k not in ("steps","if")},"CONTROL_PRESERVE_EXISTING")
+    if browser_only:
+        need(a["if"]==b["if"],"CONTROL_PRESERVE_EXISTING")
     need(len(a["steps"])==len(b["steps"]),"CONTROL_PHASES")
     for prior,current in zip(a["steps"],b["steps"]):
-        if prior.get("id")=="admit" or prior.get("name")=="Exact source, existing shared package and isolated WordPress diagnostics":
+        if (not browser_only and prior.get("id")=="admit") or prior.get("name")=="Exact source, existing shared package and isolated WordPress diagnostics":
             need({k:v for k,v in prior.items() if k!="run"}==
                  {k:v for k,v in current.items() if k!="run"},"CONTROL_PRESERVE_EXISTING")
         else:
@@ -1425,7 +1447,15 @@ def app103_vod_review(root, gov, env, meta, git_bytes):
     old_trees=syntax_blocks(a,root,env)
     new_trees=syntax_blocks(b,root,env)
     need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
-    compile(data[APP103_VOD_HELPER][1],"<app103-vod-control>","exec")
+    if browser_only:
+        for ref in (meta["base"],meta["head"]):
+            need(git_bytes(root,"ls-tree",ref,"--",APP103_VOD_HELPER).startswith(b"100644 blob "),"CONTROL_REGULAR_BLOB")
+            helper=git_bytes(root,"show",ref+":"+APP103_VOD_HELPER)
+            need(blob_id(helper)==APP103_VOD_BLOBS[APP103_VOD_HELPER],"CONTROL_FROZEN_BLOB")
+            compile(helper,"<app103-vod-browser-only>","exec")
+        need((root/APP103_VOD_HELPER).read_bytes()==helper,"CONTROL_FROZEN_BLOB")
+    else:
+        compile(data[APP103_VOD_HELPER][1],"<app103-vod-control>","exec")
     print("APP103_VOD_CONTROL_SURFACE=PASS",flush=True)
     s01_static(root,gov,env,meta,"S01-C03")
 
@@ -2663,8 +2693,8 @@ def _review_metadata(api, repo, source, tree):
         return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
-        if repo==APP103_VOD_REPO and (source,tree)==APP103_VOD_IDENTITY[1:]:
-            delta=dict.fromkeys(APP103_VOD_BLOBS,"modified")
+        if repo==APP103_VOD_REPO and (source,tree) in (APP103_VOD_IDENTITY[1:],APP103_VOD_BROWSER_IDENTITY[1:]):
+            delta=dict.fromkeys(app103_vod_scope(source,tree)[2],"modified")
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
             blobs=reviewed_files(api,meta,repo,delta,"APP103")
             app103_vod_identity(meta,blobs)
@@ -3150,7 +3180,7 @@ def review():
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
         if vod_proof:
-            expected={"M\t"+p for p in APP103_VOD_BLOBS}
+            expected={"M\t"+p for p in app103_vod_identity(meta,meta["reviewed_blobs"])[2]}
         elif joint_proof:
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in app102_joint_identity(meta,meta["reviewed_blobs"]).items()}
         elif release_proof:
