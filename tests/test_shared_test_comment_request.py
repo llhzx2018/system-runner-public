@@ -2395,6 +2395,51 @@ class App102JointExactInstallTests(unittest.TestCase):
 
 
 class App102CurrentPinMaintenanceTests(unittest.TestCase):
+    def test_pin_review_preserves_the_adopted_job_set(self):
+        import native_control_review as review
+        old, live = b"a" * 40, b"b" * 40
+        guard = b'need(rev(gov,"HEAD:CURRENT.md")=="' + old + b'","GOV_CURRENT")'
+        base = (b"jobs:\n  native:\n    steps:\n      - run: |\n          " + guard
+                + b"\n          " + guard + b"\n  retain: {}\n  joint-business: {}\n")
+        recovery = b"  retain-recovered-originals:\n    steps:\n      - run: echo preserved\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            flow = root / review.APP102_FLOW
+            flow.parent.mkdir(parents=True)
+
+            def check(before, after):
+                def git_bytes(work, cmd, *args):
+                    if cmd == "show":
+                        return before
+                    if cmd == "rev-parse":
+                        return live
+                    self.assertEqual(cmd, "ls-tree")
+                    return b"100644 blob " + live + b"\tCURRENT.md\n"
+
+                flow.write_bytes(after)
+                meta = dict(repo=review.APP102_REPO, paths=[review.APP102_FLOW],
+                            reviewed_blobs={review.APP102_FLOW: review.blob_id(after)},
+                            base="c" * 40, head="d" * 40)
+                with patch.object(review, "syntax_blocks", return_value=[None] * 3) as syntax, \
+                        patch.object(review, "s01_static") as static:
+                    review.execution_review(root, root, {}, meta, git_bytes)
+                    syntax.assert_called_once()
+                    static.assert_called_once()
+
+            for before in (base, base + recovery):
+                check(before, before.replace(old, live))
+            prior = base + recovery
+            expected = prior.replace(old, live)
+            for after in (base.replace(old, live), expected + recovery,
+                          expected.replace(b"echo preserved", b"echo changed"),
+                          expected + b"  unrelated: {}\n", expected.replace(b"retain: {}", b"retain: {if: false}")):
+                with self.assertRaises(ValueError):
+                    check(prior, after)
+            for bad in (prior + b"  unrelated: {}\n", prior.replace(b"  retain: {}\n", b""),
+                        base.replace(guard, b"true", 1) + recovery.replace(b"echo preserved", guard)):
+                with self.assertRaises(ValueError):
+                    check(bad, bad.replace(old, live))
+
     def test_current_pin_only_and_fail_closed(self):
         from native_control_review import app102_current_pin_surface, execution_scope, APP102_REPO, APP102_FLOW
         old, live, wrong = b"a"*40, b"b"*40, b"c"*40
