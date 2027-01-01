@@ -632,6 +632,7 @@ APP101_PROFILES = {
     460: {APP101_FLOW: "modified", APP101_MOBILE: "modified"},
     464: {APP101_FLOW: "modified", "tests/app101-static-measurement-native.py": "added"},
     465: {APP101_FLOW: "modified", "tests/app101-static-measurement-native.py": "modified"},
+    466: {APP101_FLOW: "modified", "tests/app101-static-measurement-native.py": "modified"},
 }
 APP101_PATHS = set().union(*(set(v) for v in APP101_PROFILES.values()))
 
@@ -1224,18 +1225,43 @@ APP101_INSTALL_READBACK_SPANS = {
 }
 
 
+APP101_INSTALL_SLUG_IDENTITY = ("03bb821bb72f3a65893374d492fc641640a076e8",
+    "2bc3adfce5eb20c46256b57e1418720e22485e86","c52d7c7c4a14fda5b43f0e283955ef26492bc1f0")
+APP101_INSTALL_SLUG_BLOBS = {
+    APP101_FLOW:"ca5b05d3b46ff5f908582498b3d3584db01245d2",
+    APP101_MEASURE_HELPER:"da38d80cc6c287a9202b1303eab1fcb13c66f93f",
+}
+APP101_INSTALL_SLUG_LINES = {APP101_FLOW:(1575,1578),APP101_MEASURE_HELPER:(440,455)}
+APP101_INSTALL_SLUG_SPANS = {
+    APP101_FLOW:((349,350,349,350),(660,660,660,662),(661,662,663,665),
+                 (667,668,670,671),(1180,1181,1183,1184)),
+    APP101_MEASURE_HELPER:((297,298,297,313),(305,307,320,322),(308,309,323,324)),
+}
+
+
+def app101_install_exact_scope(pr):
+    need(pr in (465,466),"CONTROL_FROZEN_IDENTITY")
+    if pr==466:
+        return (APP101_INSTALL_SLUG_IDENTITY,APP101_INSTALL_READBACK_BLOBS,APP101_INSTALL_SLUG_BLOBS,
+                APP101_INSTALL_SLUG_LINES,APP101_INSTALL_SLUG_SPANS)
+    return (APP101_INSTALL_READBACK_IDENTITY,APP101_MEASURE_BLOBS,APP101_INSTALL_READBACK_BLOBS,
+            APP101_INSTALL_READBACK_LINES,APP101_INSTALL_READBACK_SPANS)
+
+
 def app101_install_readback_identity(meta, blobs):
-    need(meta.get("pr")==465 and (meta.get("base"),meta.get("head"),meta.get("tree"))==APP101_INSTALL_READBACK_IDENTITY
-         and set(meta.get("paths",()))==set(APP101_INSTALL_READBACK_BLOBS) and blobs==APP101_INSTALL_READBACK_BLOBS,
+    identity,_,expected,_,_=app101_install_exact_scope(meta.get("pr"))
+    need((meta.get("base"),meta.get("head"),meta.get("tree"))==identity
+         and set(meta.get("paths",()))==set(expected) and blobs==expected,
          "CONTROL_FROZEN_IDENTITY")
 
 
-def app101_install_readback_surface(path, old, new):
-    need(path in APP101_INSTALL_READBACK_SPANS and blob_id(old)==APP101_MEASURE_BLOBS[path]
-         and blob_id(new)==APP101_INSTALL_READBACK_BLOBS[path],"CONTROL_FROZEN_BLOB")
+def app101_install_readback_surface(path, old, new, pr=465):
+    _,previous,expected,lines,spans=app101_install_exact_scope(pr)
+    need(path in spans and blob_id(old)==previous[path]
+         and blob_id(new)==expected[path],"CONTROL_FROZEN_BLOB")
     prior,current=old.splitlines(keepends=True),new.splitlines(keepends=True)
-    need((len(prior),len(current))==APP101_INSTALL_READBACK_LINES[path],"CONTROL_PRESERVE_EXISTING")
-    for lo,hi,start,end in reversed(APP101_INSTALL_READBACK_SPANS[path]):
+    need((len(prior),len(current))==lines[path],"CONTROL_PRESERVE_EXISTING")
+    for lo,hi,start,end in reversed(spans[path]):
         current[start:end]=prior[lo:hi]
     need(b"".join(current)==old,"CONTROL_PRESERVE_EXISTING")
 
@@ -1244,12 +1270,12 @@ def app101_install_readback_review(root, gov, env, meta, git_bytes):
     import yaml
     app101_install_readback_identity(meta,meta["reviewed_blobs"])
     prior,current={},{}
-    for path in APP101_INSTALL_READBACK_BLOBS:
+    for path in meta["reviewed_blobs"]:
         need(git_bytes(root,"ls-tree",meta["head"],"--",path).startswith(b"100644 blob "),
              "CONTROL_REGULAR_BLOB")
         prior[path]=git_bytes(root,"show",meta["base"]+":"+path)
         current[path]=(root/path).read_bytes()
-        app101_install_readback_surface(path,prior[path],current[path])
+        app101_install_readback_surface(path,prior[path],current[path],meta["pr"])
     a,b=yaml.safe_load(prior[APP101_FLOW]),yaml.safe_load(current[APP101_FLOW])
     need({k:v for k,v in a.items() if k!="jobs"}=={k:v for k,v in b.items() if k!="jobs"}
          and {k:v for k,v in a["jobs"].items() if k!="native"}=={k:v for k,v in b["jobs"].items() if k!="native"},
@@ -1265,7 +1291,7 @@ def app101_install_readback_review(root, gov, env, meta, git_bytes):
             need(old==new,"CONTROL_PRESERVE_EXISTING")
     need(len(syntax_blocks(a,root,env))==len(syntax_blocks(b,root,env)),"CONTROL_PYTHON_COVERAGE")
     compile(current[APP101_MEASURE_HELPER],"<app101-install-readback-control>","exec")
-    print("APP101_INSTALL_READBACK_CONTROL_SURFACE=PASS",flush=True)
+    print("APP101_INSTALL_SLUG_CONTROL_SURFACE=PASS" if meta["pr"]==466 else "APP101_INSTALL_READBACK_CONTROL_SURFACE=PASS",flush=True)
     s01_static(root,gov,env,meta,"S01-C01")
 
 
@@ -1436,7 +1462,7 @@ def app101_reviewed_blobs(api, meta):
         app101_static_resume_identity(meta,blobs)
     if meta["pr"]==464:
         app101_measure_identity(meta,blobs)
-    if meta["pr"]==465:
+    if meta["pr"] in (465,466):
         app101_install_readback_identity(meta,blobs)
     return blobs
 
@@ -1581,7 +1607,7 @@ def app101_review(root, gov, env, meta, git_bytes):
         return app101_static_resume_review(root,gov,env,meta,git_bytes)
     if meta["pr"]==464:
         return app101_measure_review(root,gov,env,meta,git_bytes)
-    if meta["pr"]==465:
+    if meta["pr"] in (465,466):
         return app101_install_readback_review(root,gov,env,meta,git_bytes)
     blobs = meta.get("reviewed_blobs")
     expected = app101_profile(meta["pr"])
