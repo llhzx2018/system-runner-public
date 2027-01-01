@@ -1384,12 +1384,21 @@ APP103_VOD_BROWSER_PRIOR = {APP101_FLOW: "865e0df5e788708197bdd0040007cef878ff1a
 APP103_VOD_BROWSER_SPANS = {APP101_FLOW: ((505,505,505,533),(512,515,540,543),(524,524,552,553))}
 APP103_VOD_BROWSER_LINES = {APP101_FLOW: (885,914)}
 
+# Exact #222 fixture-only correction; no changes to historical admissions.
+APP103_VOD_MEMORY_IDENTITY = ("da82b7d6e6605e1dcdafd2dca7173bdce9712d7d", "d5e6bc8971c0c02d449fc04a542576c4499e217f", "5c993e81d65c2688082c7a5542cfef6136763c02")
+APP103_VOD_MEMORY_BLOBS = {APP101_FLOW: "be53a628ec4165f31a71032419c5d9c65b977ae6", APP103_VOD_HELPER: "5b8add532ec6e918d40c03ee91560f31c67162c7"}
+APP103_VOD_MEMORY_PRIOR = {APP101_FLOW: "d5c8039041267cdf2d76eec177933d9c1caa14c4", APP103_VOD_HELPER: "911ada25745bb6f24f65376f0453d1b915f63121"}
+APP103_VOD_MEMORY_SPANS = {APP101_FLOW: ((515,524,515,525),(552,553,553,554)), APP103_VOD_HELPER: ((136,136,136,139),(163,164,166,167),(166,168,169,171),(226,227,229,230),(229,230,232,233),(234,236,237,245),(237,238,246,247),(244,244,253,254))}
+APP103_VOD_MEMORY_LINES = {APP101_FLOW: (914,915), APP103_VOD_HELPER: (276,286)}
+
 
 def app103_vod_scope(source, tree):
     if (source,tree)==APP103_VOD_IDENTITY[1:]:
         return (220,APP103_VOD_IDENTITY,APP103_VOD_BLOBS,APP103_VOD_PRIOR,APP103_VOD_SPANS,APP103_VOD_LINES)
     if (source,tree)==APP103_VOD_BROWSER_IDENTITY[1:]:
         return (221,APP103_VOD_BROWSER_IDENTITY,APP103_VOD_BROWSER_BLOBS,APP103_VOD_BROWSER_PRIOR,APP103_VOD_BROWSER_SPANS,APP103_VOD_BROWSER_LINES)
+    if (source,tree)==APP103_VOD_MEMORY_IDENTITY[1:]:
+        return (222,APP103_VOD_MEMORY_IDENTITY,APP103_VOD_MEMORY_BLOBS,APP103_VOD_MEMORY_PRIOR,APP103_VOD_MEMORY_SPANS,APP103_VOD_MEMORY_LINES)
     need(False,"CONTROL_FROZEN_IDENTITY")
 
 
@@ -1416,7 +1425,7 @@ def app103_vod_surface(path, old, new, scope=None):
 def app103_vod_review(root, gov, env, meta, git_bytes):
     import yaml
     scope=app103_vod_identity(meta,meta["reviewed_blobs"])
-    browser_only=scope[0]==221
+    browser_only=scope[0] in (221,222)
     data={}
     for path in scope[2]:
         for ref in (meta["base"],meta["head"]):
@@ -1447,7 +1456,7 @@ def app103_vod_review(root, gov, env, meta, git_bytes):
     old_trees=syntax_blocks(a,root,env)
     new_trees=syntax_blocks(b,root,env)
     need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
-    if browser_only:
+    if scope[0]==221:
         for ref in (meta["base"],meta["head"]):
             need(git_bytes(root,"ls-tree",ref,"--",APP103_VOD_HELPER).startswith(b"100644 blob "),"CONTROL_REGULAR_BLOB")
             helper=git_bytes(root,"show",ref+":"+APP103_VOD_HELPER)
@@ -2693,7 +2702,7 @@ def _review_metadata(api, repo, source, tree):
         return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
-        if repo==APP103_VOD_REPO and (source,tree) in (APP103_VOD_IDENTITY[1:],APP103_VOD_BROWSER_IDENTITY[1:]):
+        if repo==APP103_VOD_REPO and (source,tree) in (APP103_VOD_IDENTITY[1:],APP103_VOD_BROWSER_IDENTITY[1:],APP103_VOD_MEMORY_IDENTITY[1:]):
             delta=dict.fromkeys(app103_vod_scope(source,tree)[2],"modified")
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
             blobs=reviewed_files(api,meta,repo,delta,"APP103")
