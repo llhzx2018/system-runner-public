@@ -450,6 +450,53 @@ class TestOwnerCommentGateway(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"CONTROL_PRESERVE_EXISTING"):
                 app101_measure_surface(old,bad)
 
+    def test_app103_vod_exact_admission_and_reverse_spans(self):
+        from native_control_review import (APP103_VOD_REPO, APP103_VOD_IDENTITY, APP103_VOD_BLOBS,
+            APP103_VOD_PRIOR, APP103_VOD_LINES, APP103_VOD_SPANS, app103_vod_identity,
+            app103_vod_surface, app101_review_marker, metadata, blob_id, OID)
+        base,head,tree=APP103_VOD_IDENTITY
+        blobs=APP103_VOD_BLOBS
+        meta=dict(pr=220,base=base,head=head,tree=tree,paths=sorted(blobs))
+        files=[dict(filename=p,status="modified",sha=b) for p,b in blobs.items()]
+        review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
+                    author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,blobs,"APP103"))
+        def run(m, rows=files, reviews=None):
+            with patch("native_control_review.control_metadata",return_value=dict(m,verified_files=rows)):
+                return metadata(lambda method,path: [review] if reviews is None else reviews,APP103_VOD_REPO,head,tree)
+        self.assertTrue(run(meta)["vod_proof"])
+        self.assertEqual(run(meta)["reviewed_blobs"],blobs)
+        for key in ("base","head","tree","pr"):
+            with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
+                app103_vod_identity(dict(meta,**{key:0 if key=="pr" else "0"*40}),blobs)
+        with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_IDENTITY"):
+            app103_vod_identity(meta,dict.fromkeys(blobs,"0"*40))
+        for bad in ([],[review,review],[dict(review,state="APPROVED")],
+                    [dict(review,author_association="MEMBER")]):
+            with self.assertRaisesRegex(ValueError,"CONTROL_SOURCE_REVIEW"):
+                run(meta,reviews=bad)
+        with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
+            run(meta,rows=files[:1])
+        for path in blobs:
+            with self.subTest(path=path):
+                n,m=APP103_VOD_LINES[path]
+                prior=[("old-%d\n"%i).encode() for i in range(n)]
+                candidate=prior[:]
+                for lo,hi,start,end in reversed(APP103_VOD_SPANS[path]):
+                    candidate[lo:hi]=[("new-%d-%d\n"%(lo,j)).encode() for j in range(end-start)]
+                self.assertEqual(len(candidate),m)
+                old,new=b"".join(prior),b"".join(candidate)
+                with patch("native_control_review.APP103_VOD_PRIOR",dict(APP103_VOD_PRIOR,**{path:blob_id(old)})), \
+                     patch("native_control_review.APP103_VOD_BLOBS",dict(blobs,**{path:blob_id(new)})):
+                    app103_vod_surface(path,old,new)
+                    with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_BLOB"):
+                        app103_vod_surface(path,old,new+b"extra\n")
+                bad=new.replace(b"old-0\n",b"tampered\n",1)
+                self.assertNotEqual(bad,new)
+                with patch("native_control_review.APP103_VOD_PRIOR",dict(APP103_VOD_PRIOR,**{path:blob_id(old)})), \
+                     patch("native_control_review.APP103_VOD_BLOBS",dict(blobs,**{path:blob_id(bad)})):
+                    with self.assertRaisesRegex(ValueError,"CONTROL_PRESERVE_EXISTING"):
+                        app103_vod_surface(path,old,bad)
+
     def test_app101_embed_receipt_exact_admission(self):
         from native_control_review import (APP101_REPO, APP101_EMBED_RECEIPT_IDENTITY,
             APP101_EMBED_RECEIPT_BLOBS, APP101_FLOW, app101_review_marker, metadata, OID)

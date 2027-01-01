@@ -1264,6 +1264,68 @@ def app101_measure_review(root, gov, env, meta, git_bytes):
     s01_static(root,gov,env,meta,"S01-C01")
 
 
+# APP103 #218: the exact #220 VOD proof adapter, not a general native profile.
+APP103_VOD_REPO = "app-wp-m3u8"
+APP103_VOD_IDENTITY = ("f6686c75b986966d21bd3d5afe62c9faf222c43d", "06195c01a714890f50a229397fbcde1c7ed33024", "ab15bdfd0c42c2d1d9c685e870eb7fc8ef4a1bab")
+APP103_VOD_HELPER = "tests/native-app103-browser.py"
+APP103_VOD_BLOBS = {APP101_FLOW: "865e0df5e788708197bdd0040007cef878ff1a8e", APP103_VOD_HELPER: "911ada25745bb6f24f65376f0453d1b915f63121"}
+APP103_VOD_PRIOR = {APP101_FLOW: "95b2db1351918ddbf4f6cfc3b14a7765161aff8e", APP103_VOD_HELPER: "a7b2bc6e93df6452fad4341e79195a37abf9602c"}
+APP103_VOD_SPANS = {APP101_FLOW: ((103,103,103,104),(145,146,146,147),(148,148,149,151),(420,421,423,425),(441,441,445,447),(460,460,466,471),(479,480,490,494),(494,494,508,533)), APP103_VOD_HELPER: ((125,125,125,259),(126,126,260,263))}
+APP103_VOD_LINES = {APP101_FLOW: (846,885), APP103_VOD_HELPER: (139,276)}
+
+
+def app103_vod_identity(meta, blobs):
+    need(meta.get("pr")==220 and (meta.get("base"),meta.get("head"),meta.get("tree"))==APP103_VOD_IDENTITY
+         and set(meta.get("paths",()))==set(APP103_VOD_BLOBS) and blobs==APP103_VOD_BLOBS,
+         "CONTROL_FROZEN_IDENTITY")
+
+
+def app103_vod_surface(path, old, new):
+    need(path in APP103_VOD_BLOBS and blob_id(old)==APP103_VOD_PRIOR[path]
+         and blob_id(new)==APP103_VOD_BLOBS[path],"CONTROL_FROZEN_BLOB")
+    prior,current=old.splitlines(keepends=True),new.splitlines(keepends=True)
+    need((len(prior),len(current))==APP103_VOD_LINES[path],"CONTROL_PRESERVE_EXISTING")
+    for lo,hi,start,end in reversed(APP103_VOD_SPANS[path]):
+        current[start:end]=prior[lo:hi]
+    need(b"".join(current)==old,"CONTROL_PRESERVE_EXISTING")
+
+
+def app103_vod_review(root, gov, env, meta, git_bytes):
+    import yaml
+    app103_vod_identity(meta,meta["reviewed_blobs"])
+    data={}
+    for path in APP103_VOD_BLOBS:
+        for ref in (meta["base"],meta["head"]):
+            need(git_bytes(root,"ls-tree",ref,"--",path).startswith(b"100644 blob "),
+                 "CONTROL_REGULAR_BLOB")
+        old=git_bytes(root,"show",meta["base"]+":"+path)
+        new=(root/path).read_bytes()
+        app103_vod_surface(path,old,new)
+        data[path]=(old,new)
+    old,new=map(yaml.safe_load,data[APP101_FLOW])
+    need({k:v for k,v in old.items() if k!="jobs"}=={k:v for k,v in new.items() if k!="jobs"}
+         and {k:v for k,v in old["jobs"].items() if k!="native"}==
+             {k:v for k,v in new["jobs"].items() if k!="native"},"CONTROL_JOB_SCOPE")
+    a,b=old["jobs"]["native"],new["jobs"]["native"]
+    need(a["permissions"]==b["permissions"]=={"contents":"read","pull-requests":"read"}
+         and a["runs-on"]==b["runs-on"]==["vf-s01-c03"]
+         and {k:v for k,v in a.items() if k not in ("steps","if")}==
+             {k:v for k,v in b.items() if k not in ("steps","if")},"CONTROL_PRESERVE_EXISTING")
+    need(len(a["steps"])==len(b["steps"]),"CONTROL_PHASES")
+    for prior,current in zip(a["steps"],b["steps"]):
+        if prior.get("id")=="admit" or prior.get("name")=="Exact source, existing shared package and isolated WordPress diagnostics":
+            need({k:v for k,v in prior.items() if k!="run"}==
+                 {k:v for k,v in current.items() if k!="run"},"CONTROL_PRESERVE_EXISTING")
+        else:
+            need(prior==current,"CONTROL_PRESERVE_EXISTING")
+    old_trees=syntax_blocks(a,root,env)
+    new_trees=syntax_blocks(b,root,env)
+    need(len(old_trees)==len(new_trees) and bool(new_trees),"CONTROL_PYTHON_COVERAGE")
+    compile(data[APP103_VOD_HELPER][1],"<app103-vod-control>","exec")
+    print("APP103_VOD_CONTROL_SURFACE=PASS",flush=True)
+    s01_static(root,gov,env,meta,"S01-C03")
+
+
 def app101_profile(pr):
     """Historical control exceptions stay exact. Other PRs get only locator maintenance."""
     need(type(pr) is int and pr > 0, "CONTROL_PROFILE")
@@ -2493,6 +2555,12 @@ def _review_metadata(api, repo, source, tree):
         return dict(meta, repo=repo, reviewed_blobs=blobs, execution=True)
     if repo in S01:
         rid, component, flow, _ = S01[repo]
+        if repo==APP103_VOD_REPO and (source,tree)==APP103_VOD_IDENTITY[1:]:
+            delta=dict.fromkeys(APP103_VOD_BLOBS,"modified")
+            meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
+            blobs=reviewed_files(api,meta,repo,delta,"APP103")
+            app103_vod_identity(meta,blobs)
+            return dict(meta,repo=repo,reviewed_blobs=blobs,vod_proof=True)
         if repo == APP101_REPO and (source,tree) in (APP101_ADMIN_CONTROL_IDENTITY[1:],APP101_ADMIN_PRODUCT_IDENTITY[1:],APP101_ADMIN_FIXTURE_IDENTITY[1:],APP101_ADMIN_COMPAT_IDENTITY[1:]):
             _,_,delta=app101_admin_scope(source,tree)
             meta=control_metadata(api,source,tree,profile=("llhzx2018/"+repo,rid,set(delta)))
@@ -2920,6 +2988,7 @@ def review():
     admin_proof = meta.get("admin_proof") is True
     release_proof = meta.get("release_proof") is True
     joint_proof = meta.get("joint_proof") is True
+    vod_proof = meta.get("vod_proof") is True
     path=S01[repo][2] if repo in S01 else None if repo == UPDATES else PROFILES[repo][1]
     routing = meta.get("routing") is True
     root=Path.cwd(); gov=root.parent/"transient-gov-source"
@@ -2932,6 +3001,9 @@ def review():
         def git(where,*args): return git_bytes(where,*args).decode().strip()
         def clean(where): return not git(where,"status","--porcelain","--untracked-files=all")
         reviewed=meta.get("reviewed_blob")
+        if vod_proof:
+            need(repo==APP103_VOD_REPO and not any((joint_proof,release_proof,admin_proof,navigation_diagnostic,product_proof,execution,routing)),"CONTROL_FROZEN_IDENTITY")
+            app103_vod_identity(meta,meta["reviewed_blobs"])
         if joint_proof:
             need(repo==APP102_REPO and not any((release_proof,admin_proof,navigation_diagnostic,product_proof,execution,routing)),"CONTROL_FROZEN_IDENTITY")
             app102_joint_identity(meta,meta["reviewed_blobs"])
@@ -2947,7 +3019,7 @@ def review():
         if product_proof:
             need(repo == APP101_REPO and not execution and not routing, "CONTROL_FROZEN_IDENTITY")
             app101_proof_identity(meta, meta["reviewed_blobs"])
-        need(joint_proof or release_proof or admin_proof or navigation_diagnostic or product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
+        need(vod_proof or joint_proof or release_proof or admin_proof or navigation_diagnostic or product_proof or (execution and not routing and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and execution_scope(repo, set(meta["paths"]))) or
              (routing and repo in S01 and set(meta["reviewed_blobs"]) == set(meta["paths"])
               and set(meta["paths"]) & ROUTING and set(meta["paths"]) <= ROUTING | {path}) or
@@ -2969,7 +3041,9 @@ def review():
         need(clean(root) and clean(gov),"CONTROL_DIRTY_CHECKOUT")
         print("NATIVE_CONTROL_EXACT_CHECKOUT=PASS",flush=True)
         delta=git(root,"diff","--name-status","--no-renames",meta["base"],meta["head"])
-        if joint_proof:
+        if vod_proof:
+            expected={"M\t"+p for p in APP103_VOD_BLOBS}
+        elif joint_proof:
             expected={("A" if status=="added" else "M")+"\t"+p for p,status in app102_joint_identity(meta,meta["reviewed_blobs"]).items()}
         elif release_proof:
             delta_scope=APP101_ISSUED_CANONICAL_DIFF if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1] else APP101_ISSUED_DIFF if meta["head"]==APP101_ISSUED_IDENTITY[1] else APP101_RELEASE_DIFF
@@ -2990,7 +3064,9 @@ def review():
         need(set(delta.splitlines())==expected and len(delta.splitlines())==len(expected),
              "CONTROL_EXACT_DIFF")
         print("NATIVE_CONTROL_EXACT_DIFF=PASS",flush=True)
-        if joint_proof:
+        if vod_proof:
+            app103_vod_review(root,gov,env,meta,git_bytes)
+        elif joint_proof:
             app102_joint_review(root,gov,env,meta,git_bytes)
         elif release_proof:
             if meta["head"]==APP101_ISSUED_CANONICAL_IDENTITY[1]:
