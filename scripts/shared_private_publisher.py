@@ -525,6 +525,10 @@ def private_draft_profile(q):
     return dev01_split_recovery(q) or dev03_dual(q) or app07_controlled(q) or sys02_module(q)
 
 
+def draft_visibility_profile(q):
+    return private_draft_profile(q) or app08_future_ordinary(q)
+
+
 def private_draft_recovery(q):
     return private_draft_profile(q) and "resume_issue" in q
 
@@ -723,6 +727,15 @@ def frozen_dev_old_resume(api,q,issue_comment):
          "FROZEN_DEV_HISTORY_DRAFT")
 
 
+def app08_future_ordinary(q):
+    """Prospective ordinary maintenance only; never an existing v0.1.8 denial."""
+    version=q.get("version")
+    return (q.get("project") == "APP08" and q.get("action") in ("verify","issue","resume")
+            and match(r"0\.1\.[1-9][0-9]{0,5}", version)
+            and int(version.rsplit(".", 1)[-1]) > 8
+            and not ({"integrated_source","integrated_tree","reviewed_control"} & q.keys()))
+
+
 def app08_pretag_resume(q):
     """Ordinary APP08 exact-history pre-tag continuation; not a fresh issue."""
     return (q.get("project") == "APP08" and q.get("action") == "resume"
@@ -789,7 +802,7 @@ def validate(body, *, private=False):
         r = q["resume_issue"]
         need(isinstance(r,dict) and set(r)=={"run","job","head"}
              and pos(r["run"]) and pos(r["job"]) and match(HEX,r["head"])
-             and r["head"] != q.get("control"), "APP08_PRETAG_HISTORY")
+             and (r["head"] != q.get("control") or app08_future_ordinary(q)), "APP08_PRETAG_HISTORY")
     if history_resume:
         r = q["resume_issue"]
         need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
@@ -3494,7 +3507,7 @@ def checked_release_inventory(api, repo, q, rel, reason, *, fresh_create=False):
     need(owner(rel.get("author", {})), reason)
     need(rel.get("name") == q["project"] + " " + tag and
          rel.get("body") == release_notes(q), "RESUME_RELEASE_CONTENT")
-    need(not fresh_create or (q["action"] == "issue" and private_draft_profile(q)
+    need(not fresh_create or (q["action"] == "issue" and draft_visibility_profile(q)
                               and rel["draft"] is True and rel.get("assets") == []), reason)
     matches = publisher_operation("DRAFT_LIST", release_inventory, api, repo, tag)
     if not matches:
@@ -3526,7 +3539,7 @@ def checked_release_inventory(api, repo, q, rel, reason, *, fresh_create=False):
 def sole_draft(api, repo, tag, rid, source, allow_unlisted=False, request=None, *, fresh_create=False):
     direct = publisher_operation("DRAFT_DIRECT", get, api, repo, "/releases/" + str(rid))
     release_identity(direct, tag, source, True, rid)
-    if request is not None and (private_draft_profile(request) or sys02_module(request) or
+    if request is not None and (draft_visibility_profile(request) or sys02_module(request) or
             (request["project"] == "APP08" and request["action"] == "resume")):
         need(not allow_unlisted, "DRAFT_UNIQUENESS")
         checked_release_inventory(api, repo, request, direct, "DRAFT_UNIQUENESS",
@@ -3901,7 +3914,7 @@ def dev03_history_marker_shape(body):
     return "OTHER"
 
 
-def dev03_history_lines(raw, run, control, *, identity=None, draft_id=None):
+def dev03_history_lines(raw, run, control, *, identity=None, draft_id=None, allow_ordinary_writer=False):
     # Bind actual timestamped output to the exact selected job and its
     # machine receipts. CLI presentation labels can be wrong (see the
     # existing independent Pages readback); they are not proof of a step.
@@ -3963,7 +3976,7 @@ def dev03_history_lines(raw, run, control, *, identity=None, draft_id=None):
             draft_seen = True
             continue
         if body.startswith(b"SHARED_PUBLISHER_DRAFT_ROLE="):
-            need(not ordinary and body == DRAFT_WRITER_CONTRACT and not writer_contract and
+            need((not ordinary or allow_ordinary_writer) and body == DRAFT_WRITER_CONTRACT and not writer_contract and
                  rows == expected[:1] and receipts == ["admit"], "DEV03_HISTORY_ORDER")
             writer_contract = True
             continue
@@ -3996,7 +4009,8 @@ def dev03_history_lines(raw, run, control, *, identity=None, draft_id=None):
             need(len(rows)==len(receipts), "DEV03_HISTORY_MARKER_RECEIPT_ORDER")
             rows.append(body)
     need(rows == expected and receipts == list(phases) and (not pending or writer_contract)
-         and (not ordinary or (draft_seen and not pending and not writer_contract)),
+         and (not ordinary or (draft_seen and ((not pending and not writer_contract)
+              or (allow_ordinary_writer and pending and writer_contract)))),
          "DEV03_HISTORY_INCOMPLETE")
     return [v.decode("ascii") for v in rows + ([DRAFT_WRITER_CONTRACT] if writer_contract else [])]
 
@@ -4059,11 +4073,14 @@ def app08_pretag_origin(api,q):
     # live read and writer qualification. A denial is never retried.
     need(app08_pretag_resume(q),"APP08_PRETAG_REQUEST")
     r=q["resume_issue"]
-    need(r["head"]!=q["control"],"APP08_PRETAG_HISTORY_CONTROL")
-    relation=get(api,REPO,"/compare/"+r["head"]+"..."+q["control"])
-    need(relation.get("too_large") is not True and relation.get("status")=="ahead"
-         and relation.get("behind_by")==0 and relation.get("merge_base_commit",{}).get("sha")==r["head"],
-         "APP08_PRETAG_HISTORY_CONTROL")
+    future=app08_future_ordinary(q)
+    same_control=r["head"]==q["control"]
+    need(not same_control or future,"APP08_PRETAG_HISTORY_CONTROL")
+    if not same_control:
+        relation=get(api,REPO,"/compare/"+r["head"]+"..."+q["control"])
+        need(relation.get("too_large") is not True and relation.get("status")=="ahead"
+             and relation.get("behind_by")==0 and relation.get("merge_base_commit",{}).get("sha")==r["head"],
+             "APP08_PRETAG_HISTORY_CONTROL")
     previous={k:v for k,v in q.items() if k not in ("resume_issue","resume_release_id")}
     previous.update(action="issue",control=r["head"])
     need(app08_ordinary_history_request(api,r,"issue")==previous,"APP08_PRETAG_HISTORY_IDENTITY")
@@ -4074,7 +4091,11 @@ def app08_pretag_origin(api,q):
     need(app08_ordinary_history_request(api,proof,"verify")==verify,"APP08_PRETAG_VERIFY")
     identity={k:q[k] for k in ("source","tree","hold","hold_tree")}
     raw=exact_history_log(REPO,r["run"],r["job"])
-    dev03_history_lines(raw,r["run"],r["head"],identity=identity,draft_id=q["resume_release_id"])
+    lines=dev03_history_lines(raw,r["run"],r["head"],identity=identity,
+                               draft_id=q["resume_release_id"],allow_ordinary_writer=future)
+    writer_contract=future and DRAFT_WRITER_CONTRACT.decode("ascii") in lines
+    need(not same_control or writer_contract,"APP08_PRETAG_HISTORY_CONTROL")
+    return writer_contract
 
 
 def private_resume_prior_issue(api, q):
@@ -4250,8 +4271,10 @@ def stage(api, q, root):
     writer_contract = False
     if recovery:
         writer_contract = dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q) is True
+    app08_writer_contract = False
     if app08_pretag_resume(q):
-        publisher_operation("PRIOR_ISSUE", app08_pretag_origin, api, q)
+        app08_writer_contract = (publisher_operation("PRIOR_ISSUE", app08_pretag_origin, api, q) is True
+                                 and app08_future_ordinary(q))
     if q["action"] != "resume" and not recovery:
         absent(api, repo, release_tag(q))
     stage_originals(api, q, root, repo, recovery)
@@ -4264,7 +4287,12 @@ def stage(api, q, root):
         dev03_resume_read("DRAFT", inspect_existing_draft, api, q, root)
     if app08_pretag_resume(q):
         write_private(root / "app08-pretag-origin.json",json.dumps(q,sort_keys=True).encode())
-        publisher_operation("DRAFT", inspect_existing_draft, api, q, root)
+        if app08_writer_contract:
+            tag=release_tag(q)
+            tag_ref=get(api,repo,"/git/ref/tags/"+tag,missing=True)
+            app08_pretag_absence(api,repo,tag,tag_ref)
+        else:
+            publisher_operation("DRAFT", inspect_existing_draft, api, q, root)
     # Seal all applicable READ verification. For the prospective contract this
     # is not a Draft qualification: resume_publish must still check scope,
     # exact Draft, unique inventory, tag and every existing asset before writes.
@@ -4347,7 +4375,7 @@ def publish(api, q, root, *, joint_binding=None):
     print("SHARED_PUBLISHER_DRAFT=" + str(rid), flush=True)
     sole_draft(api, repo, tag, rid, q["source"],
                 allow_unlisted=(q["project"] == "APP07" and q["version"] == "0.1.5"), request=q,
-                fresh_create=private_draft_profile(q))
+                fresh_create=draft_visibility_profile(q))
     if get(api, repo, "/git/ref/tags/" + tag, missing=True) is None:
         publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": q["source"]})
     tag_identity(api, repo, tag, q["source"])
@@ -5479,6 +5507,8 @@ def execute_phase(phase, q, c, number):
                 return True
         else:
             raise ValueError("PHASE")
+    if phase == "verify" and q["action"] == "issue" and app08_future_ordinary(q):
+        print(DRAFT_WRITER_CONTRACT.decode("ascii"), flush=True)
     print("SHARED_PUBLISHER_PHASE=PASS;PHASE=" + phase)
 
 
