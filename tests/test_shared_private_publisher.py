@@ -5950,20 +5950,32 @@ class FrozenDevelopmentHistoryTests(unittest.TestCase):
             p.frozen_dev_history_sequence("DEV03",[17,16,18,19,111])
         allowed=p.FROZEN_DEV_HISTORY["DEV01"][3]
         for number,pin in p.DEV01_FROZEN_DEVELOPMENT_SUFFIX.items():
-            head,tree,path,old_blob,new_blob=pin
+            head,tree,pins=pin
             base=p.DEV01_FROZEN_DEVELOPMENT_BASE
-            before={path:("blob","100644",old_blob,20)}
-            after={path:("blob","100644",new_blob,30)}
-            args=["DEV01",number,head,tree,base,{path},before,after,allowed]
+            paths=set(pins)
+            before={path:("blob","100644",old_blob,20) for path,(old_blob,_) in pins.items()}
+            after={path:("blob","100644",new_blob,30) for path,(_,new_blob) in pins.items()}
+            args=["DEV01",number,head,tree,base,paths,before,after,allowed]
             p.frozen_dev_history_step(*args)
-            for index,value in ((2,"0"*40),(3,"0"*40),(4,"0"*40),
-                                (5,{path,"VERSION"}),(6,{path:("blob","100644","0"*40,20)}),
-                                (7,{path:("blob","100644","0"*40,30)})):
+            for index,value in ((2,"0"*40),(3,"0"*40),(4,"0"*40),(5,paths|{"VERSION"})):
                 bad=args.copy();bad[index]=value
                 with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):
                     p.frozen_dev_history_step(*bad)
+            for path in paths:
+                for index,value in ((5,paths-{path}),
+                                    (6,dict(before,**{path:("blob","100644","0"*40,20)})),
+                                    (7,dict(after,**{path:("blob","100644","0"*40,30)}))):
+                    bad=args.copy();bad[index]=value
+                    with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):
+                        p.frozen_dev_history_step(*bad)
             with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):
-                p.frozen_dev_history_step("DEV01",109,head,tree,base,{path},before,after,allowed)
+                p.frozen_dev_history_step("DEV01",109,head,tree,base,paths,before,after,allowed)
+            if number==110:
+                bad=args.copy()
+                bad[2]="8f70418560af7beaa6a62d23aeeae9a838c2e0f4"
+                bad[3]="e5639ac02eba011af9545b27ee910f8d86427e52"
+                with self.assertRaisesRegex(ValueError,"FROZEN_DEV_HISTORY_DIFF"):
+                    p.frozen_dev_history_step(*bad)
 
     def test_original_resume_record_preserves_existing_draft_id_and_bytes(self):
         q=self.fixture();h=q["frozen_history"];repo=p.profile("DEV03")[0]

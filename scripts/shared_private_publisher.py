@@ -566,15 +566,21 @@ FROZEN_DEV_HISTORY = {
 DEV01_FROZEN_DEVELOPMENT_BASE = "6e3080b9c3fc049c2cc3add987ea52d10f2435ce"
 DEV01_FROZEN_DEVELOPMENT_SUFFIX = {
     111: ("63310bc42cef5d9cda5747f09863336c8c853a54",
-          "ceda896859cf5975370306dc07690030aebcb221",
-          "scripts/nativeReleaseAdmission.py",
-          "97725494cf09262ca04f4abb376c38b52d9f8eb3",
-          "50321fd989d5abaa765976b93bea88a0059a1b6d"),
-    110: ("8f70418560af7beaa6a62d23aeeae9a838c2e0f4",
-          "e5639ac02eba011af9545b27ee910f8d86427e52",
-          "tests/browser/ecosystem.spec.ts",
-          "36135ec8433623e6bd16f4c2cad5668daf7f5610",
-          "007a176141c025674404753d39a1fc7017b49a4d"),
+          "ceda896859cf5975370306dc07690030aebcb221", {
+          "scripts/nativeReleaseAdmission.py": (
+              "97725494cf09262ca04f4abb376c38b52d9f8eb3",
+              "50321fd989d5abaa765976b93bea88a0059a1b6d")}),
+    110: ("4b038900d2b1e89b569cfbe7763b3abeb315f423",
+          "2197bfbfd91c8dd10062f5577e28ebd07ba29a5f", {
+          "scripts/verifyConsumer.mjs": (
+              "6420e4de5b588c48104ff9ec69c38570368741dc",
+              "6ba8015c93e66afb852cef0adeaaffaf72659b2d"),
+          "tests/browser/ecosystem.spec.ts": (
+              "36135ec8433623e6bd16f4c2cad5668daf7f5610",
+              "007a176141c025674404753d39a1fc7017b49a4d"),
+          "tests/vf-default-design.test.mjs": (
+              "4697c7942db39c86882ef3e181f0b86e98a27694",
+              "a1103fb55f046a18a70010027072e198f8ed876d")}),
 }
 
 
@@ -590,11 +596,12 @@ def frozen_dev_history_sequence(project, numbers):
 
 def frozen_dev_history_step(project, number, head, tree, common, delta, before, after, allowed):
     if project == "DEV01" and number in DEV01_FROZEN_DEVELOPMENT_SUFFIX:
-        expected_head, expected_tree, path, old_blob, new_blob = DEV01_FROZEN_DEVELOPMENT_SUFFIX[number]
+        expected_head, expected_tree, pins = DEV01_FROZEN_DEVELOPMENT_SUFFIX[number]
         need((head, tree, common) == (expected_head, expected_tree, DEV01_FROZEN_DEVELOPMENT_BASE)
-             and delta == {path}
-             and before.get(path, (None, None, None))[2] == old_blob
-             and after.get(path, (None, None, None))[2] == new_blob,
+             and delta == set(pins)
+             and all(before.get(path, (None, None, None))[2] == old_blob
+                     and after.get(path, (None, None, None))[2] == new_blob
+                     for path, (old_blob, new_blob) in pins.items()),
              "FROZEN_DEV_HISTORY_DIFF")
     else:
         need(bool(delta) and delta <= allowed, "FROZEN_DEV_HISTORY_DIFF")
