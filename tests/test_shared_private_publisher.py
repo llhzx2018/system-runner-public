@@ -2898,24 +2898,27 @@ class PublishTests(unittest.TestCase):
             self.assertFalse(api.rel["draft"])
             p.readback(api,q,root)
 
-    def app08_pretag_fixture(self):
-        old=req("APP08","0.1.8")
+    def app08_pretag_fixture(self, prospective=False):
+        old=req("APP08","0.1.9" if prospective else "0.1.8")
         prior=old["control"]
         old["proofs"]=[dict(repo="OWNING",run=11,job=12,head=H,attempt=1,step="actual product"),
                        dict(repo="SYS03",run=21,job=22,head=prior,attempt=1,
                             step="Read-only verify approved Private originals and owning identity")]
-        q=dict(copy.deepcopy(old),action="resume",control="2"*40,resume_release_id=812,
+        q=dict(copy.deepcopy(old),action="resume",control=prior if prospective else "2"*40,resume_release_id=812,
                resume_issue=dict(run=31,job=32,head=prior))
         identity={k:q[k] for k in ("source","tree","hold","hold_tree")}
         records=[]
+        reason=p.DRAFT_CREATE_VISIBILITY_PENDING if prospective else "DRAFT_UNIQUENESS"
         for phase in ("admit","verify","authority-recheck","recheck","issue"):
             if phase=="issue":
-                records+=["SHARED_PUBLISHER_DRAFT=812","SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
+                records+=["SHARED_PUBLISHER_DRAFT=812","SHARED_PUBLISHER_STOP="+reason]
             else:
+                if prospective and phase=="verify":
+                    records.append(p.DRAFT_WRITER_CONTRACT.decode("ascii"))
                 records.append("SHARED_PUBLISHER_PHASE=PASS;PHASE="+phase)
             records.append("VF_PHASE_RECEIPT="+json.dumps(dict(control=prior,identity=identity,
                 lane="shared-publisher",outcome="FAIL" if phase=="issue" else "PASS",
-                phase=phase,reason="DRAFT_UNIQUENESS" if phase=="issue" else "COMPLETED",run="31")))
+                phase=phase,reason=reason if phase=="issue" else "COMPLETED",run="31")))
         records+=["\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",
                   "SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
         raw="\n".join("2026-01-01T00:00:%02d.000Z "%i+x for i,x in enumerate(records)).encode()
@@ -3015,6 +3018,25 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(api.rel["id"],812)
             self.assertFalse(api.rel["draft"])
             p.readback(api,q,root)
+
+    def test_app08_future_role_history_is_exact_and_never_reclassifies_403(self):
+        q,old,raw,identity=self.app08_pretag_fixture(prospective=True)
+        self.assertEqual(parse(q),q)
+        self.assertTrue(p.app08_future_ordinary(q))
+        self.assertFalse(p.app08_future_ordinary(dict(q,version="0.1.8")))
+        self.assertFalse(p.app08_future_ordinary(dict(q,integrated_source=q["source"])))
+        with self.assertRaises(ValueError):
+            p.dev03_history_lines(raw,31,old["control"],identity=identity,draft_id=812)
+        lines=p.dev03_history_lines(raw,31,old["control"],identity=identity,draft_id=812,
+                                   allow_ordinary_writer=True)
+        self.assertIn(p.DRAFT_WRITER_CONTRACT.decode("ascii"),lines)
+        for changed in (raw.replace(p.DRAFT_WRITER_CONTRACT,b"UNKNOWN"),
+                        raw.replace(b"DRAFT_CREATE_VISIBILITY_PENDING",b"API_HTTP_403"),
+                        raw.replace(b"DRAFT_CREATE_VISIBILITY_PENDING",b"DRAFT_UNIQUENESS"),
+                        raw.replace(b"DRAFT=812",b"DRAFT=813"),raw+b"\n"+raw):
+            with self.assertRaises(ValueError):
+                p.dev03_history_lines(changed,31,old["control"],identity=identity,draft_id=812,
+                                      allow_ordinary_writer=True)
 
     def test_dev02_resume_requires_explicit_draft_and_verified_originals(self):
         q=dict(req("DEV02","0.1.2"),action="resume",resume_release_id=812)
@@ -4311,9 +4333,12 @@ class App07ControlledPublisherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"DEV03_HISTORY_"):
                 p.private_resume_prior_issue(object(),q)
 
-    def test_fresh_draft_visibility_wait_is_bounded_and_never_weakens_uniqueness(self):
-        q=self.request("issue")
-        repo=p.profile("APP07")[0]
+    def test_app08_future_fresh_draft_visibility_keeps_shared_gate(self):
+        self.test_fresh_draft_visibility_wait_is_bounded_and_never_weakens_uniqueness(req("APP08","0.1.9"))
+
+    def test_fresh_draft_visibility_wait_is_bounded_and_never_weakens_uniqueness(self,q=None):
+        q=self.request("issue") if q is None else q
+        repo=p.profile(q["project"])[0]
         tag="v"+q["version"]
         draft=dict(id=812,tag_name=tag,target_commitish=q["source"],draft=True,prerelease=False,
                    author=dict(id=p.OID,login=p.OWNER),name=q["project"]+" "+tag,

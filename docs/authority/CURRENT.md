@@ -256,6 +256,21 @@ second Draft, release deletion, channel/Production permission or bypass.
 The existing protected-main security and independent remote byte checks
 remain mandatory.
 
+Future, not-yet-started ordinary APP08 maintenance releases (0.1.x above
+0.1.8, without integrated/reviewed control fields) may use the existing
+Draft writer-role separation and bounded visibility contract. The original
+issue must itself emit the successful read verification witness and exact
+DRAFT_CREATE_VISIBILITY_PENDING receipt. Continuation binds the original
+issue/verify requests, source/tree/hold, Draft ID and cleanup. The reader
+verifies originals and tag absence; the authorized writer independently
+checks the exact empty owner Draft, complete unique inventory, unchanged
+notes and tag absence before any mutation. Existing Owner GO, issuance
+and independent remote-byte readback remain mandatory. No past or later
+permission/security refusal may be replayed, moved or reclassified.
+Historical APP08 v0.1.8 remains outside this profile and retains the
+original read-side gate. No new release, channel or credential is authorized
+by this engineering change.
+
 For historical work, no prospective witness, unrelated project's success or
 special recovery permit is required. Under GOV Infra §3.2, only actions
 depending on a refused capability require independent evidence of lawful
