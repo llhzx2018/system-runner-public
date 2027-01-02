@@ -1974,6 +1974,9 @@ class Fake:
                 sha="8"*40, type="blob", mode="100644", size=100)]
             entries = before if tree == self.q["tree"] else after
             return dict(sha=tree, truncated=False, tree=entries)
+        if part.startswith("/git/matching-refs/tags/"):
+            return ([{"ref":"refs/tags/"+p.release_tag(self.q),**self.tag}]
+                    if self.tag is not None else [])
         if part.startswith("/git/ref/tags/"):
             return self.tag
         if part=="/git/refs" and method=="POST":
@@ -2890,6 +2893,124 @@ class PublishTests(unittest.TestCase):
             p.resume_publish(api,q,root)
             self.assertNotIn(("POST","/releases"),api.mutations)
             self.assertNotIn(("POST","/git/refs"),api.mutations)
+            self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),7)
+            self.assertEqual(api.rel["id"],812)
+            self.assertFalse(api.rel["draft"])
+            p.readback(api,q,root)
+
+    def app08_pretag_fixture(self):
+        old=req("APP08","0.1.8")
+        prior=old["control"]
+        old["proofs"]=[dict(repo="OWNING",run=11,job=12,head=H,attempt=1,step="actual product"),
+                       dict(repo="SYS03",run=21,job=22,head=prior,attempt=1,
+                            step="Read-only verify approved Private originals and owning identity")]
+        q=dict(copy.deepcopy(old),action="resume",control="2"*40,resume_release_id=812,
+               resume_issue=dict(run=31,job=32,head=prior))
+        identity={k:q[k] for k in ("source","tree","hold","hold_tree")}
+        records=[]
+        for phase in ("admit","verify","authority-recheck","recheck","issue"):
+            if phase=="issue":
+                records+=["SHARED_PUBLISHER_DRAFT=812","SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS"]
+            else:
+                records.append("SHARED_PUBLISHER_PHASE=PASS;PHASE="+phase)
+            records.append("VF_PHASE_RECEIPT="+json.dumps(dict(control=prior,identity=identity,
+                lane="shared-publisher",outcome="FAIL" if phase=="issue" else "PASS",
+                phase=phase,reason="DRAFT_UNIQUENESS" if phase=="issue" else "COMPLETED",run="31")))
+        records+=["\x1b[36;1mecho SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS\x1b[0m",
+                  "SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
+        raw="\n".join("2026-01-01T00:00:%02d.000Z "%i+x for i,x in enumerate(records)).encode()
+        return q,old,raw,identity
+
+    def test_app08_pretag_requires_distinct_control_exact_original_proof(self):
+        q,old,raw,identity=self.app08_pretag_fixture()
+        self.assertEqual(parse(q),q)
+        for bad in (dict(q,control=old["control"]),dict(q,version="0.1.7"),
+                    dict(q,resume_issue={"run":31,"job":32}),dict(q,resume_release_id=0),
+                    dict(q,action="issue"),dict(q,proofs=q["proofs"][:1])):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                parse(bad)
+        p.dev03_history_lines(raw,31,old["control"],identity=identity,draft_id=812)
+        for changed in (raw.replace(b"DRAFT=812",b"DRAFT=813"),raw.replace(b"DRAFT_UNIQUENESS",b"API_HTTP_403"),
+                        raw.replace(b"DRAFT_UNIQUENESS",b"DRAFT_CREATE_VISIBILITY_PENDING"),
+                        raw.replace(b"SHARED_PUBLISHER_DRAFT=812",b"SHARED_PUBLISHER_UPLOADED_ASSET_ID=812"),
+                        raw.replace(b"SHARED_PUBLISHER_DRAFT=812",b"SHARED_PUBLISHER_API_DENIAL=HTTP=403"),
+                        b"\n".join(raw.splitlines()[:-1]),raw+b"\n"+raw):
+            with self.assertRaises(ValueError):
+                p.dev03_history_lines(changed,31,old["control"],identity=identity,draft_id=812)
+        with self.assertRaises(ValueError):
+            p.dev03_history_lines(raw,31,old["control"],identity={**identity,"hold":"f"*40},draft_id=812)
+        verify={**old,"action":"verify","proofs":old["proofs"][:1]}
+        relation=dict(status="ahead",behind_by=0,merge_base_commit=dict(sha=old["control"]))
+        with patch.object(p,"get",return_value=relation),patch.object(p,"exact_history_log",return_value=raw), \
+             patch.object(p,"app08_ordinary_history_request",side_effect=[old,verify]) as history:
+            p.app08_pretag_origin(object(),q)
+            self.assertEqual(history.call_count,2)
+        with patch.object(p,"get",return_value=relation), \
+             patch.object(p,"app08_ordinary_history_request",return_value=dict(old,hold="f"*40)), \
+             patch.object(p,"exact_history_log") as logs,self.assertRaisesRegex(ValueError,"APP08_PRETAG_HISTORY_IDENTITY"):
+            p.app08_pretag_origin(object(),q)
+        logs.assert_not_called()
+
+    def test_app08_pretag_history_owner_and_exact_job(self):
+        q,old,raw,identity=self.app08_pretag_fixture()
+        owner=dict(id=p.OID,login=p.OWNER)
+        r=q["resume_issue"]
+        run=dict(id=r["run"],repository=dict(id=p.RID),head_sha=r["head"],head_branch="main",
+                 path=".github/workflows/"+p.WORKFLOW,event="issue_comment",run_attempt=1,
+                 status="completed",conclusion="failure",actor=owner,triggering_actor=owner,
+                 display_title="VF Shared Publisher comment-99")
+        row=dict(id=99,user=owner,author_association="OWNER",created_at="same",updated_at="same",
+                 issue_url="https://api.github.com/repos/"+p.REPO+"/issues/55",body=p.PREFIX+json.dumps(old))
+        pr=dict(merged=True,title=p.ANCHOR,user=owner,base=dict(ref="main",repo=dict(id=p.RID)),head=dict(repo=dict(id=p.RID)))
+        steps=[dict(name=n,conclusion="success") for n in (
+            "Bind fresh exact Owner request and reviewed protected main",
+            "Read-only verify approved Private originals and owning identity",
+            "Recheck live GOV and owning identity before issuance",
+            "Recheck live Owner GO and trusted main immediately before write",
+            "Always clean exact run-owned private staging")]
+        steps += [dict(name="Existing isolated Publisher for exact approved original bytes",conclusion="failure"),
+                  dict(name="Resume only the exact Owner-authorized pre-existing Draft",conclusion="skipped"),
+                  dict(name="Independently re-download all official remote assets read-only",conclusion="skipped")]
+        jobs=dict(total_count=1,jobs=[dict(id=r["job"],run_id=r["run"],name="publish",conclusion="failure",steps=steps)])
+        table={"/actions/runs/31":run,"/issues/comments/99":row,"/pulls/55":pr,
+               "/actions/runs/31/attempts/1/jobs?per_page=100":jobs}
+        with patch.object(p,"get",side_effect=lambda api,repo,path:table[path]):
+            self.assertEqual(p.app08_ordinary_history_request(object(),r,"issue"),old)
+            for obj,key,value in ((run,"run_attempt",2),(row,"updated_at","changed"),
+                                  (pr,"merged",False),(jobs,"total_count",2),(steps[4],"conclusion","failure"),
+                                  (jobs["jobs"][0],"id",999)):
+                with patch.dict(obj,{key:value}),self.assertRaises(ValueError):
+                    p.app08_ordinary_history_request(object(),r,"issue")
+
+    def test_app08_pretag_only_empty_unique_original_draft(self):
+        q,old,raw,identity=self.app08_pretag_fixture()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.setup_stage(root,q);api=Fake(q)
+            self.setup_resume_draft(api,q)
+            api.rel["author"]=dict(login=p.OWNER,id=p.OID)
+            with self.assertRaises(ValueError):
+                p.resume_publish(api,q,root)
+            p.write_private(root/"app08-pretag-origin.json",json.dumps(q).encode())
+            with patch.dict(api.rel,body="changed"),self.assertRaisesRegex(ValueError,"RESUME_RELEASE_CONTENT"):
+                p.resume_publish(api,q,root)
+            api.empty_release_inventory_reads=2
+            with self.assertRaisesRegex(ValueError,"RESUME_RELEASE_UNIQUENESS"):
+                p.resume_publish(api,q,root)
+            api.tag=dict(object=dict(type="commit",sha=q["source"]))
+            with self.assertRaisesRegex(ValueError,"APP08_PRETAG_STATE"):
+                p.resume_publish(api,q,root)
+            api.tag=None
+            original=api.call
+            def inconsistent(path,**kw):
+                if "/git/matching-refs/tags/" in path:
+                    return [dict(ref="refs/tags/"+p.release_tag(q))]
+                return original(path,**kw)
+            with patch.object(api,"call",side_effect=inconsistent),self.assertRaisesRegex(ValueError,"APP08_PRETAG_TAG_INVENTORY"):
+                p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations,[])
+            p.resume_publish(api,q,root)
+            self.assertEqual(api.mutations.count(("POST","/git/refs")),1)
+            self.assertNotIn(("POST","/releases"),api.mutations)
             self.assertEqual(sum(x[0]=="UPLOAD" for x in api.mutations),7)
             self.assertEqual(api.rel["id"],812)
             self.assertFalse(api.rel["draft"])
