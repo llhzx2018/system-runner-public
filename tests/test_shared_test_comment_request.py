@@ -385,7 +385,7 @@ class TestOwnerCommentGateway(unittest.TestCase):
             bad=copy.deepcopy(e);bad["comment"]["body"]=PREFIX+json.dumps(dict(job,**change))
             with self.assertRaises(InvalidTask): admit(bad)
         for pr, paths in APP101_PROFILES.items():
-            if pr in (457,458,459,460,464,465,466,467,468,469,470,471):
+            if pr in (457,458,459,460,464,465,466,467,468,469,470,471,472):
                 continue  # exact frozen cases tested separately below
             blobs={p:format(i+10,"040x") for i,p in enumerate(sorted(paths))}
             meta=dict(base=base,head=source,tree=tree,paths=sorted(paths),pr=pr)
@@ -668,13 +668,17 @@ class TestOwnerCommentGateway(unittest.TestCase):
                     app101_install_readback_surface(path,old,bad,470)
 
     def test_app101_browser_recovery_exact_successor(self):
-        from native_control_review import (APP101_REPO, APP101_FLOW, APP101_COMPONENT_READBACK_BLOBS,
-            APP101_BROWSER_RECOVERY_IDENTITY, APP101_BROWSER_RECOVERY_BLOBS, APP101_BROWSER_RECOVERY_LINES,
-            APP101_BROWSER_RECOVERY_SPANS, app101_install_readback_identity, app101_install_readback_surface,
+        self.check_app101_wheel_transition(471,"APP101_COMPONENT_READBACK_BLOBS","APP101_BROWSER_RECOVERY_BLOBS")
+
+    def test_app101_wheel_handoff_exact_successor(self):
+        self.check_app101_wheel_transition(472,"APP101_BROWSER_RECOVERY_BLOBS","APP101_WHEEL_HANDOFF_BLOBS")
+
+    def check_app101_wheel_transition(self,pr,prior_key,current_key):
+        from native_control_review import (APP101_REPO, APP101_FLOW, app101_install_exact_scope,
+            app101_install_readback_identity, app101_install_readback_surface,
             app101_review_marker, metadata, blob_id, OID)
-        base,head,tree=APP101_BROWSER_RECOVERY_IDENTITY
-        blobs=APP101_BROWSER_RECOVERY_BLOBS
-        meta=dict(pr=471,base=base,head=head,tree=tree,paths=sorted(blobs))
+        (base,head,tree),previous,blobs,lines,changes=app101_install_exact_scope(pr)
+        meta=dict(pr=pr,base=base,head=head,tree=tree,paths=sorted(blobs))
         files=[dict(filename=p,status="modified",sha=b) for p,b in blobs.items()]
         review=dict(state="COMMENTED",commit_id=head,user=dict(id=OID,login=OWNER),
                     author_association="OWNER",submitted_at="fixture",body=app101_review_marker(meta,blobs))
@@ -691,24 +695,24 @@ class TestOwnerCommentGateway(unittest.TestCase):
             run(meta,reviews=[dict(review,state="APPROVED")])
         with self.assertRaisesRegex(ValueError,"CONTROL_DIFF"):
             run(meta,rows=files[:1])
-        for path,spans in APP101_BROWSER_RECOVERY_SPANS.items():
-            n,m=APP101_BROWSER_RECOVERY_LINES[path]
+        for path,spans in changes.items():
+            n,m=lines[path]
             before=[("old-%d\n"%i).encode() for i in range(n)]
             after=before[:]
             for lo,hi,start,end in reversed(spans):
                 after[lo:hi]=[("new-%d-%d\n"%(lo,j)).encode() for j in range(end-start)]
             self.assertEqual(len(after),m)
             old,new=b"".join(before),b"".join(after)
-            with patch("native_control_review.APP101_COMPONENT_READBACK_BLOBS",dict(APP101_COMPONENT_READBACK_BLOBS,**{path:blob_id(old)})), \
-                 patch("native_control_review.APP101_BROWSER_RECOVERY_BLOBS",dict(blobs,**{path:blob_id(new)})):
-                app101_install_readback_surface(path,old,new,471)
+            with patch("native_control_review."+prior_key,dict(previous,**{path:blob_id(old)})), \
+                 patch("native_control_review."+current_key,dict(blobs,**{path:blob_id(new)})):
+                app101_install_readback_surface(path,old,new,pr)
                 with self.assertRaisesRegex(ValueError,"CONTROL_FROZEN_BLOB"):
-                    app101_install_readback_surface(path,old,new+b"extra\n",471)
+                    app101_install_readback_surface(path,old,new+b"extra\n",pr)
             bad=new.replace(b"old-0\n",b"tampered\n",1)
-            with patch("native_control_review.APP101_COMPONENT_READBACK_BLOBS",dict(APP101_COMPONENT_READBACK_BLOBS,**{path:blob_id(old)})), \
-                 patch("native_control_review.APP101_BROWSER_RECOVERY_BLOBS",dict(blobs,**{path:blob_id(bad)})):
+            with patch("native_control_review."+prior_key,dict(previous,**{path:blob_id(old)})), \
+                 patch("native_control_review."+current_key,dict(blobs,**{path:blob_id(bad)})):
                 with self.assertRaisesRegex(ValueError,"CONTROL_PRESERVE_EXISTING"):
-                    app101_install_readback_surface(path,old,bad,471)
+                    app101_install_readback_surface(path,old,bad,pr)
 
     def test_app101_measurement_exact_admission_and_reverse_spans(self):
         from native_control_review import (APP101_REPO, APP101_FLOW, APP101_MEASURE_IDENTITY,
