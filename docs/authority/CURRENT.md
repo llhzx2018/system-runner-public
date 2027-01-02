@@ -234,6 +234,26 @@ a new control commit, ticket or authorization does not erase a prior refusal,
 and no denied request may be replayed or transferred. No credential or workflow
 changes, automatic recovery, or additional release permission.
 
+For the ordinary adjacent APP08 lane starting at v0.1.8 only, a historical
+pre-tag Draft continuation may use the existing resume_issue field and
+resume_release_id on the existing exact metadata-only request. The
+independent original issue and verify requests, exact prior failed Run/Job,
+timestamped source/tree/hold-bound receipts, exact Draft-created marker,
+original DRAFT_UNIQUENESS stop and successful cleanup must be proved; no
+prospective visibility witness is inferred. A distinct reviewed descendant
+control is mandatory. The original approved bytes and exact live Hold,
+unchanged owning and GOV authority, complete unique Owner Draft inventory,
+unchanged notes, zero assets, and explicit absence of the exact Tag in both
+direct and successful matching-ref reads are required under the original
+reader and again under the admitted writer. Only then may the existing
+Resume create that missing exact Tag and upload the approved originals to
+the same Draft. All other APP08 resumes keep the existing Tag requirement.
+HTTP/security refusal, changed or conflicting inventory, missing history,
+unknown failure or drift stops; no automatic retry, credential change,
+second Draft, release deletion, channel/Production permission or bypass.
+The existing protected-main security and independent remote byte checks
+remain mandatory.
+
 For historical work, no prospective witness, unrelated project's success or
 special recovery permit is required. Under GOV Infra §3.2, only actions
 depending on a refused capability require independent evidence of lawful

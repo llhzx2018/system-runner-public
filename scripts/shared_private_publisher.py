@@ -723,6 +723,12 @@ def frozen_dev_old_resume(api,q,issue_comment):
          "FROZEN_DEV_HISTORY_DRAFT")
 
 
+def app08_pretag_resume(q):
+    """Ordinary APP08 exact-history pre-tag continuation; not a fresh issue."""
+    return (q.get("project") == "APP08" and q.get("action") == "resume"
+            and "resume_issue" in q)
+
+
 def validate(body, *, private=False):
     need(isinstance(body, str) and body.startswith(PREFIX) and len(body) <= 20000, "REQUEST")
     q = load(body[len(PREFIX):])
@@ -774,6 +780,16 @@ def validate(body, *, private=False):
                       and set(q) == history_fields | {"resume_release_id", "resume_issue"}
                       and q.get("action") in ("verify", "resume")
                       and pos(q.get("resume_release_id")))
+    app08_history = app08_pretag_resume(q)
+    if app08_history:
+        need(not private and set(q) == resume_fields | {"resume_issue"}
+             and pos(q.get("resume_release_id"))
+             and match(r"0\.1\.[1-9][0-9]*", q.get("version"))
+             and int(q["version"].split(".")[-1]) >= 8, "APP08_PRETAG_REQUEST")
+        r = q["resume_issue"]
+        need(isinstance(r,dict) and set(r)=={"run","job","head"}
+             and pos(r["run"]) and pos(r["job"]) and match(HEX,r["head"])
+             and r["head"] != q.get("control"), "APP08_PRETAG_HISTORY")
     if history_resume:
         r = q["resume_issue"]
         need(isinstance(r, dict) and set(r) == {"run", "job", "head"}
@@ -784,8 +800,8 @@ def validate(body, *, private=False):
         need(private and (history_resume or (set(q) == module_fields and q.get("action") in ("verify", "issue"))) and
              all(match(HEX, q[k]) for k in ("consumer_source", "consumer_tree")), "SYS02_PRIVATE_MODULE")
     else:
-        need(private_resume or history_resume or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
-    if private_resume or history_resume:
+        need(private_resume or history_resume or app08_history or set(q) in (fields, dual_fields, reviewed_fields, resume_fields), "REQUEST_FIELDS")
+    if private_resume or history_resume or app08_history:
         need(any(isinstance(v, dict) and v.get("repo") == "SYS03" and v.get("attempt") == 1 and
                  v.get("step") == "Read-only verify approved Private originals and owning identity"
                  for v in q["proofs"]), "RESUME_VERIFICATION")
@@ -837,6 +853,13 @@ def validate(body, *, private=False):
         key = (p["repo"], p["run"], p["job"])
         need(key not in seen, "DUPLICATE_PROOF")
         seen.add(key)
+    if app08_history:
+        refs = [p for p in q["proofs"] if p["repo"]=="SYS03"]
+        need(len(refs)==1 and refs[0]["attempt"]==1
+             and refs[0]["head"]==q["resume_issue"]["head"]
+             and refs[0]["step"]=="Read-only verify approved Private originals and owning identity"
+             and refs[0]["run"]!=q["resume_issue"]["run"]
+             and any(p["repo"]=="OWNING" for p in q["proofs"]), "APP08_PRETAG_VERIFY")
     if q["project"] in ("DEV02", "APP08") and q["action"] == "resume":
         need(any(x["repo"] == "SYS03" and x["attempt"] == 1 and
                  x["step"] == "Read-only verify approved Private originals and owning identity"
@@ -2858,7 +2881,7 @@ def gov_owning(api, q):
         ref = get(api, repo, "/git/ref/heads/private-hold/app102-v"+q["version"])
         need(ref.get("ref") == "refs/heads/private-hold/app102-v"+q["version"] and
              ref.get("object",{}).get("sha") == q["hold"], "APP102_RECOVERY_HOLD")
-    if app08_recovery(q):
+    if app08_recovery(q) or app08_pretag_resume(q):
         need([p.get("sha") for p in hold.get("parents", [])] == [q["source"]], "APP08_RECOVERY_HOLD_PARENT")
         ref=get(api,repo,"/git/ref/heads/private-hold/app08-v"+q["version"])
         need(ref.get("ref")=="refs/heads/private-hold/app08-v"+q["version"] and ref.get("object",{}).get("sha")==q["hold"],"APP08_RECOVERY_HOLD_REF")
@@ -3587,6 +3610,19 @@ def release_notes(q):
             "\n\nReviewed originals. Distribution and Production remain separate.")
 
 
+def app08_pretag_absence(api, repo, tag, tag_ref):
+    # A direct missing response alone cannot prove absence. Require the
+    # same reader's successful bounded matching-ref inventory as well.
+    need(tag_ref is None, "APP08_PRETAG_STATE")
+    rows = publisher_operation("DRAFT_TAG", get, api, repo,
+                               "/git/matching-refs/tags/" + tag)
+    prefix = "refs/tags/" + tag
+    need(isinstance(rows,list) and len(rows)<100 and all(
+         isinstance(row,dict) and isinstance(row.get("ref"),str)
+         and row["ref"].startswith(prefix) and row["ref"]!=prefix
+         for row in rows), "APP08_PRETAG_TAG_INVENTORY")
+
+
 def resume_marker(api, q, root, *, write=False):
     """Require completed verification before admission to the Draft lifecycle."""
     staged(q, root)
@@ -3631,9 +3667,14 @@ def inspect_existing_draft(api, q, root, *, write=False):
         need(raw == local_file(root, name), "RESUME_EXISTING_ASSET_BYTES")
         ids[name] = aid
     tag_ref = publisher_operation("DRAFT_TAG", get, api, repo, "/git/ref/tags/" + tag, missing=True)
-    if q["project"] == "APP08":
-        # Resume only after independently observing the already-created tag.
-        # A missing/invisible tag is a terminal stop, not creation authority.
+    if app08_pretag_resume(q):
+        # Historical proof must have completed in this run before the
+        # mandatory read-side inspection; the writer repeats all checks.
+        need(load(local_file(root,"app08-pretag-origin.json"))==q
+             and draft is True and rows==[], "APP08_PRETAG_STATE")
+        app08_pretag_absence(api, repo, tag, tag_ref)
+    elif q["project"] == "APP08":
+        # All other APP08 resumes still require the independently observed tag.
         need(tag_ref is not None, "APP08_RESUME_EXISTING_TAG")
     if tag_ref is not None:
         publisher_operation("DRAFT_TAG", tag_identity, api, repo, tag, q["source"])
@@ -3659,8 +3700,12 @@ def resume_publish(api, q, root):
         print("SHARED_PUBLISHER_RESUME=ALREADY_PUBLISHED;RELEASE=" + str(rid), flush=True)
         return
     tag_ref = get(api, repo, "/git/ref/tags/" + tag, missing=True)
+    if app08_pretag_resume(q):
+        need(current["draft"] is True and not current["tag_present"]
+             and current["assets"]=={}, "APP08_PRETAG_STATE")
+        app08_pretag_absence(api, repo, tag, tag_ref)
     if tag_ref is None:
-        need(q["project"] != "APP08", "APP08_RESUME_EXISTING_TAG")
+        need(q["project"] != "APP08" or app08_pretag_resume(q), "APP08_RESUME_EXISTING_TAG")
         created = publisher_operation("TAG_CREATE", get, api, repo, "/git/refs", method="POST",
                       data={"ref": "refs/tags/" + tag, "sha": q["source"]})
         need(created.get("object", {}).get("type") == "commit" and
@@ -3856,20 +3901,29 @@ def dev03_history_marker_shape(body):
     return "OTHER"
 
 
-def dev03_history_lines(raw, run, control):
+def dev03_history_lines(raw, run, control, *, identity=None, draft_id=None):
     # Bind actual timestamped output to the exact selected job and its
     # machine receipts. CLI presentation labels can be wrong (see the
     # existing independent Pages readback); they are not proof of a step.
     need(type(raw) is bytes and 0 < len(raw) <= 64*1024*1024, "DEV03_HISTORY_FORMAT")
+    ordinary = identity is not None
+    need((not ordinary and draft_id is None) or
+         (isinstance(identity,dict) and set(identity)=={"source","tree","hold","hold_tree"}
+          and all(match(HEX,v) for v in identity.values()) and pos(draft_id)), "APP08_PRETAG_HISTORY")
     phases = ("admit", "verify", "authority-recheck", "recheck", "issue")
-    expected = [("SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="+phase).encode()
-                for phase in phases[:-1]]
+    phase_prefix = "SHARED_PUBLISHER_PHASE=PASS;PHASE=" if ordinary else "SHARED_PUBLISHER_PRIVATE_PHASE=PASS;PHASE="
+    expected = [(phase_prefix+phase).encode() for phase in phases[:-1]]
     # Legacy histories retain the exact old reason. A future pending
     # visibility outcome must be emitted by the original issue itself.
     expected += [b"SHARED_PUBLISHER_STOP=DRAFT_UNIQUENESS", b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS"]
     markers = (b"SHARED_PUBLISHER_STOP=", b"SHARED_PUBLISHER_PRIVATE_PHASE=PASS;",
                b"SHARED_PUBLISHER_PRIVATE_CLEANUP=PASS", b"VF_PHASE_RECEIPT=",
                b"SHARED_PUBLISHER_DRAFT_ROLE=")
+    if ordinary:
+        markers += (b"SHARED_PUBLISHER_PHASE=PASS;", b"SHARED_PUBLISHER_DRAFT=",
+                    b"SHARED_PUBLISHER_API_DENIAL=", b"SHARED_PUBLISHER_UPLOADED_ASSET_ID=",
+                    b"SHARED_PUBLISHER_RELEASE=", b"SHARED_PUBLISHER_FORMAL_RELEASE=",
+                    b"SHARED_PUBLISHER_REMOTE_ASSET=", b"SHARED_PUBLISHER_RESUME=")
     records = []
     layout = None
     for line in raw.splitlines():
@@ -3900,9 +3954,16 @@ def dev03_history_lines(raw, run, control):
         expected[-2] = pending_stop
     rows, receipts, echo_count = [], [], 0
     writer_contract = False
+    draft_seen = False
     for _, body in records:
+        if ordinary and body.startswith(b"SHARED_PUBLISHER_DRAFT="):
+            need(body == ("SHARED_PUBLISHER_DRAFT="+str(draft_id)).encode()
+                 and not draft_seen and rows==expected[:4] and receipts==list(phases[:4]),
+                 "APP08_PRETAG_HISTORY_DRAFT")
+            draft_seen = True
+            continue
         if body.startswith(b"SHARED_PUBLISHER_DRAFT_ROLE="):
-            need(body == DRAFT_WRITER_CONTRACT and not writer_contract and
+            need(not ordinary and body == DRAFT_WRITER_CONTRACT and not writer_contract and
                  rows == expected[:1] and receipts == ["admit"], "DEV03_HISTORY_ORDER")
             writer_contract = True
             continue
@@ -3921,7 +3982,7 @@ def dev03_history_lines(raw, run, control):
                 receipt = load(body[len(b"VF_PHASE_RECEIPT="):])
             except (ValueError, UnicodeError, TypeError):
                 raise ValueError("DEV03_HISTORY_RECEIPT") from None
-            need(receipt == {"control":control, "identity":{}, "lane":"shared-publisher",
+            need(receipt == {"control":control, "identity":identity if ordinary else {}, "lane":"shared-publisher",
                              "outcome":"FAIL" if phase=="issue" else "PASS", "phase":phase,
                              "reason":failure_reason if phase=="issue" else "COMPLETED",
                              "run":str(run)}, "DEV03_HISTORY_RECEIPT")
@@ -3934,9 +3995,86 @@ def dev03_history_lines(raw, run, control):
             need(len(rows)<len(expected) and body==expected[len(rows)], "DEV03_HISTORY_MARKER_SEQUENCE")
             need(len(rows)==len(receipts), "DEV03_HISTORY_MARKER_RECEIPT_ORDER")
             rows.append(body)
-    need(rows == expected and receipts == list(phases) and (not pending or writer_contract),
+    need(rows == expected and receipts == list(phases) and (not pending or writer_contract)
+         and (not ordinary or (draft_seen and not pending and not writer_contract)),
          "DEV03_HISTORY_INCOMPLETE")
     return [v.decode("ascii") for v in rows + ([DRAFT_WRITER_CONTRACT] if writer_contract else [])]
+
+
+def app08_ordinary_history_request(api, proof, action):
+    """Read the original unedited metadata-only Owner request and exact job."""
+    failed = action=="issue"
+    conclusion = "failure" if failed else "success"
+    run=get(api,REPO,"/actions/runs/"+str(proof["run"]))
+    need(run.get("id")==proof["run"] and run.get("repository",{}).get("id")==RID
+         and run.get("head_sha")==proof["head"] and run.get("head_branch")=="main"
+         and run.get("path","").split("@")[0]==".github/workflows/"+WORKFLOW
+         and run.get("event")=="issue_comment" and run.get("run_attempt")==1
+         and run.get("status")=="completed" and run.get("conclusion")==conclusion
+         and owner(run.get("actor",{})) and owner(run.get("triggering_actor",{})),
+         "APP08_PRETAG_HISTORY_RUN")
+    title=re.fullmatch(r"VF Shared Publisher comment-([1-9][0-9]*)",str(run.get("display_title","")))
+    need(title is not None,"APP08_PRETAG_HISTORY_RUN")
+    row=get(api,REPO,"/issues/comments/"+title[1])
+    anchor=re.fullmatch(r"https://api\.github\.com/repos/"+re.escape(REPO)+r"/issues/([1-9][0-9]*)",str(row.get("issue_url","")))
+    need(str(row.get("id"))==title[1] and owner(row.get("user",{}))
+         and row.get("author_association")=="OWNER" and isinstance(row.get("created_at"),str)
+         and row["created_at"]==row.get("updated_at") and anchor is not None,
+         "APP08_PRETAG_HISTORY_OWNER")
+    pr=get(api,REPO,"/pulls/"+anchor[1])
+    need(pr.get("merged") is True and pr.get("title")==ANCHOR and owner(pr.get("user",{}))
+         and pr.get("base",{}).get("ref")=="main"
+         and all(pr[k]["repo"]["id"]==RID for k in ("head","base")),
+         "APP08_PRETAG_HISTORY_ANCHOR")
+    old=validate(row["body"])
+    need(old.get("project")=="APP08" and old.get("action")==action and old.get("control")==proof["head"]
+         and "resume_issue" not in old and "integrated_source" not in old,
+         "APP08_PRETAG_HISTORY_OWNER")
+    jobs=get(api,REPO,"/actions/runs/"+str(proof["run"])+"/attempts/1/jobs?per_page=100")
+    need(jobs.get("total_count")==len(jobs.get("jobs",[]))<=100,"APP08_PRETAG_HISTORY_JOB")
+    found=[j for j in jobs["jobs"] if j.get("id")==proof["job"] and j.get("run_id")==proof["run"]]
+    need(len(found)==1 and found[0].get("name")=="publish"
+         and found[0].get("conclusion")==conclusion,"APP08_PRETAG_HISTORY_JOB")
+    steps={x["name"]:x.get("conclusion") for x in found[0]["steps"]}
+    required=("Bind fresh exact Owner request and reviewed protected main",
+              "Read-only verify approved Private originals and owning identity",
+              "Always clean exact run-owned private staging")
+    issue="Existing isolated Publisher for exact approved original bytes"
+    if failed:
+        required+=("Recheck live GOV and owning identity before issuance",
+                   "Recheck live Owner GO and trusted main immediately before write")
+    need(len(steps)==len(found[0]["steps"]) and all(steps.get(x)=="success" for x in required)
+         and steps.get(issue)==("failure" if failed else "skipped")
+         and steps.get("Resume only the exact Owner-authorized pre-existing Draft")=="skipped"
+         and steps.get("Independently re-download all official remote assets read-only")=="skipped"
+         and {k for k,v in steps.items() if v=="failure"}==({issue} if failed else set()),
+         "APP08_PRETAG_HISTORY_STEPS")
+    return old
+
+
+def app08_pretag_origin(api,q):
+    # Do not retroactively assign the prospective visibility outcome.
+    # Historical ambiguous DRAFT_UNIQUENESS requires a distinct reviewed
+    # descendant control, complete prior issue/verify binding, and both
+    # live read and writer qualification. A denial is never retried.
+    need(app08_pretag_resume(q),"APP08_PRETAG_REQUEST")
+    r=q["resume_issue"]
+    need(r["head"]!=q["control"],"APP08_PRETAG_HISTORY_CONTROL")
+    relation=get(api,REPO,"/compare/"+r["head"]+"..."+q["control"])
+    need(relation.get("too_large") is not True and relation.get("status")=="ahead"
+         and relation.get("behind_by")==0 and relation.get("merge_base_commit",{}).get("sha")==r["head"],
+         "APP08_PRETAG_HISTORY_CONTROL")
+    previous={k:v for k,v in q.items() if k not in ("resume_issue","resume_release_id")}
+    previous.update(action="issue",control=r["head"])
+    need(app08_ordinary_history_request(api,r,"issue")==previous,"APP08_PRETAG_HISTORY_IDENTITY")
+    refs=[v for v in q["proofs"] if v["repo"]=="SYS03"]
+    need(len(refs)==1 and refs[0]["head"]==r["head"],"APP08_PRETAG_VERIFY")
+    proof=refs[0]
+    verify={**previous,"action":"verify","proofs":[v for v in previous["proofs"] if v!=proof]}
+    need(app08_ordinary_history_request(api,proof,"verify")==verify,"APP08_PRETAG_VERIFY")
+    identity={k:q[k] for k in ("source","tree","hold","hold_tree")}
+    raw=exact_history_log(REPO,r["run"],r["job"])
+    dev03_history_lines(raw,r["run"],r["head"],identity=identity,draft_id=q["resume_release_id"])
 
 
 def private_resume_prior_issue(api, q):
@@ -4112,6 +4250,8 @@ def stage(api, q, root):
     writer_contract = False
     if recovery:
         writer_contract = dev03_resume_read("PRIOR_ISSUE", private_resume_prior_issue, api, q) is True
+    if app08_pretag_resume(q):
+        publisher_operation("PRIOR_ISSUE", app08_pretag_origin, api, q)
     if q["action"] != "resume" and not recovery:
         absent(api, repo, release_tag(q))
     stage_originals(api, q, root, repo, recovery)
@@ -4122,6 +4262,9 @@ def stage(api, q, root):
     staged_original_bytes(q, root)
     if recovery and not writer_contract:
         dev03_resume_read("DRAFT", inspect_existing_draft, api, q, root)
+    if app08_pretag_resume(q):
+        write_private(root / "app08-pretag-origin.json",json.dumps(q,sort_keys=True).encode())
+        publisher_operation("DRAFT", inspect_existing_draft, api, q, root)
     # Seal all applicable READ verification. For the prospective contract this
     # is not a Draft qualification: resume_publish must still check scope,
     # exact Draft, unique inventory, tag and every existing asset before writes.
